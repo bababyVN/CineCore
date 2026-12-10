@@ -1,0 +1,21 @@
+[package]
+name = "cinecore-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cinecore"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+cinecore-export = { path = "../cinecore-export" }
+cinecore-ir = { path = "../cinecore-ir" }
+cinecore-solver = { path = "../cinecore-solver" }
+cinecore-vault = { path = "../cinecore-vault" }
+clap = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny_http = { workspace = true }
+toml = { workspace = true }

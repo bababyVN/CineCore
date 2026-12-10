@@ -1,0 +1,7 @@
+name = "investigative_news"
+display_name = "Investigative News Report"
+description = "Documentary & investigative journalism pacing with crisp news footage cuts and virtual web evidence"
+cartridge_path = "cartridge.toml"
+director_rules_path = "director_rules.md"
+quote_break_enabled = true
+default_story_lock = true

@@ -1,0 +1,7 @@
+name = "tstudio_tribute"
+display_name = "TStudio Emotional Tribute"
+description = "Nostalgic cinema tribute with slow dissolves, film grain, archival Ken Burns photos, and emotional pacing"
+cartridge_path = "cartridge.toml"
+director_rules_path = "director_rules.md"
+quote_break_enabled = true
+default_story_lock = true

@@ -1,0 +1,13 @@
+/target/
+/projects/
+/hunted_media/
+/global_cache/
+/story_cache/
+.env
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.mp3
+__pycache__/
+*.pyc

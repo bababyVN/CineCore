@@ -1,0 +1,7 @@
+name = "top15_docu"
+display_name = "Top 15 Countdown Docu"
+description = "Golden Glamour classic countdown documentary with Hook, Gold Title Card, Section Titles, and Then/Now"
+cartridge_path = "cartridge.toml"
+director_rules_path = "director_rules.md"
+quote_break_enabled = true
+default_story_lock = true

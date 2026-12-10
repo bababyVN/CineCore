@@ -1,0 +1,7 @@
+name = "phephim_recap"
+display_name = "Phê Phim Narrative Recap"
+description = "Story-locked chronological movie review & recap with WS->MS->CU grammar and Quote Breaks"
+cartridge_path = "cartridge.toml"
+director_rules_path = "director_rules.md"
+quote_break_enabled = true
+default_story_lock = true

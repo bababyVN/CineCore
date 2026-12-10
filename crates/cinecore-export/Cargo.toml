@@ -1,0 +1,11 @@
+[package]
+name = "cinecore-export"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+cinecore-ir = { path = "../cinecore-ir" }
+cinecore-vault = { path = "../cinecore-vault" }
+serde_json = { workspace = true }
+uuid = { workspace = true }

@@ -1,0 +1,671 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+pub mod planner;
+pub use planner::{compile_blueprint_from_srt, parse_srt, SrtCue};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeatTier {
+    Hero,
+    Quote,
+    Broll,
+}
+
+impl Default for BeatTier {
+    fn default() -> Self {
+        Self::Broll
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaMode {
+    Film,
+    Photo,
+    Interview,
+    Auto,
+}
+
+impl Default for MediaMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mood {
+    Reflective,
+    Nostalgic,
+    Tense,
+    Action,
+    Warm,
+    Neutral,
+}
+
+impl Default for Mood {
+    fn default() -> Self {
+        Self::Neutral
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ShotSize {
+    CU,
+    MS,
+    WS,
+    Unknown,
+}
+
+impl Default for ShotSize {
+    fn default() -> Self {
+        Self::Unknown
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoryNode {
+    pub id: usize,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub narration: String,
+    #[serde(default)]
+    pub visual_cue: String,
+    #[serde(default)]
+    pub tier: BeatTier,
+    #[serde(default)]
+    pub media_mode: MediaMode,
+    #[serde(default)]
+    pub mood: Mood,
+    #[serde(default)]
+    pub section_number: Option<u32>,
+    #[serde(default)]
+    pub section_title: String,
+    #[serde(default)]
+    pub is_hook: bool,
+    #[serde(default)]
+    pub is_title_card: bool,
+    #[serde(default)]
+    pub is_section_start: bool,
+    #[serde(default)]
+    pub lower_third_label: String,
+    #[serde(default)]
+    pub required_source_id: Option<String>,
+    #[serde(default)]
+    pub required_scope: Option<String>,
+    #[serde(default)]
+    pub required_phase: Option<String>,
+    #[serde(default)]
+    pub quote_keywords: Vec<String>,
+    #[serde(default)]
+    pub required_scene_id: Option<String>,
+    #[serde(default)]
+    pub preferred_scene_ids: Vec<String>,
+    #[serde(default)]
+    pub required_characters: Vec<String>,
+    #[serde(default)]
+    pub dense_2fps_action: bool,
+    #[serde(default)]
+    pub narrative_arc: Option<String>,
+}
+
+impl StoryNode {
+    pub fn duration_ms(&self) -> u64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
+
+    pub fn effective_cue(&self) -> String {
+        if self.visual_cue.trim().is_empty() {
+            self.narration.clone()
+        } else {
+            self.visual_cue.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirectorBlueprint {
+    pub project_name: String,
+    pub video_title: String,
+    #[serde(default = "default_watermark")]
+    pub watermark_label: String,
+    #[serde(default)]
+    pub voice_path: String,
+    #[serde(default)]
+    pub srt_path: String,
+    #[serde(default)]
+    pub bgm_path: String,
+    pub nodes: Vec<StoryNode>,
+}
+
+fn default_watermark() -> String {
+    "CINECORE".to_string()
+}
+
+impl DirectorBlueprint {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read DirectorBlueprint: {}", path.display()))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("Invalid DirectorBlueprint JSON: {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaAtom {
+    pub atom_id: String,
+    pub source_id: String,
+    pub source_title: String,
+    pub uri: String,
+    pub kind: String,  // "video" | "photo"
+    pub phase: String, // "then" | "now" | "interview"
+    #[serde(default)]
+    pub start_ms: u64,
+    #[serde(default)]
+    pub end_ms: u64,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default = "default_half")]
+    pub luma: f32,
+    #[serde(default)]
+    pub motion_energy: f32,
+    #[serde(default)]
+    pub shot_size: ShotSize,
+    #[serde(default)]
+    pub has_lip_flap: bool,
+    #[serde(default)]
+    pub transcript: String,
+    #[serde(default)]
+    pub action_caption: String,
+    #[serde(default)]
+    pub phash: String,
+    #[serde(default = "default_true")]
+    pub clean: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub embedding: Vec<f32>,
+    #[serde(default)]
+    pub thumb_path: String,
+    #[serde(default = "default_one")]
+    pub crop_zoom: f32,
+    #[serde(default)]
+    pub has_corner_bug: bool,
+    #[serde(default)]
+    pub letterbox_ratio: f32,
+    #[serde(default)]
+    pub scene_id: String,
+    #[serde(default)]
+    pub characters: Vec<String>,
+    #[serde(default)]
+    pub dense_labels: Vec<String>,
+    #[serde(default)]
+    pub virtual_url: Option<String>,
+}
+
+fn default_half() -> f32 { 0.5 }
+fn default_one() -> f32 { 1.0 }
+fn default_true() -> bool { true }
+
+impl MediaAtom {
+    pub fn duration_ms(&self) -> u64 {
+        self.end_ms.saturating_sub(self.start_ms)
+    }
+
+    pub fn is_photo(&self) -> bool {
+        self.kind == "photo"
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultStore {
+    pub topic: String,
+    pub model_id: String,
+    pub atoms: Vec<MediaAtom>,
+}
+
+impl VaultStore {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read VaultStore: {}", path.display()))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("Invalid VaultStore JSON: {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceEntry {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    #[serde(default = "default_then")]
+    pub phase: String, // "then" | "now" | "interview"
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+fn default_then() -> String { "then".to_string() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceManifest {
+    pub topic: String,
+    pub sources: Vec<SourceEntry>,
+}
+
+impl SourceManifest {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read SourceManifest: {}", path.display()))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("Invalid SourceManifest JSON: {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CandidatePick {
+    pub atom_id: String,
+    pub score: f64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SolvedNode {
+    pub node: StoryNode,
+    pub chosen_atom_id: Option<String>,
+    #[serde(default)]
+    pub top_candidates: Vec<CandidatePick>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SolvedTimeline {
+    pub project_name: String,
+    pub video_title: String,
+    pub cartridge_name: String,
+    #[serde(default)]
+    pub voice_path: String,
+    #[serde(default)]
+    pub srt_path: String,
+    #[serde(default)]
+    pub bgm_path: String,
+    #[serde(default = "default_watermark")]
+    pub watermark_label: String,
+    pub nodes: Vec<SolvedNode>,
+}
+
+impl SolvedTimeline {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read SolvedTimeline: {}", path.display()))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("Invalid SolvedTimeline JSON: {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CartridgeSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_min_width")]
+    pub min_width: u32,
+    #[serde(default = "default_min_clip_ms")]
+    pub min_clip_ms: u64,
+    #[serde(default = "default_max_clip_ms")]
+    pub max_clip_ms: u64,
+    #[serde(default = "default_hero_max_clip_ms")]
+    pub hero_max_clip_ms: u64,
+    #[serde(default = "default_true")]
+    pub forbid_lip_flap_on_broll: bool,
+    #[serde(default)]
+    pub chronological_weight: f64,
+    #[serde(default = "default_sem_w")]
+    pub semantic_weight: f64,
+    #[serde(default = "default_tr_w")]
+    pub transcript_weight: f64,
+    #[serde(default = "default_mot_w")]
+    pub motion_match_weight: f64,
+    #[serde(default = "default_shot_pen")]
+    pub shot_variety_penalty: f64,
+    #[serde(default = "default_luma_pen")]
+    pub luma_jump_penalty: f64,
+    #[serde(default = "default_src_pen")]
+    pub same_source_penalty: f64,
+    #[serde(default = "default_true")]
+    pub dissolve_on_section: bool,
+    #[serde(default = "default_true")]
+    pub dissolve_on_photo_shift: bool,
+    #[serde(default)]
+    pub dissolve_all: bool,
+    #[serde(default = "default_dissolve_ms")]
+    pub dissolve_ms: u64,
+    #[serde(default = "default_true")]
+    pub show_section_titles: bool,
+    #[serde(default = "default_true")]
+    pub show_lower_thirds: bool,
+    #[serde(default = "default_grain")]
+    pub grain_opacity: f64,
+    #[serde(default = "default_vig")]
+    pub vignette_opacity: f64,
+    #[serde(default = "default_bgm")]
+    pub bgm_volume: f64,
+    #[serde(default = "default_quote")]
+    pub quote_volume: f64,
+    #[serde(default = "default_wm")]
+    pub watermark_opacity: f64,
+}
+
+fn default_min_width() -> u32 { 640 }
+fn default_min_clip_ms() -> u64 { 1800 }
+fn default_max_clip_ms() -> u64 { 4500 }
+fn default_hero_max_clip_ms() -> u64 { 6500 }
+fn default_sem_w() -> f64 { 30.0 }
+fn default_tr_w() -> f64 { 1.5 }
+fn default_mot_w() -> f64 { 4.0 }
+fn default_shot_pen() -> f64 { 2.5 }
+fn default_luma_pen() -> f64 { 2.0 }
+fn default_src_pen() -> f64 { 2.2 }
+fn default_dissolve_ms() -> u64 { 450 }
+fn default_grain() -> f64 { 0.25 }
+fn default_vig() -> f64 { 0.85 }
+fn default_bgm() -> f64 { 0.14 }
+fn default_quote() -> f64 { 0.92 }
+fn default_wm() -> f64 { 0.35 }
+
+impl CartridgeSpec {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read CartridgeSpec: {}", path.display()))?;
+        toml::from_str(&raw)
+            .with_context(|| format!("Invalid CartridgeSpec TOML: {}", path.display()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuoteHighlight {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    #[serde(default)]
+    pub speaker: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilmScene {
+    pub scene_id: String,
+    pub source_id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    #[serde(default)]
+    pub location_hint: String,
+    #[serde(default)]
+    pub characters: Vec<String>,
+    #[serde(default)]
+    pub srt_dialogue: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub emotional_tone: String,
+    #[serde(default)]
+    pub quote_highlights: Vec<QuoteHighlight>,
+    #[serde(default)]
+    pub atom_ids: Vec<String>,
+    #[serde(default)]
+    pub keyframe_sheet_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilmStoryBible {
+    pub film_title: String,
+    #[serde(default)]
+    pub source_path: String,
+    #[serde(default)]
+    pub srt_path: String,
+    #[serde(default)]
+    pub total_duration_ms: u64,
+    #[serde(default)]
+    pub character_map: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub scenes: Vec<FilmScene>,
+}
+
+impl FilmStoryBible {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read FilmStoryBible: {}", path.display()))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("Invalid FilmStoryBible JSON: {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StylePluginSpec {
+    pub name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_cartridge_rel")]
+    pub cartridge_path: String,
+    #[serde(default = "default_rules_rel")]
+    pub director_rules_path: String,
+    #[serde(default)]
+    pub quote_break_enabled: bool,
+    #[serde(default = "default_true")]
+    pub default_story_lock: bool,
+}
+
+fn default_cartridge_rel() -> String { "cartridge.toml".to_string() }
+fn default_rules_rel() -> String { "director_rules.md".to_string() }
+
+impl StylePluginSpec {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read StylePluginSpec: {}", path.display()))?;
+        toml::from_str(&raw)
+            .with_context(|| format!("Invalid StylePluginSpec TOML: {}", path.display()))
+    }
+}
+
+pub fn load_style_plugin(plugins_dir: &Path, name: &str) -> Result<(StylePluginSpec, CartridgeSpec, String)> {
+    let pdir = plugins_dir.join(name);
+    let spec = StylePluginSpec::load(&pdir.join("plugin.toml"))?;
+    let cpath = pdir.join(&spec.cartridge_path);
+    let cartridge = CartridgeSpec::load(&cpath)?;
+    let rpath = pdir.join(&spec.director_rules_path);
+    let rules = if rpath.is_file() {
+        fs::read_to_string(&rpath).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok((spec, cartridge, rules))
+}
+
+pub fn list_style_plugins(plugins_dir: &Path) -> Result<Vec<StylePluginSpec>> {
+    let mut out = Vec::new();
+    if !plugins_dir.is_dir() {
+        return Ok(out);
+    }
+    let mut entries: Vec<_> = fs::read_dir(plugins_dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let pt = ent.path().join("plugin.toml");
+        if pt.is_file() {
+            if let Ok(sp) = StylePluginSpec::load(&pt) {
+                out.push(sp);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VirtualMediaItem {
+    pub virtual_id: String,
+    pub channel: String,
+    pub kind: String,
+    pub title: String,
+    pub virtual_url: String,
+    #[serde(default)]
+    pub thumb_url: String,
+    #[serde(default)]
+    pub duration_s: f64,
+    #[serde(default)]
+    pub transcript_excerpt: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VirtualMediaIndex {
+    pub query: String,
+    #[serde(default)]
+    pub items: Vec<VirtualMediaItem>,
+}
+
+impl VirtualMediaIndex {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read VirtualMediaIndex: {}", path.display()))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("Invalid VirtualMediaIndex JSON: {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterializePick {
+    pub virtual_id: String,
+    #[serde(default)]
+    pub start_s: f64,
+    #[serde(default = "default_slice_s")]
+    pub duration_s: f64,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default = "default_then")]
+    pub phase: String,
+    #[serde(default)]
+    pub cue: String,
+}
+
+fn default_slice_s() -> f64 { 12.0 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn style_plugin_and_bible_roundtrip() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("cinecore_ir_test_{uniq}"));
+        let pdir = root.join("phephim_recap");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("plugin.toml"),
+            r#"
+name = "phephim_recap"
+display_name = "Phe Phim Narrative Recap"
+description = "Story-locked recap"
+quote_break_enabled = true
+default_story_lock = true
+"#,
+        )
+        .unwrap();
+        fs::write(
+            pdir.join("cartridge.toml"),
+            "name = \"phephim_recap\"\nsemantic_weight = 90.0\n",
+        )
+        .unwrap();
+        fs::write(pdir.join("director_rules.md"), "# Rules\nStay in scene.").unwrap();
+
+        let listed = list_style_plugins(&root).unwrap();
+        assert_eq!(listed.len(), 1);
+        let (sp, cart, rules) = load_style_plugin(&root, "phephim_recap").unwrap();
+        assert!(sp.quote_break_enabled);
+        assert_eq!(cart.name, "phephim_recap");
+        assert!(rules.contains("Stay in scene"));
+
+        let bible_path = root.join("bible.json");
+        let mut cmap = std::collections::HashMap::new();
+        cmap.insert("CHAR_01".into(), "Pan Sheng".into());
+        let bible = FilmStoryBible {
+            film_title: "No More Bets".into(),
+            source_path: "movie.mp4".into(),
+            srt_path: "movie.srt".into(),
+            total_duration_ms: 600_000,
+            character_map: cmap,
+            scenes: vec![FilmScene {
+                scene_id: "scene_001".into(),
+                source_id: "nmb_part01".into(),
+                start_ms: 15_000,
+                end_ms: 55_000,
+                location_hint: "Office".into(),
+                characters: vec!["Pan Sheng".into()],
+                srt_dialogue: "Hello".into(),
+                summary: "Pan Sheng at work".into(),
+                emotional_tone: "reflective".into(),
+                quote_highlights: vec![],
+                atom_ids: vec!["nmb_part01_s001".into()],
+                keyframe_sheet_path: String::new(),
+            }],
+        };
+        bible.save(&bible_path).unwrap();
+        let loaded = FilmStoryBible::load(&bible_path).unwrap();
+        assert_eq!(loaded.scenes.len(), 1);
+        assert_eq!(loaded.character_map.get("CHAR_01").map(String::as_str), Some("Pan Sheng"));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
