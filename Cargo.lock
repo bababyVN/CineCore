@@ -92,11 +92,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
+name = "cinecore-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cinecore-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cinecore-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cinecore-audio",
+ "cinecore-critic",
  "cinecore-export",
+ "cinecore-gfx",
+ "cinecore-hunter",
  "cinecore-ir",
  "cinecore-solver",
  "cinecore-vault",
@@ -109,14 +123,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "cinecore-critic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cinecore-audio",
+ "cinecore-gfx",
+ "cinecore-ir",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cinecore-export"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cinecore-audio",
+ "cinecore-gfx",
  "cinecore-ir",
  "cinecore-vault",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "cinecore-gfx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cinecore-audio",
+ "cinecore-hunter",
+ "cinecore-ir",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cinecore-hunter"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cinecore-ir",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,13 @@
+[package]
+name = "cinecore-gfx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+cinecore-audio = { path = "../cinecore-audio" }
+cinecore-hunter = { path = "../cinecore-hunter" }
+cinecore-ir = { path = "../cinecore-ir" }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

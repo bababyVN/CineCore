@@ -22,6 +22,17 @@ from PIL import Image
 from transformers import AutoModel, AutoProcessor
 
 
+def compute_flat_banner_ratio(img_bgr: np.ndarray) -> float:
+    """Measure top-2 dominant coarse color-bucket share (catches TOI/Yahoo/blank banners)."""
+    small = cv2.resize(img_bgr, (96, 54), interpolation=cv2.INTER_AREA)
+    quant = (small // 24).astype(np.int32)
+    codes = (quant[:, :, 0] * 144 + quant[:, :, 1] * 12 + quant[:, :, 2]).ravel()
+    _, counts = np.unique(codes, return_counts=True)
+    counts.sort()
+    top2 = int(counts[-2:].sum()) if counts.size >= 2 else int(counts.sum())
+    return float(top2) / float(max(1, codes.size))
+
+
 def compute_phash(img_bgr: np.ndarray) -> str:
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     small = cv2.resize(gray, (8, 8), interpolation=cv2.INTER_AREA)
@@ -259,7 +270,9 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 a["letterbox_ratio"] = 0.0
                 a["has_corner_bug"] = False
                 a["crop_zoom"] = 1.0
-                a["clean"] = (0.05 <= a["luma"] <= 0.96)
+                flat_ratio = compute_flat_banner_ratio(img)
+                a["flat_banner_ratio"] = round(flat_ratio, 4)
+                a["clean"] = (0.05 <= a["luma"] <= 0.96) and (flat_ratio < 0.86)
                 thumb_p = thumbs_dir / f"{a['atom_id']}.jpg"
                 thumb = cv2.resize(img, (320, 180))
                 cv2.imwrite(str(thumb_p), thumb)
@@ -312,7 +325,9 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             a["has_corner_bug"] = has_bug
             a["crop_zoom"] = c_zoom
             in_tail_endscreen = (s_ms > total_dur_ms * 0.86)
-            a["clean"] = (0.06 <= luma <= 0.94) and (not in_tail_endscreen)
+            flat_ratio = compute_flat_banner_ratio(mid_frm)
+            a["flat_banner_ratio"] = round(flat_ratio, 4)
+            a["clean"] = (0.06 <= luma <= 0.94) and (not in_tail_endscreen) and (flat_ratio < 0.86)
 
             thumb_p = thumbs_dir / f"{a['atom_id']}.jpg"
             cv2.imwrite(str(thumb_p), cv2.resize(mid_frm, (320, 180)))
@@ -349,10 +364,46 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
 
     if all_feats:
         mat = torch.cat(all_feats, dim=0)
+        # Stage 3.5: Zero-cost GPU SigLIP2 Logo / Gameplay / Text-Slide Visual Gate
+        bad_prompts = [
+            "a website logo banner, brand trademark screen, or red or purple news logo graphic like TOI or Yahoo",
+            "a video game screenshot, 3D Nintendo cartoon gameplay, or animated game UI",
+            "a solid black empty screen or plain white graphic text card",
+        ]
+        good_prompts = [
+            "a real photograph or documentary video frame captured in the real world",
+            "a cinematic scene of animals, nature, helicopters, mountains, storms, airplanes, or space",
+        ]
+        bi = processor(text=bad_prompts, padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+        gi = processor(text=good_prompts, padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+        with torch.no_grad():
+            bf = model.get_text_features(**bi)
+            gf = model.get_text_features(**gi)
+            if hasattr(bf, "pooler_output"):
+                bf = bf.pooler_output
+            if hasattr(gf, "pooler_output"):
+                gf = gf.pooler_output
+            bf = F.normalize(bf.float(), p=2, dim=-1).cpu()
+            gf = F.normalize(gf.float(), p=2, dim=-1).cpu()
+
+        gated_cnt = 0
         for idx, s_i, e_i in group_slices:
             pooled = mat[s_i:e_i].mean(dim=0, keepdim=True)
             pooled = F.normalize(pooled, p=2, dim=-1).squeeze(0)
             atoms[idx]["embedding"] = [round(float(x), 6) for x in pooled.tolist()]
+            bad_sim = float((pooled @ bf.T).max())
+            good_sim = float((pooled @ gf.T).max())
+            diff = bad_sim - good_sim
+            flat_r = float(atoms[idx].get("flat_banner_ratio", 0.0))
+            if diff > 0.022 or (diff > 0.005 and flat_r >= 0.62):
+                atoms[idx]["clean"] = False
+                tags = list(atoms[idx].get("tags") or [])
+                if "siglip_trash_gate" not in tags:
+                    tags.append("siglip_trash_gate")
+                atoms[idx]["tags"] = tags
+                gated_cnt += 1
+        if gated_cnt:
+            print(f"SigLIP2 Visual Trash Gate filtered {gated_cnt} banner/game/blank atom(s).", flush=True)
 
     out_path.write_text(json.dumps(atoms), encoding="utf-8")
 

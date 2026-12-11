@@ -41,7 +41,14 @@ pub fn load_dotenv_map() -> HashMap<String, String> {
             }
         }
     }
-    for k in ["TMDB_API_KEY", "PEXELS_API_KEY", "YOUTUBE_API_KEY", "CINECORE_COOKIES_BROWSER"] {
+    for k in [
+        "TMDB_API_KEY",
+        "PEXELS_API_KEY",
+        "BRAVE_API_KEY",
+        "SEARXNG_URL",
+        "YOUTUBE_API_KEY",
+        "CINECORE_COOKIES_BROWSER",
+    ] {
         if let Ok(val) = env::var(k) {
             if !val.trim().is_empty() {
                 out.insert(k.to_string(), val.trim().to_string());
@@ -263,6 +270,7 @@ pub fn build_deep_vault(
     fs::create_dir_all(vault_dir)?;
     let vault_json = vault_dir.join("vault.json");
     let mut cached_by_key: HashMap<(String, u64, u64), MediaAtom> = HashMap::new();
+    let mut cached_by_uri: HashMap<String, Vec<MediaAtom>> = HashMap::new();
     if !force_rebuild && vault_json.is_file() {
         if let Ok(existing) = VaultStore::load(&vault_json) {
             for a in existing.atoms {
@@ -271,6 +279,7 @@ pub fn build_deep_vault(
                     && Path::new(&a.thumb_path).is_file()
                     && a.crop_zoom >= 1.0
                 {
+                    cached_by_uri.entry(a.uri.clone()).or_default().push(a.clone());
                     cached_by_key.insert((a.uri.clone(), a.start_ms, a.end_ms), a);
                 }
             }
@@ -331,6 +340,19 @@ pub fn build_deep_vault(
                 virtual_url: None,
             });
             continue;
+        }
+
+        if max_shots_per_source == 0 {
+            if let Some(prev_atoms) = cached_by_uri.get(&abs) {
+                for mut c in prev_atoms.iter().cloned() {
+                    c.source_id = src.id.clone();
+                    c.source_title = src.title.clone();
+                    c.phase = src.phase.clone();
+                    c.tags = src.tags.clone();
+                    cached_atoms.push(c);
+                }
+                continue;
+            }
         }
 
         let info = probe_media(p)?;
@@ -544,5 +566,85 @@ mod tests {
         assert_eq!(sampled.len(), 40);
         assert_eq!(sampled.first().unwrap().0, 1_500);
         assert!(sampled.last().unwrap().1 >= many_cuts[199]);
+    }
+
+    #[test]
+    fn incremental_reingest_reuses_cached_video_atoms_without_probing() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("cinecore_vault_fast_reingest_{uniq}"));
+        let vault_dir = root.join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+
+        let dummy_video = root.join("cached_movie.mp4");
+        fs::write(&dummy_video, b"not_a_real_mp4_so_ffprobe_would_fail_if_called").unwrap();
+        let abs_vid = fs::canonicalize(&dummy_video)
+            .unwrap()
+            .to_string_lossy()
+            .replace("\\\\?\\", "");
+
+        let dummy_thumb = vault_dir.join("thumb_01.jpg");
+        fs::write(&dummy_thumb, b"thumb_ok").unwrap();
+
+        let pre_atom = MediaAtom {
+            atom_id: "old_src_s001".into(),
+            source_id: "old_src".into(),
+            source_title: "Old Title".into(),
+            uri: abs_vid,
+            kind: "video".into(),
+            phase: "then".into(),
+            start_ms: 1000,
+            end_ms: 5000,
+            width: 1920,
+            height: 1080,
+            luma: 0.5,
+            motion_energy: 0.1,
+            shot_size: ShotSize::MS,
+            has_lip_flap: false,
+            transcript: "".into(),
+            action_caption: "cached caption".into(),
+            phash: "0123456789abcdef".into(),
+            clean: true,
+            tags: vec!["old".into()],
+            embedding: vec![0.25, 0.75],
+            thumb_path: dummy_thumb.to_string_lossy().to_string(),
+            crop_zoom: 1.0,
+            has_corner_bug: false,
+            letterbox_ratio: 0.0,
+            scene_id: "scene_007".into(),
+            characters: vec!["Pan Sheng".into()],
+            dense_labels: vec![],
+            virtual_url: None,
+        };
+        VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![pre_atom],
+        }
+        .save(&vault_dir.join("vault.json"))
+        .unwrap();
+
+        let manifest = SourceManifest {
+            topic: "t".into(),
+            sources: vec![cinecore_ir::SourceEntry {
+                id: "renamed_src".into(),
+                title: "Updated Movie".into(),
+                path: dummy_video.to_string_lossy().to_string(),
+                phase: "now".into(),
+                tags: vec!["char_01".into(), "now".into()],
+            }],
+        };
+
+        let store = build_deep_vault(&manifest, &vault_dir, "m", 0, true, false).unwrap();
+        assert_eq!(store.atoms.len(), 1);
+        assert_eq!(store.atoms[0].atom_id, "old_src_s001");
+        assert_eq!(store.atoms[0].source_id, "renamed_src");
+        assert_eq!(store.atoms[0].source_title, "Updated Movie");
+        assert_eq!(store.atoms[0].phase, "now");
+        assert_eq!(store.atoms[0].tags, vec!["char_01", "now"]);
+        assert_eq!(store.atoms[0].scene_id, "scene_007");
+        let _ = fs::remove_dir_all(&root);
     }
 }

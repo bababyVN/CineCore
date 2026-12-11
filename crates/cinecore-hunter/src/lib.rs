@@ -1,0 +1,741 @@
+pub mod entities;
+pub mod firewall;
+pub mod net;
+pub mod providers;
+pub mod sniffer;
+
+use anyhow::Result;
+use cinecore_ir::{DirectorBlueprint, SolvedTimeline, SourceEntry, SourceManifest};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+pub use entities::plan_queries_from_blueprint;
+pub use firewall::{
+    is_blocked_page_domain, is_clean_media_url, is_direct_video_url, score_candidate,
+    verify_downloaded_media,
+};
+pub use net::{load_env_map, run_command_with_timeout, stable_id};
+pub use sniffer::{parse_html_evidence, sniff_webpage};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaCandidate {
+    pub candidate_id: String,
+    pub query: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub phase: String,
+    pub provider: String,
+    #[serde(default)]
+    pub domain: String,
+    pub kind: String, // "photo" | "video"
+    pub title: String,
+    pub media_url: String,
+    #[serde(default)]
+    pub page_url: String,
+    #[serde(default)]
+    pub thumb_url: String,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub duration_s: f64,
+    #[serde(default)]
+    pub relevance_score: f64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArticleEvidence {
+    pub url: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub headline: String,
+    #[serde(default)]
+    pub published_date: String,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub lead_image_url: String,
+    #[serde(default)]
+    pub extra_images: Vec<String>,
+    #[serde(default)]
+    pub video_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntityQuery {
+    pub query: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub desired_kind: String, // "photo" | "video" | "any"
+    #[serde(default)]
+    pub beat_ids: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UniversalHuntIndex {
+    pub mode: String, // "zero_key" | "hybrid_with_optional_keys"
+    #[serde(default)]
+    pub active_providers: Vec<String>,
+    #[serde(default)]
+    pub queries: Vec<EntityQuery>,
+    #[serde(default)]
+    pub evidences: Vec<ArticleEvidence>,
+    #[serde(default)]
+    pub candidates: Vec<MediaCandidate>,
+}
+
+impl UniversalHuntIndex {
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = fs::read_to_string(path)?;
+        Ok(serde_json::from_str(raw.trim_start_matches('\u{feff}'))?)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HunterConfig {
+    pub limit_per_provider: usize,
+    pub enable_sniff: bool,
+    pub enable_youtube_meta: bool,
+}
+
+impl Default for HunterConfig {
+    fn default() -> Self {
+        Self {
+            limit_per_provider: 6,
+            enable_sniff: true,
+            enable_youtube_meta: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterializeReport {
+    pub added_photos: usize,
+    pub added_videos: usize,
+    pub rejected_quality: usize,
+    pub skipped_duplicates: usize,
+}
+
+/// Fan out all Zero-Key + Optional-Key providers in parallel threads and score cleanly.
+pub fn hunt_universal(
+    query: &str,
+    scope: &str,
+    phase: &str,
+    cfg: &HunterConfig,
+) -> Result<UniversalHuntIndex> {
+    let env_map = load_env_map();
+    let lim = cfg.limit_per_provider.clamp(1, 10);
+
+    let mut active = vec![
+        "wikipedia".to_string(),
+        "wikimedia".to_string(),
+        "openverse".to_string(),
+        "tvmaze".to_string(),
+        "archive_org".to_string(),
+        "ddg_lite".to_string(),
+        "bing_news_rss".to_string(),
+    ];
+    if cfg.enable_youtube_meta {
+        active.push("youtube_meta".to_string());
+    }
+    let tmdb_key = env_map.get("TMDB_API_KEY").cloned();
+    let pexels_key = env_map.get("PEXELS_API_KEY").cloned();
+    let brave_key = env_map.get("BRAVE_API_KEY").cloned();
+    let searx_url = env_map.get("SEARXNG_URL").cloned();
+    let yt_key = env_map.get("YOUTUBE_API_KEY").cloned();
+
+    let has_optional = tmdb_key.is_some()
+        || pexels_key.is_some()
+        || brave_key.is_some()
+        || searx_url.is_some()
+        || yt_key.is_some();
+
+    if tmdb_key.is_some() {
+        active.push("tmdb".into());
+    }
+    if pexels_key.is_some() {
+        active.push("pexels".into());
+    }
+    if brave_key.is_some() {
+        active.push("brave_images".into());
+    }
+    if searx_url.is_some() {
+        active.push("searxng".into());
+    }
+    if yt_key.is_some() {
+        active.push("youtube_api".into());
+    }
+
+    let (evs, raw_cands) = thread::scope(|s| {
+        let h_wp = s.spawn(|| providers::query_wikipedia(query, scope, phase, lim));
+        let h_wm = s.spawn(|| providers::query_wikimedia(query, scope, phase, lim));
+        let h_ov = s.spawn(|| providers::query_openverse(query, scope, phase, lim));
+        let h_tv = s.spawn(|| providers::query_tvmaze(query, scope, phase, lim));
+        let h_ia = s.spawn(|| providers::query_archive_org(query, scope, phase, 3));
+        let h_ddg = s.spawn(|| providers::query_ddg_lite_and_sniff(query, scope, phase, 4, cfg.enable_sniff));
+        let h_rss = s.spawn(|| providers::query_bing_news_rss_and_sniff(query, scope, phase, 4, cfg.enable_sniff));
+        let h_ytm = if cfg.enable_youtube_meta {
+            Some(s.spawn(|| providers::query_youtube_meta(query, scope, phase, 4)))
+        } else {
+            None
+        };
+
+        let h_tmdb = tmdb_key.as_deref().map(|k| s.spawn(move || providers::query_tmdb(query, scope, phase, k, lim)));
+        let h_px = pexels_key.as_deref().map(|k| s.spawn(move || providers::query_pexels(query, scope, phase, k, lim)));
+        let h_br = brave_key.as_deref().map(|k| s.spawn(move || providers::query_brave(query, scope, phase, k, lim)));
+        let h_sx = searx_url.as_deref().map(|u| s.spawn(move || providers::query_searxng(query, scope, phase, u, lim)));
+        let h_yta = yt_key.as_deref().map(|k| s.spawn(move || providers::query_youtube_api(query, scope, phase, k, 4)));
+
+        let mut all_cands = Vec::new();
+        let mut all_evs = Vec::new();
+
+        if let Ok(v) = h_wp.join() { all_cands.extend(v); }
+        if let Ok(v) = h_wm.join() { all_cands.extend(v); }
+        if let Ok(v) = h_ov.join() { all_cands.extend(v); }
+        if let Ok(v) = h_tv.join() { all_cands.extend(v); }
+        if let Ok(v) = h_ia.join() { all_cands.extend(v); }
+        if let Ok((e, c)) = h_ddg.join() {
+            all_evs.extend(e);
+            all_cands.extend(c);
+        }
+        if let Ok((e, c)) = h_rss.join() {
+            all_evs.extend(e);
+            all_cands.extend(c);
+        }
+        if let Some(h) = h_ytm {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_tmdb {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_px {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_br {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_sx {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_yta {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+
+        (all_evs, all_cands)
+    });
+
+    let mut seen_urls = HashSet::new();
+    let mut cands: Vec<MediaCandidate> = raw_cands
+        .into_iter()
+        .filter(|c| is_clean_media_url(&c.media_url) && seen_urls.insert(c.media_url.clone()))
+        .collect();
+    cands.sort_by(|a, b| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut seen_ev = HashSet::new();
+    let dedup_evs: Vec<ArticleEvidence> = evs
+        .into_iter()
+        .filter(|e| seen_ev.insert(e.url.clone()))
+        .collect();
+
+    Ok(UniversalHuntIndex {
+        mode: if has_optional {
+            "hybrid_with_optional_keys".into()
+        } else {
+            "zero_key".into()
+        },
+        active_providers: active,
+        queries: vec![EntityQuery {
+            query: query.to_string(),
+            scope: scope.to_string(),
+            phase: phase.to_string(),
+            desired_kind: "any".into(),
+            beat_ids: vec![],
+        }],
+        evidences: dedup_evs,
+        candidates: cands,
+    })
+}
+
+/// Multi-beat hunt across an entire DirectorBlueprint (optionally focusing ONLY on weak SolvedTimeline beats).
+pub fn hunt_blueprint(
+    blueprint: &DirectorBlueprint,
+    solved: Option<&SolvedTimeline>,
+    siglip_threshold: f64,
+    max_queries: usize,
+    cfg: &HunterConfig,
+) -> Result<UniversalHuntIndex> {
+    let queries = plan_queries_from_blueprint(blueprint, solved, siglip_threshold, max_queries);
+    let mut all_evs = Vec::new();
+    let mut all_cands = Vec::new();
+    let mut mode = "zero_key".to_string();
+    let mut active_providers = Vec::new();
+
+    for (idx, q) in queries.iter().enumerate() {
+        println!(
+            "Mắt Thần v3 [{}/{}]: query=\"{}\" scope=\"{}\" phase=\"{}\" beats={:?}",
+            idx + 1,
+            queries.len(),
+            q.query,
+            q.scope,
+            q.phase,
+            q.beat_ids
+        );
+        if let Ok(sub) = hunt_universal(&q.query, &q.scope, &q.phase, cfg) {
+            if sub.mode == "hybrid_with_optional_keys" {
+                mode = sub.mode;
+            }
+            if active_providers.is_empty() {
+                active_providers = sub.active_providers;
+            }
+            all_evs.extend(sub.evidences);
+            all_cands.extend(sub.candidates);
+        }
+    }
+
+    let mut seen_url = HashSet::new();
+    let mut dedup_cands: Vec<MediaCandidate> = all_cands
+        .into_iter()
+        .filter(|c| seen_url.insert(c.media_url.clone()))
+        .collect();
+    dedup_cands.sort_by(|a, b| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut seen_ev = HashSet::new();
+    let dedup_evs: Vec<ArticleEvidence> = all_evs
+        .into_iter()
+        .filter(|e| seen_ev.insert(e.url.clone()))
+        .collect();
+
+    Ok(UniversalHuntIndex {
+        mode,
+        active_providers,
+        queries,
+        evidences: dedup_evs,
+        candidates: dedup_cands,
+    })
+}
+
+fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path) -> Result<bool> {
+    let sid = stable_id("hv3v", &cand.media_url);
+    let cache_file = cache_dir.join(format!("{sid}.mp4"));
+
+    if !cache_file.is_file() || fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0) < 50_000 {
+        let stream_url = if cand.media_url.contains("youtube.com") || cand.media_url.contains("youtu.be") {
+            let yt_exe = if Path::new(r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe").is_file() {
+                r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe"
+            } else {
+                "yt-dlp"
+            };
+            let mut yt_cmd = Command::new(yt_exe);
+            yt_cmd.args([
+                "--no-warnings",
+                "-f",
+                "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1][ext=mp4]/best",
+                "-g",
+                &cand.media_url,
+            ]);
+            let out = run_command_with_timeout(&mut yt_cmd, Duration::from_secs(18))?;
+            let line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if line.is_empty() {
+                return Ok(false);
+            }
+            line
+        } else if is_direct_video_url(&cand.media_url) {
+            cand.media_url.clone()
+        } else {
+            return Ok(false);
+        };
+
+        let mut ff_cmd = Command::new("ffmpeg");
+        ff_cmd
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-user_agent",
+                net::BROWSER_USER_AGENT,
+                "-rw_timeout",
+                "10000000",
+                "-ss",
+                "2.0",
+                "-t",
+                "12.0",
+                "-i",
+                &stream_url,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "22",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&cache_file);
+
+        let st = run_command_with_timeout(&mut ff_cmd, Duration::from_secs(28));
+        match st {
+            Ok(o) if o.status.success() && cache_file.is_file() => {}
+            _ => {
+                let _ = fs::remove_file(&cache_file);
+                return Ok(false);
+            }
+        }
+    }
+
+    fs::copy(&cache_file, dest)?;
+    Ok(true)
+}
+
+/// Download & verify top ranked clean candidates per query into `media_dir` and append to `SourceManifest`.
+pub fn materialize_index(
+    index: &UniversalHuntIndex,
+    manifest_path: &Path,
+    media_dir: &Path,
+    max_photos_per_query: usize,
+    max_videos_per_query: usize,
+    min_short_side: u32,
+) -> Result<MaterializeReport> {
+    let mut mf = if manifest_path.is_file() {
+        SourceManifest::load(manifest_path)?
+    } else {
+        SourceManifest {
+            topic: index
+                .queries
+                .first()
+                .map(|q| q.query.clone())
+                .unwrap_or_else(|| "CineCore Hunter v3".into()),
+            sources: Vec::new(),
+        }
+    };
+
+    let mut existing_ids: HashSet<String> = mf.sources.iter().map(|s| s.id.clone()).collect();
+    let mut seen_hashes: HashSet<String> = HashSet::new();
+    for s in &mf.sources {
+        let p = Path::new(&s.path);
+        if p.is_file() {
+            if let Ok(bytes) = fs::read(p) {
+                if bytes.len() <= 2_500_000 {
+                    seen_hashes.insert(net::fnv1a_bytes_hex(&bytes));
+                }
+            }
+        }
+    }
+
+    let photos_dir = media_dir.join("photos");
+    let videos_dir = media_dir.join("videos");
+    let cache_dir = Path::new(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\global_cache\hunter_v3");
+    fs::create_dir_all(&photos_dir)?;
+    fs::create_dir_all(&videos_dir)?;
+    fs::create_dir_all(cache_dir)?;
+
+    let mut report = MaterializeReport {
+        added_photos: 0,
+        added_videos: 0,
+        rejected_quality: 0,
+        skipped_duplicates: 0,
+    };
+
+    let mut photo_counts: std::collections::HashMap<(String, String, String), usize> = std::collections::HashMap::new();
+    let mut video_counts: std::collections::HashMap<(String, String, String), usize> = std::collections::HashMap::new();
+
+    for cand in &index.candidates {
+        let q_key = (
+            cand.query.to_ascii_lowercase(),
+            cand.scope.to_ascii_lowercase(),
+            cand.phase.to_ascii_lowercase(),
+        );
+
+        if cand.kind == "photo" {
+            let cnt = photo_counts.get(&q_key).copied().unwrap_or(0);
+            if cnt >= max_photos_per_query {
+                continue;
+            }
+            let sid = stable_id("hv3p", &cand.media_url);
+            if existing_ids.contains(&sid) {
+                report.skipped_duplicates += 1;
+                continue;
+            }
+            let ext = if cand.media_url.to_ascii_lowercase().contains(".png") {
+                "png"
+            } else if cand.media_url.to_ascii_lowercase().contains(".webp") {
+                "webp"
+            } else {
+                "jpg"
+            };
+            let dest = photos_dir.join(format!("{sid}.{ext}"));
+            if net::http_download_file(&cand.media_url, &dest, 15, Some(15_000_000)).is_err() {
+                report.rejected_quality += 1;
+                continue;
+            }
+            if verify_downloaded_media(&dest, "photo", min_short_side).is_err() {
+                let _ = fs::remove_file(&dest);
+                report.rejected_quality += 1;
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&dest) {
+                let h = net::fnv1a_bytes_hex(&bytes);
+                if !seen_hashes.insert(h) {
+                    let _ = fs::remove_file(&dest);
+                    report.skipped_duplicates += 1;
+                    continue;
+                }
+            }
+
+            let mut tags = cand.tags.clone();
+            if !cand.scope.is_empty() && !tags.contains(&cand.scope) {
+                tags.insert(0, cand.scope.clone());
+            }
+            mf.sources.push(SourceEntry {
+                id: sid.clone(),
+                title: cand.title.clone(),
+                path: dest.to_string_lossy().to_string(),
+                phase: if cand.phase.is_empty() {
+                    "now".into()
+                } else {
+                    cand.phase.clone()
+                },
+                tags,
+            });
+            existing_ids.insert(sid);
+            *photo_counts.entry(q_key).or_insert(0) += 1;
+            report.added_photos += 1;
+        } else if cand.kind == "video" {
+            let cnt = video_counts.get(&q_key).copied().unwrap_or(0);
+            if cnt >= max_videos_per_query {
+                continue;
+            }
+            let sid = stable_id("hv3v", &cand.media_url);
+            if existing_ids.contains(&sid) {
+                report.skipped_duplicates += 1;
+                continue;
+            }
+            let dest = videos_dir.join(format!("{sid}.mp4"));
+            match copy_cached_video_slice(cand, &dest, cache_dir) {
+                Ok(true) => {}
+                _ => {
+                    report.rejected_quality += 1;
+                    continue;
+                }
+            }
+            if verify_downloaded_media(&dest, "video", min_short_side.min(480)).is_err() {
+                let _ = fs::remove_file(&dest);
+                report.rejected_quality += 1;
+                continue;
+            }
+            let mut tags = cand.tags.clone();
+            if !cand.scope.is_empty() && !tags.contains(&cand.scope) {
+                tags.insert(0, cand.scope.clone());
+            }
+            mf.sources.push(SourceEntry {
+                id: sid.clone(),
+                title: cand.title.clone(),
+                path: dest.to_string_lossy().to_string(),
+                phase: if cand.phase.is_empty() {
+                    "then".into()
+                } else {
+                    cand.phase.clone()
+                },
+                tags,
+            });
+            existing_ids.insert(sid);
+            *video_counts.entry(q_key).or_insert(0) += 1;
+            report.added_videos += 1;
+        }
+    }
+
+    mf.save(manifest_path)?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cinecore_ir::{BeatTier, MediaMode, Mood, StoryNode};
+
+    #[test]
+    fn firewall_blocks_watermarks_and_junk_urls() {
+        assert!(!is_clean_media_url("https://media.gettyimages.com/id/1234/photo.jpg"));
+        assert!(!is_clean_media_url("https://image.shutterstock.com/z/stock-photo.jpg"));
+        assert!(!is_clean_media_url("https://c8.alamy.com/comp/ABC/actor.jpg"));
+        assert!(!is_clean_media_url("https://example.com/favicon.ico"));
+        assert!(!is_clean_media_url("https://example.com/badge.svg"));
+        assert!(!is_clean_media_url("data:image/png;base64,AAA"));
+
+        assert!(is_clean_media_url("https://upload.wikimedia.org/wikipedia/commons/a/a1/Actor_2025.jpg"));
+        assert!(is_clean_media_url("https://image.tmdb.org/t/p/original/abc123.jpg"));
+        assert!(is_clean_media_url("https://cdn.example-news.com/images/premiere-2026.jpg"));
+
+        assert!(is_blocked_page_domain("https://www.instagram.com/p/123/"));
+        assert!(is_blocked_page_domain("https://www.gettyimages.com/photos/actor"));
+        assert!(!is_blocked_page_domain("https://en.wikipedia.org/wiki/The_Machinist"));
+    }
+
+    #[test]
+    fn parses_ddg_lite_and_bing_news_rss() {
+        let ddg_html = r#"
+            <a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FThe_Machinist&amp;rut=123">Wiki</a>
+            <a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.imdb.com%2Ftitle%2Ftt0361862%2F&amp;rut=456">IMDb</a>
+            <a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FThe_Machinist&amp;rut=789">Dup</a>
+        "#;
+        let links = providers::parse_ddg_lite_links(ddg_html);
+        assert_eq!(
+            links,
+            vec![
+                "https://en.wikipedia.org/wiki/The_Machinist",
+                "https://www.imdb.com/title/tt0361862/"
+            ]
+        );
+
+        let rss_xml = r#"
+        <rss><channel>
+          <item>
+            <title>Christian Bale returns for Madden role</title>
+            <link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2ffandomwire.com%2fbale-madden%2f&amp;c=9</link>
+            <description>Intense transformation &amp; premiere photos.</description>
+            <pubDate>Thu, 10 Dec 2026 08:00:00 GMT</pubDate>
+            <News:Image>https://cdn.fandomwire.com/bale-lead.jpg</News:Image>
+          </item>
+        </channel></rss>"#;
+        let items = providers::parse_bing_news_rss(rss_xml);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].article_url, "https://fandomwire.com/bale-madden/");
+        assert_eq!(items[0].image_url, "https://cdn.fandomwire.com/bale-lead.jpg");
+        assert!(items[0].title.contains("Christian Bale"));
+    }
+
+    #[test]
+    fn html_sniffer_extracts_og_jsonld_and_filters_watermarks() {
+        let html = r#"
+        <html><head>
+            <title>Test Page | Daily Cinema</title>
+            <meta property="og:title" content="Christian Bale Shocks Fans at 2026 Premiere">
+            <meta property="og:description" content="New red carpet photos show Bale looking unrecognizable.">
+            <meta property="article:published_time" content="2026-11-04T12:00:00Z">
+            <meta property="og:image" content="/assets/hero-bale-2026.jpg">
+            <script type="application/ld+json">
+            {
+              "@type": "NewsArticle",
+              "headline": "Christian Bale 2026 Premiere",
+              "image": ["https://media.gettyimages.com/watermark.jpg", "https://static.example.org/hd/bale-stage.png"]
+            }
+            </script>
+        </head><body>
+            <img src="https://example.org/favicon.ico" />
+            <img data-src="/photos/cast-group.jpg" />
+        </body></html>
+        "#;
+        let (ev, cands) = parse_html_evidence(
+            "https://news.example.org/articles/bale-2026",
+            html,
+            "Christian Bale 2026 Premiere",
+            "char_bale",
+            "now",
+            5,
+        );
+        assert_eq!(ev.headline, "Christian Bale 2026 Premiere");
+        assert_eq!(ev.published_date, "2026-11-04T12:00:00Z");
+        assert_eq!(ev.lead_image_url, "https://news.example.org/assets/hero-bale-2026.jpg");
+        assert!(cands.iter().all(|c| !c.media_url.contains("gettyimages") && !c.media_url.contains("favicon")));
+        assert!(cands.iter().any(|c| c.media_url == "https://static.example.org/hd/bale-stage.png"));
+        assert!(cands.iter().any(|c| c.media_url == "https://news.example.org/photos/cast-group.jpg"));
+    }
+
+    #[test]
+    fn command_timeout_kills_slow_child() {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"]);
+        let t0 = std::time::Instant::now();
+        let res = run_command_with_timeout(&mut cmd, Duration::from_millis(400));
+        assert!(res.is_err());
+        assert!(t0.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn blueprint_planner_prioritizes_weak_beats_with_scope() {
+        let bp = DirectorBlueprint {
+            project_name: "p".into(),
+            video_title: "t".into(),
+            watermark_label: "CC".into(),
+            voice_path: "".into(),
+            srt_path: "".into(),
+            bgm_path: "".into(),
+            nodes: vec![
+                StoryNode {
+                    id: 1, start_ms: 0, end_ms: 3000,
+                    narration: "Strong already".into(), visual_cue: "Macaulay Culkin Home Alone".into(),
+                    tier: BeatTier::Broll, media_mode: MediaMode::Film, mood: Mood::Neutral,
+                    section_number: Some(1), section_title: "Macaulay Culkin".into(),
+                    is_hook: false, is_title_card: false, is_section_start: true,
+                    lower_third_label: "".into(), required_source_id: None,
+                    required_scope: Some("char_01".into()), required_phase: Some("then".into()),
+                    quote_keywords: vec![], required_scene_id: None, preferred_scene_ids: vec![],
+                    required_characters: vec![], dense_2fps_action: false, narrative_arc: None,
+                },
+                StoryNode {
+                    id: 2, start_ms: 3000, end_ms: 7000,
+                    narration: "Today Mara Wilson speaks about Matilda".into(), visual_cue: "Mara Wilson 2026 portrait".into(),
+                    tier: BeatTier::Hero, media_mode: MediaMode::Photo, mood: Mood::Reflective,
+                    section_number: Some(34), section_title: "Mara Wilson".into(),
+                    is_hook: false, is_title_card: false, is_section_start: false,
+                    lower_third_label: "".into(), required_source_id: None,
+                    required_scope: Some("char_34".into()), required_phase: Some("now".into()),
+                    quote_keywords: vec![], required_scene_id: None, preferred_scene_ids: vec![],
+                    required_characters: vec![], dense_2fps_action: false, narrative_arc: None,
+                },
+            ],
+        };
+        let solved = SolvedTimeline {
+            project_name: "p".into(), video_title: "t".into(), cartridge_name: "top15_docu".into(),
+            voice_path: "".into(), srt_path: "".into(), bgm_path: "".into(), watermark_label: "CC".into(),
+            nodes: vec![
+                cinecore_ir::SolvedNode {
+                    node: bp.nodes[0].clone(),
+                    chosen_atom_id: Some("a1".into()),
+                    top_candidates: vec![cinecore_ir::CandidatePick { atom_id: "a1".into(), score: 10.0, reason: "SigLIP=0.1450".into() }],
+                },
+                cinecore_ir::SolvedNode {
+                    node: bp.nodes[1].clone(),
+                    chosen_atom_id: Some("a2".into()),
+                    top_candidates: vec![cinecore_ir::CandidatePick { atom_id: "a2".into(), score: 5.0, reason: "SigLIP=0.0610".into() }],
+                },
+            ],
+        };
+        let qs = plan_queries_from_blueprint(&bp, Some(&solved), 0.088, 10);
+        assert_eq!(qs.len(), 1);
+        assert_eq!(qs[0].scope, "char_34");
+        assert_eq!(qs[0].phase, "now");
+        assert_eq!(qs[0].beat_ids, vec![2]);
+        assert!(qs[0].query.contains("Mara Wilson"));
+    }
+}

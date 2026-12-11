@@ -1,0 +1,410 @@
+use cinecore_audio::VoiceProsodyProfile;
+use cinecore_hunter::{ArticleEvidence, UniversalHuntIndex};
+use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, Mood, SolvedTimeline, VaultStore};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PunchInCue {
+    pub beat_id: usize,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub peak_scale: f64,
+    pub hold_ms: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KineticCallout {
+    pub beat_id: usize,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub text: String,
+    pub style: String, // "big_number" | "year_stamp" | "keyword_pop"
+    pub color_rgb: [f64; 3],
+    pub font_size: f64,
+    pub pos_x: f64,
+    pub pos_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitScreenCue {
+    pub beat_id: usize,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub subject_label: String,
+    pub then_uri: String,
+    pub then_start_ms: u64,
+    pub now_uri: String,
+    pub now_start_ms: u64,
+    pub left_badge: String,
+    pub right_badge: String,
+    #[serde(default)]
+    pub rendered_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewspaperCardCue {
+    pub beat_id: usize,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub domain: String,
+    pub headline: String,
+    #[serde(default)]
+    pub published_date: String,
+    #[serde(default)]
+    pub snippet: String,
+    #[serde(default)]
+    pub highlight_phrase: String,
+    #[serde(default)]
+    pub rendered_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GfxStats {
+    pub total_punch_ins: usize,
+    pub total_kinetic_callouts: usize,
+    pub total_split_screens: usize,
+    pub total_newspaper_cards: usize,
+    pub visual_interrupts_per_min: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionGfxPlan {
+    pub project_name: String,
+    #[serde(default)]
+    pub punch_ins: Vec<PunchInCue>,
+    #[serde(default)]
+    pub kinetic_callouts: Vec<KineticCallout>,
+    #[serde(default)]
+    pub split_screens: Vec<SplitScreenCue>,
+    #[serde(default)]
+    pub newspaper_cards: Vec<NewspaperCardCue>,
+    pub stats: GfxStats,
+}
+
+impl MotionGfxPlan {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let raw = fs::read_to_string(path)?;
+        Ok(serde_json::from_str(raw.trim_start_matches('\u{feff}'))?)
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn recompute_stats(&mut self, total_duration_ms: u64) {
+        let total = self.punch_ins.len()
+            + self.kinetic_callouts.len()
+            + self.split_screens.len()
+            + self.newspaper_cards.len();
+        let mins = (total_duration_ms as f64 / 60_000.0).max(0.01);
+        self.stats = GfxStats {
+            total_punch_ins: self.punch_ins.len(),
+            total_kinetic_callouts: self.kinetic_callouts.len(),
+            total_split_screens: self.split_screens.len(),
+            total_newspaper_cards: self.newspaper_cards.len(),
+            visual_interrupts_per_min: total as f64 / mins,
+        };
+    }
+}
+
+fn atom_scope(atom: &MediaAtom) -> String {
+    atom.tags
+        .iter()
+        .find(|t| t.starts_with("char_") || t.starts_with("scope_"))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn extract_kinetic_callout(narration: &str) -> Option<(String, String, [f64; 3], f64)> {
+    static STAT_RE: OnceLock<Regex> = OnceLock::new();
+    static YEAR_RE: OnceLock<Regex> = OnceLock::new();
+    let stat_re = STAT_RE.get_or_init(|| {
+        Regex::new(r"(?i)(\$?\d[\d.,]*\s*(?:million|billion|thousand|triệu|tỷ|nghìn|kilograms?|pounds?|kg|meters?|hours?|feet|miles?|mph|%|years?|năm|M\+|K\+|oscars?|awards?))").unwrap()
+    });
+    let year_re = YEAR_RE.get_or_init(|| Regex::new(r"\b(19[5-9]\d|20[0-2]\d)\b").unwrap());
+
+    if let Some(cap) = stat_re.captures(narration) {
+        let raw = cap.get(1)?.as_str().trim();
+        let up = raw.to_ascii_uppercase();
+        return Some((up, "big_number".into(), [0.98, 0.82, 0.18], 11.5));
+    }
+    if let Some(cap) = year_re.captures(narration) {
+        let y = cap.get(1)?.as_str().trim().to_string();
+        return Some((y, "year_stamp".into(), [0.96, 0.96, 0.98], 10.5));
+    }
+    None
+}
+
+fn has_evidence_cue(narration: &str) -> bool {
+    let low = narration.to_ascii_lowercase();
+    [
+        "reported",
+        "according to",
+        "court",
+        "arrested",
+        "headline",
+        "newspaper",
+        "article",
+        "police",
+        "investigat",
+        "theo báo",
+        "truyền thông",
+        "bài báo",
+        "tòa án",
+        "bị bắt",
+        "cảnh sát",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+fn match_article_evidence<'a>(
+    node_text: &str,
+    evidences: &'a [ArticleEvidence],
+    used_urls: &HashSet<String>,
+) -> Option<&'a ArticleEvidence> {
+    let low = node_text.to_ascii_lowercase();
+    let tokens: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 4)
+        .filter(|t| !matches!(*t, "that" | "with" | "from" | "this" | "about" | "today"))
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(usize, &ArticleEvidence)> = None;
+    for ev in evidences {
+        if used_urls.contains(&ev.url) || ev.headline.trim().is_empty() {
+            continue;
+        }
+        let hay = format!("{} {}", ev.headline, ev.snippet).to_ascii_lowercase();
+        let hits = tokens.iter().filter(|t| hay.contains(**t)).count();
+        if hits >= 2 && best.map(|(bh, _)| hits > bh).unwrap_or(true) {
+            best = Some((hits, ev));
+        }
+    }
+    best.map(|(_, ev)| ev)
+}
+
+pub fn build_motion_gfx_plan(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    _cartridge: &CartridgeSpec,
+    prosody: Option<&VoiceProsodyProfile>,
+    hunt_index: Option<&UniversalHuntIndex>,
+) -> MotionGfxPlan {
+    let atom_map: HashMap<&str, &MediaAtom> = vault
+        .atoms
+        .iter()
+        .map(|a| (a.atom_id.as_str(), a))
+        .collect();
+
+    // Index best fallback `then` atom per scope from vault in case NOW appears without prior timeline THEN
+    let mut vault_then_by_scope: HashMap<String, &MediaAtom> = HashMap::new();
+    for a in &vault.atoms {
+        if a.clean && a.phase == "then" && Path::new(&a.uri).is_file() {
+            let sc = atom_scope(a);
+            if !sc.is_empty() {
+                vault_then_by_scope.entry(sc).or_insert(a);
+            }
+        }
+    }
+
+    let mut timeline_then_by_scope: HashMap<String, &MediaAtom> = HashMap::new();
+    let mut split_done_scopes: HashSet<String> = HashSet::new();
+    let mut used_ev_urls: HashSet<String> = HashSet::new();
+
+    let mut split_screens: Vec<SplitScreenCue> = Vec::new();
+    let mut newspaper_cards: Vec<NewspaperCardCue> = Vec::new();
+    let mut kinetic_callouts: Vec<KineticCallout> = Vec::new();
+    let mut punch_ins: Vec<PunchInCue> = Vec::new();
+
+    let mut last_split_ms: Option<u64> = None;
+    let mut last_card_ms: Option<u64> = None;
+    let mut last_callout_ms: Option<u64> = None;
+    let mut last_punch_ms: Option<u64> = None;
+    let mut total_duration_ms = 0u64;
+
+    let evidences = hunt_index.map(|h| h.evidences.as_slice()).unwrap_or(&[]);
+
+    for (idx, sn) in tl.nodes.iter().enumerate() {
+        let n = &sn.node;
+        let dur_ms = n.duration_ms();
+        total_duration_ms = total_duration_ms.max(n.end_ms);
+
+        let atom_opt = sn.chosen_atom_id.as_deref().and_then(|id| atom_map.get(id).copied());
+        let scope = n
+            .required_scope
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| atom_opt.map(atom_scope))
+            .unwrap_or_default();
+
+        if let Some(atom) = atom_opt {
+            if atom.phase == "then" && !scope.is_empty() && Path::new(&atom.uri).is_file() {
+                timeline_then_by_scope.entry(scope.clone()).or_insert(atom);
+            }
+        }
+
+        let mut beat_has_overlay_card = false;
+
+        // 1. THEN | NOW Split-Screen on `then -> now` transitions (max 12 per video, >= 20s spacing)
+        if idx > 0 && !n.is_title_card && split_screens.len() < 12 && dur_ms >= 2200 {
+            let split_cd_ok = last_split_ms.map(|t| n.start_ms >= t + 20_000).unwrap_or(true);
+            let is_now_beat = n.required_phase.as_deref() == Some("now")
+                || atom_opt.map(|a| a.phase == "now").unwrap_or(false);
+            if split_cd_ok && is_now_beat && !scope.is_empty() && !split_done_scopes.contains(&scope) {
+                if let (Some(then_atom), Some(now_atom)) = (
+                    timeline_then_by_scope.get(&scope).or_else(|| vault_then_by_scope.get(&scope)).copied(),
+                    atom_opt,
+                ) {
+                    if Path::new(&then_atom.uri).is_file()
+                        && Path::new(&now_atom.uri).is_file()
+                        && then_atom.uri != now_atom.uri
+                    {
+                        let label = if !n.section_title.is_empty() {
+                            n.section_title.clone()
+                        } else if !n.lower_third_label.is_empty() {
+                            n.lower_third_label.clone()
+                        } else {
+                            scope.clone()
+                        };
+                        split_screens.push(SplitScreenCue {
+                            beat_id: n.id,
+                            start_ms: n.start_ms,
+                            duration_ms: dur_ms.min(4_200),
+                            subject_label: label,
+                            then_uri: then_atom.uri.clone(),
+                            then_start_ms: then_atom.start_ms,
+                            now_uri: now_atom.uri.clone(),
+                            now_start_ms: now_atom.start_ms,
+                            left_badge: "THEN".into(),
+                            right_badge: "NOW".into(),
+                            rendered_path: String::new(),
+                        });
+                        split_done_scopes.insert(scope.clone());
+                        last_split_ms = Some(n.start_ms);
+                        beat_has_overlay_card = true;
+                    }
+                }
+            }
+        }
+
+        // 2. Newspaper Evidence Highlight Card (>= 25s spacing, not colliding with title/split-screen)
+        if !beat_has_overlay_card && !n.is_title_card && !n.is_section_start && newspaper_cards.len() < 10 && dur_ms >= 2200 {
+            let card_cd_ok = last_card_ms.map(|t| n.start_ms >= t + 25_000).unwrap_or(true);
+            if card_cd_ok {
+                let search_ctx = format!("{} {} {}", n.section_title, n.visual_cue, n.narration);
+                if let Some(ev) = match_article_evidence(&search_ctx, evidences, &used_ev_urls) {
+                    used_ev_urls.insert(ev.url.clone());
+                    newspaper_cards.push(NewspaperCardCue {
+                        beat_id: n.id,
+                        start_ms: n.start_ms,
+                        duration_ms: dur_ms.min(3_800),
+                        domain: ev.domain.clone(),
+                        headline: ev.headline.clone(),
+                        published_date: ev.published_date.clone(),
+                        snippet: ev.snippet.clone(),
+                        highlight_phrase: n.section_title.clone(),
+                        rendered_path: String::new(),
+                    });
+                    last_card_ms = Some(n.start_ms);
+                    beat_has_overlay_card = true;
+                } else if has_evidence_cue(&n.narration) && n.tier == BeatTier::Hero {
+                    let clean_hl: String = n.narration.chars().take(110).collect();
+                    newspaper_cards.push(NewspaperCardCue {
+                        beat_id: n.id,
+                        start_ms: n.start_ms,
+                        duration_ms: dur_ms.min(3_600),
+                        domain: "ARCHIVE RECORD".into(),
+                        headline: clean_hl,
+                        published_date: String::new(),
+                        snippet: n.section_title.clone(),
+                        highlight_phrase: String::new(),
+                        rendered_path: String::new(),
+                    });
+                    last_card_ms = Some(n.start_ms);
+                    beat_has_overlay_card = true;
+                }
+            }
+        }
+
+        // 3. Kinetic Callouts on T3 (>= 6.5s spacing)
+        if !beat_has_overlay_card && !n.is_title_card && !n.is_section_start && dur_ms >= 1500 {
+            let callout_cd_ok = last_callout_ms.map(|t| n.start_ms >= t + 6_500).unwrap_or(true);
+            if callout_cd_ok {
+                if let Some((text, style, color_rgb, font_size)) = extract_kinetic_callout(&n.narration) {
+                    kinetic_callouts.push(KineticCallout {
+                        beat_id: n.id,
+                        start_ms: n.start_ms,
+                        duration_ms: dur_ms.min(2_600),
+                        text,
+                        style,
+                        color_rgb,
+                        font_size,
+                        pos_x: 0.42,
+                        pos_y: 0.56,
+                    });
+                    last_callout_ms = Some(n.start_ms);
+                }
+            }
+        }
+
+        // 4. Voice-Emphasis / Hero-Tense Punch-In Keyframes on V1 (>= 8.0s spacing)
+        if !beat_has_overlay_card && dur_ms >= 1600 {
+            let punch_cd_ok = last_punch_ms.map(|t| n.start_ms >= t + 8_000).unwrap_or(true);
+            let is_hero_tense = n.tier == BeatTier::Hero && matches!(n.mood, Mood::Tense | Mood::Action);
+            let prosody_peak = prosody
+                .map(|pr| {
+                    pr.emphasis_peaks.iter().any(|pk| {
+                        pk.delta_db >= 6.0 && pk.time_ms >= n.start_ms && pk.time_ms < n.end_ms
+                    })
+                })
+                .unwrap_or(false);
+
+            if punch_cd_ok && (is_hero_tense || prosody_peak) {
+                punch_ins.push(PunchInCue {
+                    beat_id: n.id,
+                    start_ms: n.start_ms,
+                    duration_ms: dur_ms,
+                    peak_scale: if is_hero_tense { 1.11 } else { 1.08 },
+                    hold_ms: 900.min(dur_ms / 2),
+                    reason: if is_hero_tense {
+                        "hero_tense_punch".into()
+                    } else {
+                        "voice_emphasis_peak".into()
+                    },
+                });
+                last_punch_ms = Some(n.start_ms);
+            }
+        }
+    }
+
+    let mut plan = MotionGfxPlan {
+        project_name: tl.project_name.clone(),
+        punch_ins,
+        kinetic_callouts,
+        split_screens,
+        newspaper_cards,
+        stats: GfxStats {
+            total_punch_ins: 0,
+            total_kinetic_callouts: 0,
+            total_split_screens: 0,
+            total_newspaper_cards: 0,
+            visual_interrupts_per_min: 0.0,
+        },
+    };
+    plan.recompute_stats(total_duration_ms);
+    plan
+}

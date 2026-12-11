@@ -1,0 +1,192 @@
+pub mod planner;
+pub mod prosody;
+pub mod sfx_pack;
+
+pub use planner::{
+    build_sound_design_plan, is_twist_or_reveal_beat, AudioMixStats, BgmCue, MusicDrop, SfxCue,
+    SoundDesignPlan,
+};
+pub use prosody::{
+    analyze_pcm_s16le, analyze_voice_prosody, snap_blueprint_to_prosody, EmphasisPeak, PauseWindow,
+    VoiceProsodyProfile,
+};
+pub use sfx_pack::{ensure_sfx_pack, SfxKind, SfxPack};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cinecore_ir::{
+        BeatTier, CartridgeSpec, DirectorBlueprint, MediaAtom, MediaMode, Mood, ShotSize,
+        SolvedNode, SolvedTimeline, StoryNode, VaultStore,
+    };
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("cinecore_audio_{tag}_{uniq}"))
+    }
+
+    #[test]
+    fn sfx_pack_generates_all_8_valid_wavs_and_respects_custom_override() {
+        let dir = tmp_dir("sfx_pack");
+        fs::create_dir_all(&dir).unwrap();
+        let custom_whoosh = dir.join("whoosh_fast.mp3");
+        let custom_bytes = vec![0x49u8; 2048];
+        fs::write(&custom_whoosh, &custom_bytes).unwrap();
+
+        let pack = ensure_sfx_pack(&dir).unwrap();
+        assert_eq!(pack.files.len(), 8);
+        assert_eq!(pack.path_for(SfxKind::WhooshFast).unwrap(), custom_whoosh.as_path());
+        assert_eq!(fs::read(&custom_whoosh).unwrap(), custom_bytes);
+
+        for &kind in &SfxKind::ALL {
+            let p = pack.path_for(kind).unwrap();
+            assert!(p.is_file());
+            let data = fs::read(p).unwrap();
+            assert!(data.len() > 2000);
+            if p.extension().and_then(|e| e.to_str()) == Some("wav") {
+                assert_eq!(&data[0..4], b"RIFF");
+                assert_eq!(&data[8..12], b"WAVE");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prosody_analyzer_detects_pauses_and_emphasis_peaks() {
+        let sr = 16_000u32;
+        let mut pcm: Vec<i16> = Vec::with_capacity((sr * 4) as usize);
+        // 0.0 - 1.2s normal speech (~ -16 dBFS -> amplitude ~5200)
+        for i in 0..(sr * 12 / 10) {
+            let s = ((2.0 * std::f64::consts::PI * 220.0 * (i as f64 / sr as f64)).sin() * 5200.0) as i16;
+            pcm.push(s);
+        }
+        // 1.2 - 1.7s silence pause (500ms)
+        pcm.extend(std::iter::repeat(5i16).take((sr / 2) as usize));
+        // 1.7 - 2.3s strong emphasis peak (~ -3 dBFS -> amplitude ~22000)
+        for i in 0..(sr * 6 / 10) {
+            let s = ((2.0 * std::f64::consts::PI * 260.0 * (i as f64 / sr as f64)).sin() * 22_000.0) as i16;
+            pcm.push(s);
+        }
+        // 2.3 - 3.6s normal speech (~ -16 dBFS)
+        for i in 0..(sr * 13 / 10) {
+            let s = ((2.0 * std::f64::consts::PI * 220.0 * (i as f64 / sr as f64)).sin() * 5200.0) as i16;
+            pcm.push(s);
+        }
+
+        let prof = analyze_pcm_s16le(&pcm, sr, 20, "synthetic.wav");
+        assert!(!prof.pauses.is_empty(), "expected natural breath pause around 1450ms");
+        let pw = &prof.pauses[0];
+        assert!(pw.mid_ms >= 1300 && pw.mid_ms <= 1650);
+        assert!(pw.duration_ms >= 400);
+        assert!(!prof.emphasis_peaks.is_empty(), "expected emphasis peak around 1700-2300ms");
+        assert!(prof.emphasis_peaks.iter().any(|p| p.time_ms >= 1680 && p.time_ms <= 2350));
+    }
+
+    #[test]
+    fn prosody_snap_aligns_cuts_with_zero_gap_invariant() {
+        let mut bp = DirectorBlueprint {
+            project_name: "p".into(),
+            video_title: "t".into(),
+            watermark_label: "CC".into(),
+            voice_path: "".into(),
+            srt_path: "".into(),
+            bgm_path: "".into(),
+            nodes: vec![
+                StoryNode {
+                    id: 1, start_ms: 0, end_ms: 3000, narration: "One".into(), visual_cue: "".into(),
+                    tier: BeatTier::Broll, media_mode: MediaMode::Auto, mood: Mood::Neutral,
+                    section_number: None, section_title: "".into(), is_hook: false, is_title_card: false,
+                    is_section_start: false, lower_third_label: "".into(), required_source_id: None,
+                    required_scope: None, required_phase: None, quote_keywords: vec![],
+                    required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
+                    dense_2fps_action: false, narrative_arc: None,
+                },
+                StoryNode {
+                    id: 2, start_ms: 3000, end_ms: 6000, narration: "Two".into(), visual_cue: "".into(),
+                    tier: BeatTier::Broll, media_mode: MediaMode::Auto, mood: Mood::Neutral,
+                    section_number: None, section_title: "".into(), is_hook: false, is_title_card: false,
+                    is_section_start: false, lower_third_label: "".into(), required_source_id: None,
+                    required_scope: None, required_phase: None, quote_keywords: vec![],
+                    required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
+                    dense_2fps_action: false, narrative_arc: None,
+                },
+            ],
+        };
+        let prof = VoiceProsodyProfile {
+            voice_path: "v.wav".into(),
+            duration_ms: 6000,
+            frame_ms: 20,
+            median_speech_db: -18.0,
+            pauses: vec![PauseWindow {
+                start_ms: 3050,
+                end_ms: 3330,
+                mid_ms: 3190,
+                duration_ms: 280,
+                avg_db: -55.0,
+            }],
+            emphasis_peaks: vec![],
+        };
+
+        let snapped = snap_blueprint_to_prosody(&mut bp, &prof, 280, 1500);
+        assert_eq!(snapped, 1);
+        assert_eq!(bp.nodes[0].end_ms, 3190);
+        assert_eq!(bp.nodes[1].start_ms, 3190);
+        assert_eq!(bp.nodes[0].end_ms, bp.nodes[1].start_ms);
+    }
+
+    #[test]
+    fn sound_plan_adds_music_drops_risers_booms_shutters_with_cooldown() {
+        let mk_node = |id, start_ms, end_ms, narr: &str, tier, mood, sec_start| StoryNode {
+            id, start_ms, end_ms, narration: narr.into(), visual_cue: "".into(),
+            tier, media_mode: MediaMode::Auto, mood,
+            section_number: if sec_start { Some(1) } else { None },
+            section_title: if sec_start { "Act I".into() } else { "".into() },
+            is_hook: false, is_title_card: id == 1, is_section_start: sec_start,
+            lower_third_label: "".into(), required_source_id: None, required_scope: None,
+            required_phase: None, quote_keywords: vec![], required_scene_id: None,
+            preferred_scene_ids: vec![], required_characters: vec![], dense_2fps_action: false,
+            narrative_arc: None,
+        };
+        let mk_atom = |id: &str, kind: &str, phase: &str| MediaAtom {
+            atom_id: id.into(), source_id: id.into(), source_title: id.into(), uri: "x".into(),
+            kind: kind.into(), phase: phase.into(), start_ms: 0, end_ms: 3000, width: 1920, height: 1080,
+            luma: 0.5, motion_energy: 0.1, shot_size: ShotSize::MS, has_lip_flap: false,
+            transcript: "".into(), action_caption: "".into(), phash: "0".into(), clean: true,
+            tags: vec![], embedding: vec![1.0], thumb_path: "".into(), crop_zoom: 1.0,
+            has_corner_bug: false, letterbox_ratio: 0.0, scene_id: "".into(), characters: vec![],
+            dense_labels: vec![], virtual_url: None,
+        };
+
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![
+                mk_atom("a1", "video", "then"),
+                mk_atom("a2", "photo", "now"),
+                mk_atom("a3", "video", "then"),
+                mk_atom("a4", "photo", "now"),
+            ],
+        };
+        let tl = SolvedTimeline {
+            project_name: "p".into(), video_title: "t".into(), cartridge_name: "docu".into(),
+            voice_path: "".into(), srt_path: "".into(), bgm_path: "".into(), watermark_label: "CC".into(),
+            nodes: vec![
+                SolvedNode { node: mk_node(1, 0, 3500, "Intro film story", BeatTier::Broll, Mood::Nostalgic, false), chosen_atom_id: Some("a1".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(2, 3500, 7000, "However the truth was shocking.", BeatTier::Hero, Mood::Tense, false), chosen_atom_id: Some("a2".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(3, 7000, 10500, "Everything fell quiet again.", BeatTier::Broll, Mood::Reflective, false), chosen_atom_id: Some("a3".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(4, 10500, 14000, "Today in 2026 look at this.", BeatTier::Broll, Mood::Neutral, false), chosen_atom_id: Some("a4".into()), top_candidates: vec![] },
+            ],
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu","bgm_volume":0.20,"show_section_titles":true}"#).unwrap();
+        let plan = build_sound_design_plan(&tl, &vault, &spec, None);
+
+        assert_eq!(plan.music_drops.len(), 1);
+        assert_eq!(plan.music_drops[0].target_beat_id, 2);
+        assert!(plan.bgm_segments.iter().any(|b| b.volume == 0.0));
+        assert!(plan.sfx_cues.iter().any(|c| c.kind == SfxKind::RiserTension));
+        assert!(plan.sfx_cues.iter().any(|c| c.kind == SfxKind::SubBoom && c.start_ms == 3500));
+        assert!(plan.sfx_cues.iter().any(|c| c.kind == SfxKind::CameraShutter && c.beat_id == 4));
+    }
+}

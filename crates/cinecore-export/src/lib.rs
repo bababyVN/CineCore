@@ -1,12 +1,13 @@
 #![recursion_limit = "256"]
 
 use anyhow::{bail, Result};
+use cinecore_audio::{build_sound_design_plan, ensure_sfx_pack, SfxKind, SoundDesignPlan};
+use cinecore_gfx::{make_punch_in_keyframes, MotionGfxPlan, PunchInCue};
 use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, SolvedTimeline, VaultStore};
 use cinecore_vault::probe_media;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
-use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -178,59 +179,11 @@ pub fn ensure_default_overlays(pack_dir: &Path, watermark_label: &str) -> Result
         }
     }
 
-    let sfx = pack_dir.join("whoosh_transition.wav");
-    if !sfx.is_file() {
-        write_whoosh_wav(&sfx, 0.55, 44100)?;
-    }
-
     let mut map = HashMap::new();
     map.insert("vignette", vignette);
     map.insert("grain", grain);
     map.insert("watermark", watermark);
-    map.insert("sfx", sfx);
     Ok(map)
-}
-
-fn write_whoosh_wav(out: &Path, duration_s: f64, sample_rate: u32) -> Result<()> {
-    let n_samples = (duration_s * sample_rate as f64) as usize;
-    let mut lp1 = 0.0f64;
-    let mut lp2 = 0.0f64;
-    let mut seed: u64 = 0x5EED_101;
-    let mut pcm = Vec::with_capacity(n_samples * 2);
-
-    for i in 0..n_samples {
-        let t = i as f64 / (n_samples.saturating_sub(1).max(1)) as f64;
-        let env = (PI * t).sin().powf(1.7);
-        let cutoff = 0.02 + 0.14 * (PI * t).sin();
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        let white = ((seed as f64 / u64::MAX as f64) * 2.0) - 1.0;
-        lp1 += cutoff * (white - lp1);
-        lp2 += cutoff * (lp1 - lp2);
-        let val = (lp2 * env * 1.8).clamp(-1.0, 1.0);
-        let sample = (val * 22000.0) as i16;
-        pcm.extend_from_slice(&sample.to_le_bytes());
-    }
-
-    let data_len = pcm.len() as u32;
-    let byte_rate = sample_rate * 2;
-    let mut buf = Vec::with_capacity(44 + pcm.len());
-    buf.extend_from_slice(b"RIFF");
-    buf.extend_from_slice(&(36 + data_len).to_le_bytes());
-    buf.extend_from_slice(b"WAVEfmt ");
-    buf.extend_from_slice(&16u32.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes());
-    buf.extend_from_slice(&sample_rate.to_le_bytes());
-    buf.extend_from_slice(&byte_rate.to_le_bytes());
-    buf.extend_from_slice(&2u16.to_le_bytes());
-    buf.extend_from_slice(&16u16.to_le_bytes());
-    buf.extend_from_slice(b"data");
-    buf.extend_from_slice(&data_len.to_le_bytes());
-    buf.extend_from_slice(&pcm);
-    fs::write(out, buf)?;
-    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +193,11 @@ pub struct CapCutExportResult {
     pub total_duration_ms: u64,
     pub v1_segments: usize,
     pub transitions: usize,
+    pub sfx_cues: usize,
+    pub music_drops: usize,
+    pub gfx_overlays: usize,
+    pub kinetic_callouts: usize,
+    pub punch_ins: usize,
 }
 
 fn make_video_material(path: &Path, width: u32, height: u32, duration_us: u64, is_photo: bool, has_audio: bool) -> Value {
@@ -436,9 +394,68 @@ pub fn export_capcut_v9(
     register_in_root: bool,
     strict: bool,
 ) -> Result<CapCutExportResult> {
+    export_capcut_v9_with_audio(
+        tl,
+        vault,
+        cartridge,
+        overlays_dir,
+        drafts_root,
+        draft_name,
+        register_in_root,
+        strict,
+        None,
+    )
+}
+
+pub fn export_capcut_v9_with_audio(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    overlays_dir: &Path,
+    drafts_root: Option<&Path>,
+    draft_name: Option<&str>,
+    register_in_root: bool,
+    strict: bool,
+    sound_plan: Option<&SoundDesignPlan>,
+) -> Result<CapCutExportResult> {
+    export_capcut_v9_full(
+        tl,
+        vault,
+        cartridge,
+        overlays_dir,
+        drafts_root,
+        draft_name,
+        register_in_root,
+        strict,
+        sound_plan,
+        None,
+    )
+}
+
+pub fn export_capcut_v9_full(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    overlays_dir: &Path,
+    drafts_root: Option<&Path>,
+    draft_name: Option<&str>,
+    register_in_root: bool,
+    strict: bool,
+    sound_plan: Option<&SoundDesignPlan>,
+    gfx_plan: Option<&MotionGfxPlan>,
+) -> Result<CapCutExportResult> {
     let _audit = validate_solved_timeline(tl, vault, strict)?;
     let atom_map: HashMap<&str, &MediaAtom> = vault.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
     let overlays = ensure_default_overlays(overlays_dir, &tl.watermark_label)?;
+    let sfx_pack = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
+    let auto_plan;
+    let active_plan: &SoundDesignPlan = match sound_plan {
+        Some(p) => p,
+        None => {
+            auto_plan = build_sound_design_plan(tl, vault, cartridge, None);
+            &auto_plan
+        }
+    };
 
     let root = drafts_root.map(PathBuf::from).unwrap_or_else(default_capcut_drafts_dir);
     fs::create_dir_all(&root)?;
@@ -520,16 +537,25 @@ pub fn export_capcut_v9(
     let mut v2_grain_segs: Vec<Value> = Vec::new();
     let mut v3_vig_segs: Vec<Value> = Vec::new();
     let mut v4_wm_segs: Vec<Value> = Vec::new();
+    let mut v5_gfx_segs: Vec<Value> = Vec::new();
     let mut t1_segs: Vec<Value> = Vec::new();
     let mut t2_segs: Vec<Value> = Vec::new();
+    let mut t3_kinetic_segs: Vec<Value> = Vec::new();
     let mut a1_segs: Vec<Value> = Vec::new();
     let mut a2_segs: Vec<Value> = Vec::new();
     let mut a3_segs: Vec<Value> = Vec::new();
+    let mut a4_segs: Vec<Value> = Vec::new();
+    let mut a5_segs: Vec<Value> = Vec::new();
+
+    let punch_by_beat: HashMap<usize, &PunchInCue> = gfx_plan
+        .map(|gp| gp.punch_ins.iter().map(|p| (p.beat_id, p)).collect())
+        .unwrap_or_default();
 
     let mut total_end_us = 0u64;
     let mut prev_was_photo = false;
     let mut prev_seg_dur = 0u64;
     let mut photo_idx = 0usize;
+    let mut applied_punch_ins = 0usize;
 
     for sn in &tl.nodes {
         let n = &sn.node;
@@ -569,7 +595,10 @@ pub fn export_capcut_v9(
         let src_dur = if is_photo { dur_us } else { dur_us.min(mat_dur_us.saturating_sub(src_start)).max(500_000) };
         let vol = compute_v1_segment_volume(n.tier, is_photo, cartridge);
         let base_scale = (atom.crop_zoom as f64).clamp(1.0, 1.34);
-        let keyframes = if is_photo {
+        let keyframes = if let Some(pc) = punch_by_beat.get(&n.id) {
+            applied_punch_ins += 1;
+            make_punch_in_keyframes(dur_us, base_scale, pc.peak_scale, pc.hold_ms * MS_TO_US)
+        } else if is_photo {
             let kf = make_ken_burns_keyframes(dur_us, photo_idx % 2 == 0, base_scale);
             photo_idx += 1;
             kf
@@ -632,6 +661,44 @@ pub fn export_capcut_v9(
         v4_wm_segs.push(make_video_segment(&wid, 0, total_end_us, 0, total_end_us, 0.0, cartridge.watermark_opacity, 1.0, Vec::new(), refs));
     }
 
+    if let Some(gp) = gfx_plan {
+        let mut gfx_overlay_items: Vec<(u64, u64, &str)> = Vec::new();
+        for sp in &gp.split_screens {
+            if !sp.rendered_path.is_empty() && Path::new(&sp.rendered_path).is_file() {
+                gfx_overlay_items.push((sp.start_ms, sp.duration_ms, &sp.rendered_path));
+            }
+        }
+        for nc in &gp.newspaper_cards {
+            if !nc.rendered_path.is_empty() && Path::new(&nc.rendered_path).is_file() {
+                gfx_overlay_items.push((nc.start_ms, nc.duration_ms, &nc.rendered_path));
+            }
+        }
+        gfx_overlay_items.sort_by_key(|x| x.0);
+
+        for (st_ms, du_ms, path_str) in gfx_overlay_items {
+            let st_us = st_ms * MS_TO_US;
+            if st_us >= total_end_us {
+                continue;
+            }
+            let (gid, gdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
+            let td = (du_ms * MS_TO_US).min(gdur_us).min(total_end_us - st_us).max(300_000);
+            let refs = attach_visual_refs(None);
+            v5_gfx_segs.push(make_video_segment(&gid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
+        }
+
+        for kc in &gp.kinetic_callouts {
+            let st_us = kc.start_ms * MS_TO_US;
+            if st_us >= total_end_us {
+                continue;
+            }
+            let td = (kc.duration_ms * MS_TO_US).min(total_end_us - st_us).max(300_000);
+            let tmat = make_text_material(&kc.text, kc.font_size, kc.color_rgb, true, 1);
+            let tid = tmat["id"].as_str().unwrap().to_string();
+            text_mats.push(tmat);
+            t3_kinetic_segs.push(make_text_segment(&tid, st_us, td, kc.pos_x, kc.pos_y));
+        }
+    }
+
     let mut attach_audio_refs = || -> Vec<String> {
         let sp = make_speed();
         let sc = make_scm();
@@ -664,39 +731,32 @@ pub fn export_capcut_v9(
         let aid = amat["id"].as_str().unwrap().to_string();
         audio_mats.push(amat);
 
-        // Voice-aware audio ducking per node while sliding src_start continuously
         let mut cursor = 0u64;
-        for sn in &tl.nodes {
-            let n = &sn.node;
-            let ns = n.start_ms * MS_TO_US;
-            let nd = (n.duration_ms() * MS_TO_US).max(500_000);
-            if ns > cursor {
+        for bc in &active_plan.bgm_segments {
+            let bs = bc.start_ms * MS_TO_US;
+            let be = (bc.end_ms * MS_TO_US).min(total_end_us);
+            if be <= bs {
+                continue;
+            }
+            if bs > cursor {
                 let mut g = cursor;
-                while g < ns {
+                while g < bs {
                     let src_s = g % bdur;
-                    let chunk = (ns - g).min(bdur - src_s);
+                    let chunk = (bs - g).min(bdur - src_s);
                     let refs = attach_audio_refs();
                     a2_segs.push(make_audio_segment(&aid, g, chunk, src_s, (cartridge.bgm_volume * 1.35).min(0.32), refs));
                     g += chunk;
                 }
             }
-            let vol = if n.tier == BeatTier::Quote {
-                (cartridge.bgm_volume * 0.40).max(0.03)
-            } else if n.narration.trim().is_empty() || n.is_title_card {
-                (cartridge.bgm_volume * 1.35).min(0.32)
-            } else {
-                cartridge.bgm_volume
-            };
-            let mut cur = ns;
-            let end_u = ns + nd;
-            while cur < end_u {
+            let mut cur = bs;
+            while cur < be {
                 let src_s = cur % bdur;
-                let chunk = (end_u - cur).min(bdur - src_s);
+                let chunk = (be - cur).min(bdur - src_s);
                 let refs = attach_audio_refs();
-                a2_segs.push(make_audio_segment(&aid, cur, chunk, src_s, vol, refs));
+                a2_segs.push(make_audio_segment(&aid, cur, chunk, src_s, bc.volume, refs));
                 cur += chunk;
             }
-            cursor = cursor.max(end_u);
+            cursor = cursor.max(be);
         }
         while cursor < total_end_us {
             let src_s = cursor % bdur;
@@ -706,19 +766,57 @@ pub fn export_capcut_v9(
             cursor += chunk;
         }
     }
-    if cartridge.show_section_titles && overlays["sfx"].is_file() {
-        let sp = &overlays["sfx"];
-        let sdur = probe_media(sp)?.duration_ms.max(300) * MS_TO_US;
+
+    let mut sfx_mat_cache: HashMap<SfxKind, (String, u64)> = HashMap::new();
+    let mut get_or_add_sfx = |kind: SfxKind| -> Result<(String, u64)> {
+        if let Some(c) = sfx_mat_cache.get(&kind) {
+            return Ok(c.clone());
+        }
+        let Some(sp) = sfx_pack.path_for(kind) else {
+            bail!("Missing SFX asset for {:?}", kind);
+        };
+        let sdur = probe_media(sp)
+            .map(|p| p.duration_ms.max(120) * MS_TO_US)
+            .unwrap_or(kind.default_duration_ms() * MS_TO_US);
         let amat = make_audio_material(sp, sdur);
         let aid = amat["id"].as_str().unwrap().to_string();
         audio_mats.push(amat);
-        for sn in &tl.nodes {
-            if sn.node.is_section_start {
-                let start_us = sn.node.start_ms * MS_TO_US;
-                let use_dur = sdur.min((sn.node.duration_ms() * MS_TO_US).max(300_000));
-                let refs = attach_audio_refs();
-                a3_segs.push(make_audio_segment(&aid, start_us, use_dur, 0, 0.35, refs));
+        sfx_mat_cache.insert(kind, (aid.clone(), sdur));
+        Ok((aid, sdur))
+    };
+
+    for cue in &active_plan.sfx_cues {
+        let start_us = cue.start_ms * MS_TO_US;
+        if start_us >= total_end_us {
+            continue;
+        }
+        let (aid, sdur) = get_or_add_sfx(cue.kind)?;
+        let use_dur = (cue.duration_ms * MS_TO_US)
+            .min(sdur)
+            .min(total_end_us - start_us);
+        if use_dur < 80_000 {
+            continue;
+        }
+        let refs = attach_audio_refs();
+        let seg = make_audio_segment(&aid, start_us, use_dur, 0, cue.volume, refs);
+        if cue.track == "A4_ImpactAndRiserSFX" {
+            a4_segs.push(seg);
+        } else {
+            a3_segs.push(seg);
+        }
+    }
+
+    if total_end_us >= 10_000_000 || !active_plan.music_drops.is_empty() {
+        let (aid, adur) = get_or_add_sfx(SfxKind::AmbienceCinemaBed)?;
+        let mut cursor = 0u64;
+        while cursor < total_end_us {
+            let chunk = adur.min(total_end_us - cursor);
+            if chunk < 200_000 {
+                break;
             }
+            let refs = attach_audio_refs();
+            a5_segs.push(make_audio_segment(&aid, cursor, chunk, 0, active_plan.ambience_volume, refs));
+            cursor += chunk;
         }
     }
 
@@ -732,6 +830,10 @@ pub fn export_capcut_v9(
         json!({ "id": new_id(), "name": "A1_Voiceover", "type": "audio", "flag": 0, "attribute": 0, "is_default_name": false, "segments": a1_segs }),
         json!({ "id": new_id(), "name": "A2_BackgroundMusic", "type": "audio", "flag": 0, "attribute": 0, "is_default_name": false, "segments": a2_segs }),
         json!({ "id": new_id(), "name": "A3_TransitionSFX", "type": "audio", "flag": 0, "attribute": 0, "is_default_name": false, "segments": a3_segs }),
+        json!({ "id": new_id(), "name": "A4_ImpactAndRiserSFX", "type": "audio", "flag": 0, "attribute": 0, "is_default_name": false, "segments": a4_segs }),
+        json!({ "id": new_id(), "name": "A5_AmbienceBed", "type": "audio", "flag": 0, "attribute": 0, "is_default_name": false, "segments": a5_segs }),
+        json!({ "id": new_id(), "name": "V5_MotionGfxOverlay", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v5_gfx_segs }),
+        json!({ "id": new_id(), "name": "T3_KineticCallouts", "type": "text", "flag": 0, "attribute": 0, "is_default_name": false, "segments": t3_kinetic_segs }),
     ];
 
     let timeline_id = new_uuid_upper();
@@ -889,12 +991,18 @@ pub fn export_capcut_v9(
         total_duration_ms: total_end_us / MS_TO_US,
         v1_segments: v1_segs.len(),
         transitions: transition_mats.len(),
+        sfx_cues: active_plan.sfx_cues.len(),
+        music_drops: active_plan.music_drops.len(),
+        gfx_overlays: v5_gfx_segs.len(),
+        kinetic_callouts: t3_kinetic_segs.len(),
+        punch_ins: applied_punch_ins,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cinecore_ir::{MediaMode, Mood, ShotSize, SolvedNode, StoryNode};
 
     #[test]
     fn quote_beat_preserves_film_audio_while_broll_mutes() {
@@ -904,5 +1012,162 @@ mod tests {
         assert_eq!(compute_v1_segment_volume(BeatTier::Quote, true, &cart), 0.0);
         assert_eq!(compute_v1_segment_volume(BeatTier::Broll, false, &cart), 0.0);
         assert_eq!(compute_v1_segment_volume(BeatTier::Hero, false, &cart), 0.0);
+    }
+
+    #[test]
+    fn export_writes_a3_a4_a5_and_music_drop_silence() {
+        let base = std::env::temp_dir().join("cinecore_export_audio_v3_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let img = base.join("pic.jpg");
+        let bgm = base.join("bgm.wav");
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:d=1", "-frames:v", "1"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=12", "-c:a", "pcm_s16le"])
+            .arg(&bgm)
+            .status()
+            .unwrap()
+            .success());
+
+        let mk_atom = |id: &str, kind: &str, phase: &str| MediaAtom {
+            atom_id: id.into(), source_id: id.into(), source_title: id.into(),
+            uri: img.to_string_lossy().to_string(), kind: kind.into(), phase: phase.into(),
+            start_ms: 0, end_ms: 3500, width: 1280, height: 720, luma: 0.5, motion_energy: 0.1,
+            shot_size: ShotSize::MS, has_lip_flap: false, transcript: "".into(), action_caption: "".into(),
+            phash: format!("{:016x}", id.len()), clean: true, tags: vec![], embedding: vec![1.0],
+            thumb_path: "".into(), crop_zoom: 1.0, has_corner_bug: false, letterbox_ratio: 0.0,
+            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None,
+        };
+        let mk_node = |id, start_ms, end_ms, narr: &str, tier, mood| StoryNode {
+            id, start_ms, end_ms, narration: narr.into(), visual_cue: "".into(),
+            tier, media_mode: MediaMode::Photo, mood,
+            section_number: None, section_title: "".into(), is_hook: false, is_title_card: false,
+            is_section_start: false, lower_third_label: "".into(), required_source_id: None,
+            required_scope: None, required_phase: None, quote_keywords: vec![],
+            required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
+            dense_2fps_action: false, narrative_arc: None,
+        };
+
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![
+                mk_atom("v1", "video", "then"),
+                mk_atom("p2", "photo", "now"),
+                mk_atom("p3", "photo", "now"),
+            ],
+        };
+        let tl = SolvedTimeline {
+            project_name: "AudioV3Test".into(), video_title: "AudioV3Test".into(),
+            cartridge_name: "top15_docu".into(), voice_path: "".into(), srt_path: "".into(),
+            bgm_path: bgm.to_string_lossy().to_string(), watermark_label: "CC".into(),
+            nodes: vec![
+                SolvedNode { node: mk_node(1, 0, 3500, "Calm opening years.", BeatTier::Broll, Mood::Nostalgic), chosen_atom_id: Some("v1".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(2, 3500, 7500, "However the shocking truth changed everything.", BeatTier::Hero, Mood::Tense), chosen_atom_id: Some("p2".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(3, 7500, 11000, "Today in 2026 look at this portrait.", BeatTier::Broll, Mood::Neutral), chosen_atom_id: Some("p3".into()), top_candidates: vec![] },
+            ],
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu","bgm_volume":0.18}"#).unwrap();
+        let res = export_capcut_v9(&tl, &vault, &spec, &base.join("overlays"), Some(&base.join("drafts")), Some("AudioDraft"), false, true).unwrap();
+        assert_eq!(res.music_drops, 1);
+        assert!(res.sfx_cues >= 2);
+
+        let dc: Value = serde_json::from_str(&fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        let tracks = dc["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 13);
+        assert_eq!(tracks[7]["name"].as_str(), Some("A2_BackgroundMusic"));
+        assert_eq!(tracks[8]["name"].as_str(), Some("A3_TransitionSFX"));
+        assert_eq!(tracks[9]["name"].as_str(), Some("A4_ImpactAndRiserSFX"));
+        assert_eq!(tracks[10]["name"].as_str(), Some("A5_AmbienceBed"));
+        assert_eq!(tracks[11]["name"].as_str(), Some("V5_MotionGfxOverlay"));
+        assert_eq!(tracks[12]["name"].as_str(), Some("T3_KineticCallouts"));
+
+        let a2 = tracks[7]["segments"].as_array().unwrap();
+        assert!(a2.iter().any(|s| s["volume"].as_f64() == Some(0.0)));
+        assert!(!tracks[9]["segments"].as_array().unwrap().is_empty());
+        assert!(!tracks[10]["segments"].as_array().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_writes_v5_t3_and_punch_ins() {
+        use cinecore_gfx::{GfxStats, KineticCallout, NewspaperCardCue};
+        let base = std::env::temp_dir().join("cinecore_export_gfx_v3_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let img = base.join("pic.jpg");
+        let overlay = base.join("card.mp4");
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:d=1", "-frames:v", "1"])
+            .arg(&img).status().unwrap().success());
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=640x360:d=2:r=30", "-c:v", "libx264", "-preset", "ultrafast"])
+            .arg(&overlay).status().unwrap().success());
+
+        let atom = MediaAtom {
+            atom_id: "v1".into(), source_id: "v1".into(), source_title: "v1".into(),
+            uri: img.to_string_lossy().to_string(), kind: "video".into(), phase: "then".into(),
+            start_ms: 0, end_ms: 4000, width: 1280, height: 720, luma: 0.5, motion_energy: 0.1,
+            shot_size: ShotSize::MS, has_lip_flap: false, transcript: "".into(), action_caption: "".into(),
+            phash: "0".into(), clean: true, tags: vec![], embedding: vec![1.0],
+            thumb_path: "".into(), crop_zoom: 1.0, has_corner_bug: false, letterbox_ratio: 0.0,
+            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None,
+        };
+        let tl = SolvedTimeline {
+            project_name: "GfxExport".into(), video_title: "GfxExport".into(),
+            cartridge_name: "docu".into(), voice_path: "".into(), srt_path: "".into(),
+            bgm_path: "".into(), watermark_label: "CC".into(),
+            nodes: vec![SolvedNode {
+                node: StoryNode {
+                    id: 1, start_ms: 0, end_ms: 4000, narration: "$40 MILLION".into(), visual_cue: "".into(),
+                    tier: BeatTier::Hero, media_mode: MediaMode::Film, mood: Mood::Tense,
+                    section_number: None, section_title: "".into(), is_hook: false, is_title_card: false,
+                    is_section_start: false, lower_third_label: "".into(), required_source_id: None,
+                    required_scope: None, required_phase: None, quote_keywords: vec![],
+                    required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
+                    dense_2fps_action: false, narrative_arc: None,
+                },
+                chosen_atom_id: Some("v1".into()),
+                top_candidates: vec![],
+            }],
+        };
+        let gfx = MotionGfxPlan {
+            project_name: "GfxExport".into(),
+            punch_ins: vec![PunchInCue { beat_id: 1, start_ms: 0, duration_ms: 4000, peak_scale: 1.12, hold_ms: 800, reason: "test".into() }],
+            kinetic_callouts: vec![KineticCallout { beat_id: 1, start_ms: 200, duration_ms: 2000, text: "$40 MILLION".into(), style: "big_number".into(), color_rgb: [1.0, 0.85, 0.2], font_size: 11.5, pos_x: 0.4, pos_y: 0.55 }],
+            split_screens: vec![],
+            newspaper_cards: vec![NewspaperCardCue { beat_id: 1, start_ms: 500, duration_ms: 1800, domain: "bbc.co.uk".into(), headline: "Test".into(), published_date: "".into(), snippet: "".into(), highlight_phrase: "".into(), rendered_path: overlay.to_string_lossy().to_string() }],
+            stats: GfxStats { total_punch_ins: 1, total_kinetic_callouts: 1, total_split_screens: 0, total_newspaper_cards: 1, visual_interrupts_per_min: 10.0 },
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu"}"#).unwrap();
+        let res = export_capcut_v9_full(
+            &tl,
+            &VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![atom] },
+            &spec,
+            &base.join("overlays"),
+            Some(&base.join("drafts")),
+            Some("GfxDraft"),
+            false,
+            true,
+            None,
+            Some(&gfx),
+        ).unwrap();
+        assert_eq!(res.gfx_overlays, 1);
+        assert_eq!(res.kinetic_callouts, 1);
+        assert_eq!(res.punch_ins, 1);
+
+        let dc: Value = serde_json::from_str(&fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        let tracks = dc["tracks"].as_array().unwrap();
+        assert_eq!(tracks[0]["segments"][0]["common_keyframes"].as_array().unwrap().len(), 2);
+        assert_eq!(tracks[11]["segments"].as_array().unwrap().len(), 1);
+        assert_eq!(tracks[12]["segments"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&base);
     }
 }

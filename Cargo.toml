@@ -3,6 +3,10 @@ resolver = "2"
 members = [
     "crates/cinecore-ir",
     "crates/cinecore-vault",
+    "crates/cinecore-hunter",
+    "crates/cinecore-audio",
+    "crates/cinecore-gfx",
+    "crates/cinecore-critic",
     "crates/cinecore-solver",
     "crates/cinecore-export",
     "crates/cinecore-cli",

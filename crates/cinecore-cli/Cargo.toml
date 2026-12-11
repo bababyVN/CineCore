@@ -9,7 +9,11 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+cinecore-audio = { path = "../cinecore-audio" }
+cinecore-critic = { path = "../cinecore-critic" }
 cinecore-export = { path = "../cinecore-export" }
+cinecore-gfx = { path = "../cinecore-gfx" }
+cinecore-hunter = { path = "../cinecore-hunter" }
 cinecore-ir = { path = "../cinecore-ir" }
 cinecore-solver = { path = "../cinecore-solver" }
 cinecore-vault = { path = "../cinecore-vault" }

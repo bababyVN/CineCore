@@ -1,7 +1,17 @@
 mod studio_ui;
 
 use anyhow::{bail, Result};
-use cinecore_export::{export_capcut_v9, validate_solved_timeline};
+use cinecore_audio::{
+    analyze_voice_prosody, build_sound_design_plan, ensure_sfx_pack, snap_blueprint_to_prosody,
+    SoundDesignPlan, VoiceProsodyProfile,
+};
+use cinecore_critic::{critique_and_refine, TimelineCritiqueReport};
+use cinecore_export::{export_capcut_v9, export_capcut_v9_full, validate_solved_timeline};
+use cinecore_gfx::{build_motion_gfx_plan, render_gfx_plan_assets, MotionGfxPlan};
+use cinecore_hunter::{
+    hunt_blueprint, hunt_universal, materialize_index, sniff_webpage, HunterConfig,
+    UniversalHuntIndex,
+};
 use cinecore_ir::{
     compile_blueprint_from_srt, list_style_plugins, load_style_plugin, CartridgeSpec,
     DirectorBlueprint, SolvedTimeline, SourceManifest, VaultStore,
@@ -20,7 +30,7 @@ use std::process::Command;
 use studio_ui::{serve_director_ui, StudioConfig};
 
 #[derive(Parser)]
-#[command(name = "cinecore", version = "2.0.0", about = "Narrative Video Engine in Rust (Story Bible + 2fps + Plugins + Virtual Web Media)")]
+#[command(name = "cinecore", version = "3.0.0", about = "CineCore 3.0 Studio Source Engine (Mắt Thần v3 + Pro Sound Design + Motion GFX + Critic-Refiner)")]
 struct Cli {
     #[command(subcommand)]
     cmd: Commands,
@@ -180,6 +190,10 @@ enum Commands {
         register_in_capcut: bool,
         #[arg(long)]
         strict: bool,
+        #[arg(long)]
+        sound_plan: Option<PathBuf>,
+        #[arg(long)]
+        gfx_plan: Option<PathBuf>,
     },
     /// Render a visual proof contact sheet JPEG inspecting every beat's chosen shot & scores
     RenderProof {
@@ -330,6 +344,197 @@ enum Commands {
         manifest: PathBuf,
         #[arg(long, default_value = "hunted_media")]
         media_dir: PathBuf,
+    },
+    /// CineCore 3.0 Mắt Thần v3: Zero-Key Universal Web + Entity Media Discovery (with optional API key boost)
+    HuntV3 {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        blueprint: Option<PathBuf>,
+        #[arg(long)]
+        solved: Option<PathBuf>,
+        #[arg(long, default_value_t = 0.088)]
+        siglip_threshold: f64,
+        #[arg(long, default_value = "")]
+        scope: String,
+        #[arg(long, default_value = "now")]
+        phase: String,
+        #[arg(long, default_value_t = 12)]
+        max_queries: usize,
+        #[arg(long, default_value_t = 6)]
+        limit: usize,
+        #[arg(long)]
+        out_index: PathBuf,
+        #[arg(long)]
+        materialize: bool,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long, default_value = "hunted_media")]
+        media_dir: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        max_photos: usize,
+        #[arg(long, default_value_t = 1)]
+        max_videos: usize,
+        #[arg(long, default_value_t = 500)]
+        min_short_side: u32,
+        #[arg(long)]
+        no_youtube: bool,
+        #[arg(long)]
+        no_sniff: bool,
+    },
+    /// Sniff any public webpage URL for clean OpenGraph/JSON-LD ArticleEvidence + watermark-free media
+    SniffUrl {
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value = "")]
+        scope: String,
+        #[arg(long, default_value = "now")]
+        phase: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long, default_value = "hunted_media")]
+        media_dir: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        max_photos: usize,
+    },
+    /// Materialize & verify clean candidates from a UniversalHuntIndex JSON into manifest + media_dir
+    MaterializeV3 {
+        #[arg(long)]
+        index: PathBuf,
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long, default_value = "hunted_media")]
+        media_dir: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        max_photos_per_query: usize,
+        #[arg(long, default_value_t = 1)]
+        max_videos_per_query: usize,
+        #[arg(long, default_value_t = 500)]
+        min_short_side: u32,
+    },
+    /// Analyze voiceover energy/pauses and optionally snap DirectorBlueprint cuts to natural breath pauses
+    AnalyzeProsody {
+        #[arg(long)]
+        voice: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        blueprint: Option<PathBuf>,
+        #[arg(long)]
+        out_blueprint: Option<PathBuf>,
+        #[arg(long, default_value_t = 280)]
+        max_snap_ms: u64,
+        #[arg(long, default_value_t = 1500)]
+        min_clip_ms: u64,
+    },
+    /// Generate/verify clean procedural studio Micro-SFX WAV pack (respecting existing custom files)
+    BuildSfxPack {
+        #[arg(long, default_value = "sfx_pack")]
+        out_dir: PathBuf,
+    },
+    /// Plan multi-track Pro Sound Design (dynamic BGM arc, music drops, risers, booms, shutters)
+    DesignAudio {
+        #[arg(long)]
+        solved: PathBuf,
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
+        #[arg(long)]
+        plugin: Option<String>,
+        #[arg(long, default_value = "plugins")]
+        plugins_dir: PathBuf,
+        #[arg(long)]
+        prosody: Option<PathBuf>,
+        #[arg(long)]
+        sfx_dir: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Plan Motion Graphics (THEN|NOW Split-Screens, Newspaper Evidence Cards, Kinetic Callouts, Punch-Ins) and optionally render MP4 overlays
+    DesignGfx {
+        #[arg(long)]
+        solved: PathBuf,
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
+        #[arg(long)]
+        plugin: Option<String>,
+        #[arg(long, default_value = "plugins")]
+        plugins_dir: PathBuf,
+        #[arg(long)]
+        prosody: Option<PathBuf>,
+        #[arg(long)]
+        hunt_index: Option<PathBuf>,
+        #[arg(long)]
+        render: bool,
+        #[arg(long, default_value = "gfx_assets")]
+        render_dir: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        max_render: usize,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// CineCore 3.0 Critic-Refiner Self-Audit Loop: score every beat, swap weak/dirty atoms cleanly, list missing hunt queries
+    Critique {
+        #[arg(long)]
+        solved: PathBuf,
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
+        #[arg(long)]
+        plugin: Option<String>,
+        #[arg(long, default_value = "plugins")]
+        plugins_dir: PathBuf,
+        #[arg(long)]
+        sound_plan: Option<PathBuf>,
+        #[arg(long)]
+        gfx_plan: Option<PathBuf>,
+        #[arg(long, default_value_t = 8.5)]
+        threshold: f64,
+        #[arg(long)]
+        auto_refine: bool,
+        #[arg(long)]
+        out_json: PathBuf,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+    },
+    /// 1-Command Studio Finishing Pipeline: Prosody -> Sound Design -> Motion GFX + MP4 Render -> Critic-Refiner -> 13-Track CapCut Export
+    PolishV3 {
+        #[arg(long)]
+        solved: PathBuf,
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
+        #[arg(long)]
+        plugin: Option<String>,
+        #[arg(long, default_value = "plugins")]
+        plugins_dir: PathBuf,
+        #[arg(long)]
+        voice: Option<PathBuf>,
+        #[arg(long)]
+        hunt_index: Option<PathBuf>,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long)]
+        draft_name: Option<String>,
+        #[arg(long)]
+        drafts_root: Option<PathBuf>,
+        #[arg(long)]
+        register_in_capcut: bool,
+        #[arg(long, default_value_t = 6)]
+        max_render: usize,
+        #[arg(long, default_value_t = 8.5)]
+        threshold: f64,
+        #[arg(long)]
+        no_refine: bool,
     },
 }
 
@@ -786,16 +991,36 @@ fn main() -> Result<()> {
                 rep.timeline_gaps_ms, rep.repeated_atoms, rep.hero_mismatches, rep.missing_assets
             );
         }
-        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict } => {
+        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan } => {
             let tl = SolvedTimeline::load(&solved)?;
             let vs = VaultStore::load(&vault)?;
             let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
+            let sp = match sound_plan {
+                Some(p) => Some(SoundDesignPlan::load(&p)?),
+                None => None,
+            };
+            let gp = match gfx_plan {
+                Some(p) => Some(MotionGfxPlan::load(&p)?),
+                None => None,
+            };
             let ov_dir = solved.parent().unwrap_or(Path::new(".")).join("overlays");
-            let res = export_capcut_v9(&tl, &vs, &spec, &ov_dir, None, draft_name.as_deref(), register_in_capcut, strict)?;
+            let res = export_capcut_v9_full(
+                &tl,
+                &vs,
+                &spec,
+                &ov_dir,
+                None,
+                draft_name.as_deref(),
+                register_in_capcut,
+                strict,
+                sp.as_ref(),
+                gp.as_ref(),
+            )?;
             println!(
-                "Exported CapCut [{}]: {}\nTimeline ID: {} | Duration: {:.2}s | V1 segments: {} | Transitions: {}",
+                "Exported CapCut [{}]: {}\nTimeline ID: {} | Duration: {:.2}s | V1 segments: {} | Transitions: {} | SfxCues: {} | MusicDrops: {} | GfxOverlays: {} | KineticCallouts: {} | PunchIns: {}",
                 spec.name, res.draft_dir.display(), res.timeline_id,
-                res.total_duration_ms as f64 / 1000.0, res.v1_segments, res.transitions
+                res.total_duration_ms as f64 / 1000.0, res.v1_segments, res.transitions,
+                res.sfx_cues, res.music_drops, res.gfx_overlays, res.kinetic_callouts, res.punch_ins
             );
         }
         Commands::RenderProof { solved, vault, out_jpg } => {
@@ -971,6 +1196,425 @@ fn main() -> Result<()> {
         Commands::VirtualMaterialize { index, picks, manifest, media_dir } => {
             let added = virtual_materialize(&index, &picks, &manifest, &media_dir)?;
             println!("Virtual Materialize: downloaded/cached {} new slice(s) -> {}", added, manifest.display());
+        }
+        Commands::HuntV3 {
+            query,
+            blueprint,
+            solved,
+            siglip_threshold,
+            scope,
+            phase,
+            max_queries,
+            limit,
+            out_index,
+            materialize,
+            manifest,
+            media_dir,
+            max_photos,
+            max_videos,
+            min_short_side,
+            no_youtube,
+            no_sniff,
+        } => {
+            let cfg = HunterConfig {
+                limit_per_provider: limit,
+                enable_sniff: !no_sniff,
+                enable_youtube_meta: !no_youtube,
+            };
+            let idx = if let Some(q) = query {
+                hunt_universal(&q, &scope, &phase, &cfg)?
+            } else if let Some(bp_path) = blueprint {
+                let bp = DirectorBlueprint::load(&bp_path)?;
+                let st = if let Some(sp) = solved {
+                    Some(SolvedTimeline::load(&sp)?)
+                } else {
+                    None
+                };
+                hunt_blueprint(&bp, st.as_ref(), siglip_threshold, max_queries, &cfg)?
+            } else {
+                bail!("Specify either --query <text> or --blueprint <path> for hunt-v3");
+            };
+            idx.save(&out_index)?;
+            println!(
+                "Mắt Thần v3 [{}]: {} provider(s), {} query(ies), {} article evidence(s), {} clean candidate(s) -> {}",
+                idx.mode,
+                idx.active_providers.len(),
+                idx.queries.len(),
+                idx.evidences.len(),
+                idx.candidates.len(),
+                out_index.display()
+            );
+            if materialize {
+                let mf_path = manifest.unwrap_or_else(|| media_dir.join("manifest.json"));
+                let rep = materialize_index(&idx, &mf_path, &media_dir, max_photos, max_videos, min_short_side)?;
+                println!(
+                    "Materialize v3: +{} photo(s), +{} video(s) (rejected={}, dups={}) -> {}",
+                    rep.added_photos,
+                    rep.added_videos,
+                    rep.rejected_quality,
+                    rep.skipped_duplicates,
+                    mf_path.display()
+                );
+            }
+        }
+        Commands::SniffUrl {
+            url,
+            query,
+            scope,
+            phase,
+            out,
+            manifest,
+            media_dir,
+            max_photos,
+        } => {
+            let (ev, cands) = sniff_webpage(&url, &query, &scope, &phase, 12, max_photos.max(4))?;
+            let idx = UniversalHuntIndex {
+                mode: "zero_key_sniffer".into(),
+                active_providers: vec!["web_sniffer".into()],
+                queries: vec![cinecore_hunter::EntityQuery {
+                    query: if query.is_empty() { ev.headline.clone() } else { query },
+                    scope,
+                    phase,
+                    desired_kind: "photo".into(),
+                    beat_ids: vec![],
+                }],
+                evidences: vec![ev.clone()],
+                candidates: cands,
+            };
+            idx.save(&out)?;
+            println!(
+                "Web Sniffer [{}]: headline=\"{}\" | {} clean image(s), {} video(s) -> {}",
+                ev.domain,
+                ev.headline,
+                idx.candidates.len(),
+                ev.video_urls.len(),
+                out.display()
+            );
+            if let Some(mf_path) = manifest {
+                let rep = materialize_index(&idx, &mf_path, &media_dir, max_photos, 0, 400)?;
+                println!(
+                    "Materialize Sniff: +{} photo(s) (rejected={}, dups={}) -> {}",
+                    rep.added_photos,
+                    rep.rejected_quality,
+                    rep.skipped_duplicates,
+                    mf_path.display()
+                );
+            }
+        }
+        Commands::MaterializeV3 {
+            index,
+            manifest,
+            media_dir,
+            max_photos_per_query,
+            max_videos_per_query,
+            min_short_side,
+        } => {
+            let idx = UniversalHuntIndex::load(&index)?;
+            let rep = materialize_index(
+                &idx,
+                &manifest,
+                &media_dir,
+                max_photos_per_query,
+                max_videos_per_query,
+                min_short_side,
+            )?;
+            println!(
+                "Materialize v3: +{} photo(s), +{} video(s) (rejected={}, dups={}) -> {}",
+                rep.added_photos,
+                rep.added_videos,
+                rep.rejected_quality,
+                rep.skipped_duplicates,
+                manifest.display()
+            );
+        }
+        Commands::AnalyzeProsody { voice, out, blueprint, out_blueprint, max_snap_ms, min_clip_ms } => {
+            let prof = analyze_voice_prosody(&voice)?;
+            prof.save(&out)?;
+            println!(
+                "Voice Prosody [{}]: duration={:.2}s | median_db={:.1}dB | pauses={} | emphasis_peaks={} -> {}",
+                voice.display(),
+                prof.duration_ms as f64 / 1000.0,
+                prof.median_speech_db,
+                prof.pauses.len(),
+                prof.emphasis_peaks.len(),
+                out.display()
+            );
+            if let Some(bp_path) = blueprint {
+                let mut bp = DirectorBlueprint::load(&bp_path)?;
+                let snapped = snap_blueprint_to_prosody(&mut bp, &prof, max_snap_ms, min_clip_ms);
+                let save_p = out_blueprint.unwrap_or(bp_path);
+                bp.save(&save_p)?;
+                println!("Prosody Cut Snap: {} cut boundary(ies) snapped -> {}", snapped, save_p.display());
+            }
+        }
+        Commands::BuildSfxPack { out_dir } => {
+            let pack = ensure_sfx_pack(&out_dir)?;
+            println!("Studio Micro-SFX Pack ({} assets) -> {}", pack.files.len(), out_dir.display());
+            for (k, p) in &pack.files {
+                let sz = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                println!("  - {:?}: {} ({:.1} KB)", k, p.display(), sz as f64 / 1024.0);
+            }
+        }
+        Commands::DesignAudio { solved, vault, cartridge, plugin, plugins_dir, prosody, sfx_dir, out } => {
+            let tl = SolvedTimeline::load(&solved)?;
+            let vs = VaultStore::load(&vault)?;
+            let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
+            let prof = match prosody {
+                Some(p) => Some(VoiceProsodyProfile::load(&p)?),
+                None => None,
+            };
+            if let Some(sd) = sfx_dir {
+                let _ = ensure_sfx_pack(&sd)?;
+            }
+            let plan = build_sound_design_plan(&tl, &vs, &spec, prof.as_ref());
+            plan.save(&out)?;
+            println!(
+                "Sound Design Plan [{}]: duration={:.2}s | bgm_segs={} | music_drops={} | A3_micro_sfx={} | A4_impact_risers={} | sfx_per_min={:.2} | ambience_vol={:.2} -> {}",
+                plan.project_name,
+                plan.stats.total_duration_ms as f64 / 1000.0,
+                plan.stats.bgm_segments,
+                plan.stats.music_drops,
+                plan.stats.a3_micro_sfx,
+                plan.stats.a4_impact_risers,
+                plan.stats.sfx_per_minute,
+                plan.ambience_volume,
+                out.display()
+            );
+        }
+        Commands::DesignGfx {
+            solved,
+            vault,
+            cartridge,
+            plugin,
+            plugins_dir,
+            prosody,
+            hunt_index,
+            render,
+            render_dir,
+            max_render,
+            out,
+        } => {
+            let tl = SolvedTimeline::load(&solved)?;
+            let vs = VaultStore::load(&vault)?;
+            let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
+            let prof = match prosody {
+                Some(p) => Some(VoiceProsodyProfile::load(&p)?),
+                None => None,
+            };
+            let hunt = match hunt_index {
+                Some(p) => Some(UniversalHuntIndex::load(&p)?),
+                None => None,
+            };
+            let mut plan = build_motion_gfx_plan(&tl, &vs, &spec, prof.as_ref(), hunt.as_ref());
+            if render {
+                let (rs, rc) = render_gfx_plan_assets(&mut plan, &render_dir, max_render)?;
+                println!("Rendered Motion GFX MP4s: {} split-screen(s), {} newspaper card(s) -> {}", rs, rc, render_dir.display());
+            }
+            plan.save(&out)?;
+            println!(
+                "Motion GFX Plan [{}]: punch_ins={} | callouts={} | split_screens={} | newspaper_cards={} | interrupts/min={:.2} -> {}",
+                plan.project_name,
+                plan.stats.total_punch_ins,
+                plan.stats.total_kinetic_callouts,
+                plan.stats.total_split_screens,
+                plan.stats.total_newspaper_cards,
+                plan.stats.visual_interrupts_per_min,
+                out.display()
+            );
+        }
+        Commands::Critique {
+            solved,
+            vault,
+            cartridge,
+            plugin,
+            plugins_dir,
+            sound_plan,
+            gfx_plan,
+            threshold,
+            auto_refine,
+            out_json,
+            out_md,
+        } => {
+            let mut tl = SolvedTimeline::load(&solved)?;
+            let vs = VaultStore::load(&vault)?;
+            let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
+            let sp = match sound_plan {
+                Some(p) => Some(SoundDesignPlan::load(&p)?),
+                None => None,
+            };
+            let mut gp = match gfx_plan.as_ref() {
+                Some(p) => Some(MotionGfxPlan::load(p)?),
+                None => None,
+            };
+            let rep: TimelineCritiqueReport = critique_and_refine(
+                &mut tl,
+                &vs,
+                &spec,
+                sp.as_ref(),
+                gp.as_mut(),
+                threshold,
+                auto_refine,
+            );
+            if auto_refine {
+                tl.save(&solved)?;
+                if let (Some(p), Some(g)) = (gfx_plan.as_ref(), gp.as_ref()) {
+                    g.save(p)?;
+                }
+            }
+            rep.save(&out_json)?;
+            if let Some(mdp) = out_md {
+                if let Some(par) = mdp.parent() {
+                    if !par.as_os_str().is_empty() {
+                        std::fs::create_dir_all(par)?;
+                    }
+                }
+                std::fs::write(&mdp, rep.to_markdown())?;
+            }
+            println!(
+                "Critique [{}]: Score={:.2}/10 (Grade {}, before={:.2}) | E={:.2} C={:.2} P={:.2} Pol={:.2} | WeakBeats={}/{} | AutoRefined={} -> {}",
+                rep.project_name,
+                rep.overall_score,
+                rep.grade,
+                rep.score_before_refine,
+                rep.avg_entity_score,
+                rep.avg_cleanliness_score,
+                rep.avg_pacing_score,
+                rep.avg_polish_score,
+                rep.beats_below_threshold,
+                rep.total_beats,
+                rep.auto_refinements_applied,
+                out_json.display()
+            );
+        }
+        Commands::PolishV3 {
+            solved,
+            vault,
+            cartridge,
+            plugin,
+            plugins_dir,
+            voice,
+            hunt_index,
+            out_dir,
+            draft_name,
+            drafts_root,
+            register_in_capcut,
+            max_render,
+            threshold,
+            no_refine,
+        } => {
+            std::fs::create_dir_all(&out_dir)?;
+            let mut tl = SolvedTimeline::load(&solved)?;
+            let vs = VaultStore::load(&vault)?;
+            let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
+
+            // 1. Optional Voice Prosody Analysis
+            let voice_path = voice
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    if !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file() {
+                        Some(PathBuf::from(&tl.voice_path))
+                    } else {
+                        None
+                    }
+                });
+            let prosody_prof = if let Some(vp) = voice_path.as_ref() {
+                let pr = analyze_voice_prosody(vp)?;
+                pr.save(&out_dir.join("prosody_profile.json"))?;
+                println!(
+                    "[1/5 Prosody] pauses={} | emphasis_peaks={} -> {}",
+                    pr.pauses.len(),
+                    pr.emphasis_peaks.len(),
+                    out_dir.join("prosody_profile.json").display()
+                );
+                Some(pr)
+            } else {
+                println!("[1/5 Prosody] skipped (no local voice WAV found)");
+                None
+            };
+
+            // 2. SFX Pack + Sound Design Plan
+            let overlays_dir = out_dir.join("overlays");
+            let _ = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
+            let sound_plan = build_sound_design_plan(&tl, &vs, &spec, prosody_prof.as_ref());
+            sound_plan.save(&out_dir.join("sound_design_plan.json"))?;
+            println!(
+                "[2/5 SoundDesign] music_drops={} | A3_sfx={} | A4_impacts={} | sfx/min={:.2}",
+                sound_plan.stats.music_drops,
+                sound_plan.stats.a3_micro_sfx,
+                sound_plan.stats.a4_impact_risers,
+                sound_plan.stats.sfx_per_minute
+            );
+
+            // 3. Motion Graphics Plan + Render MP4 Assets
+            let hunt = match hunt_index {
+                Some(p) if p.is_file() => Some(UniversalHuntIndex::load(&p)?),
+                _ => None,
+            };
+            let mut gfx_plan = build_motion_gfx_plan(&tl, &vs, &spec, prosody_prof.as_ref(), hunt.as_ref());
+            let (rs, rc) = render_gfx_plan_assets(&mut gfx_plan, &out_dir.join("gfx_assets"), max_render)?;
+            gfx_plan.save(&out_dir.join("motion_gfx_plan.json"))?;
+            println!(
+                "[3/5 MotionGFX] rendered splits={}/{} | rendered news_cards={}/{} | callouts={} | punch_ins={}",
+                rs,
+                gfx_plan.split_screens.len(),
+                rc,
+                gfx_plan.newspaper_cards.len(),
+                gfx_plan.kinetic_callouts.len(),
+                gfx_plan.punch_ins.len()
+            );
+
+            // 4. Critic-Refiner Self-Audit Loop
+            let auto_refine = !no_refine;
+            let rep = critique_and_refine(
+                &mut tl,
+                &vs,
+                &spec,
+                Some(&sound_plan),
+                Some(&mut gfx_plan),
+                threshold,
+                auto_refine,
+            );
+            let refined_solved_path = out_dir.join("solved_polished_v3.json");
+            tl.save(&refined_solved_path)?;
+            gfx_plan.save(&out_dir.join("motion_gfx_plan.json"))?;
+            rep.save(&out_dir.join("critique_report.json"))?;
+            std::fs::write(out_dir.join("critique_report.md"), rep.to_markdown())?;
+            println!(
+                "[4/5 Critic-Refiner] Score={:.2}/10 (Grade {}, before={:.2}) | refined={} | weak_beats={}/{}",
+                rep.overall_score,
+                rep.grade,
+                rep.score_before_refine,
+                rep.auto_refinements_applied,
+                rep.beats_below_threshold,
+                rep.total_beats
+            );
+
+            // 5. Full 13-Track CapCut Desktop Export
+            let dname = draft_name.or_else(|| Some(format!("{}_v3", tl.project_name)));
+            let exp = export_capcut_v9_full(
+                &tl,
+                &vs,
+                &spec,
+                &overlays_dir,
+                drafts_root.as_deref(),
+                dname.as_deref(),
+                register_in_capcut,
+                true,
+                Some(&sound_plan),
+                Some(&gfx_plan),
+            )?;
+            println!(
+                "[5/5 CapCut v3 Export] {} | TimelineID={} | Duration={:.2}s | V1={} | SfxCues={} | MusicDrops={} | GfxOverlays={} | KineticCallouts={} | PunchIns={}",
+                exp.draft_dir.display(),
+                exp.timeline_id,
+                exp.total_duration_ms as f64 / 1000.0,
+                exp.v1_segments,
+                exp.sfx_cues,
+                exp.music_drops,
+                exp.gfx_overlays,
+                exp.kinetic_callouts,
+                exp.punch_ins
+            );
         }
     }
     Ok(())
