@@ -94,6 +94,18 @@ fn build_context_text_for_atom(
     if !atom.action_caption.trim().is_empty() {
         push_unique_part(&mut parts, &atom.action_caption, 95);
     }
+    if !atom.ocr_text.trim().is_empty() {
+        push_unique_part(&mut parts, &format!("OCR: {}", atom.ocr_text.trim()), 80);
+    }
+    if !atom.audio_tags.is_empty() {
+        let tag_str = atom
+            .audio_tags
+            .iter()
+            .map(|t| format!("[{}]", t.trim()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        push_unique_part(&mut parts, &tag_str, 65);
+    }
 
     if parts.len() <= 2 {
         if let Some(dg) = digest {

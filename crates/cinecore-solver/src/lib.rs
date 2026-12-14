@@ -153,7 +153,7 @@ pub fn score_unary_with_digest(
         );
         return Some((1000.0 + sim * 10.0, reason));
     }
-    if !atom.is_photo() && atom.width > 0 && atom.width < cartridge.min_width {
+    if !atom.is_photo() && atom.width > 0 && atom.height > 0 && atom.width.min(atom.height) < 240 {
         return None;
     }
 
@@ -248,17 +248,19 @@ pub fn score_unary_with_digest(
         }
     }
 
-    // 2. Whisper/SRT per-atom transcript + capped scene-level caption overlap
+    // 2. Whisper/SRT per-atom transcript + audio tags + OCR + capped scene-level caption overlap
     let cue_words = word_set(&format!("{} {}", node.effective_cue(), node.quote_keywords.join(" ")));
     let spoken_words = word_set(&format!(
-        "{} {}",
+        "{} {} {} {}",
         atom.transcript,
-        atom.dense_labels.join(" ")
+        atom.dense_labels.join(" "),
+        atom.ocr_text,
+        atom.audio_tags.join(" "),
     ));
     let transcript_overlap = cue_words.intersection(&spoken_words).count() as f64;
     score += (transcript_overlap * cartridge.transcript_weight).min(6.0);
 
-    let caption_words = word_set(&atom.action_caption);
+    let caption_words = word_set(&format!("{} {}", atom.action_caption, atom.ocr_text));
     let caption_overlap = cue_words.intersection(&caption_words).count() as f64;
     score += (caption_overlap * (cartridge.transcript_weight * 0.45)).min(3.0);
 
@@ -304,6 +306,21 @@ pub fn score_unary_with_digest(
         } else if node.duration_ms() > 5000 {
             score -= 1.8;
         }
+    }
+    if !atom.is_photo() && atom.width > 0 && atom.height > 0 {
+        let short_side = atom.width.min(atom.height);
+        let res_pen = if short_side >= 1080 {
+            0.0
+        } else if short_side >= 720 {
+            -0.35
+        } else if short_side >= 480 {
+            -0.90
+        } else if short_side >= 360 {
+            -1.80
+        } else {
+            -3.00
+        };
+        score += res_pen;
     }
 
     // 7. CineCore 5.0 5-Dimensional SceneCard + Whole-Video Digest + Emotion + Footage-Type Scoring
@@ -1397,5 +1414,41 @@ mod tests {
             s_fit > s_mis + 8.0,
             "context-aligned 3-vector atom ({s_fit:.2}) must beat mismatched atom ({s_mis:.2})"
         );
+    }
+
+    #[test]
+    fn soft_resolution_penalty_lets_accurate_480p_beat_weak_1080p() {
+        let cart = mk_cartridge();
+        let mut node = mk_node(1, None, &[]);
+        node.visual_cue = "helicopter rescue mountain".into();
+        let node_emb = [1.0f32, 0.0f32];
+
+        // 480p high accuracy + OCR/audio tag hit
+        let mut a480 = mk_atom("a480", "src_480", "sc1", 0, 4000, ShotSize::WS, &[]);
+        a480.width = 854;
+        a480.height = 480;
+        a480.embedding = vec![0.24, 0.9708];
+        a480.ocr_text = "RESCUE".into();
+        a480.audio_tags = vec!["helicopter".into()];
+
+        // 1080p weak accuracy
+        let mut a1080_weak = mk_atom("a1080w", "src_1080w", "sc2", 0, 4000, ShotSize::WS, &[]);
+        a1080_weak.width = 1920;
+        a1080_weak.height = 1080;
+        a1080_weak.embedding = vec![0.09, 0.9959];
+
+        // 1080p identical accuracy
+        let mut a1080_eq = mk_atom("a1080eq", "src_1080eq", "sc3", 0, 4000, ShotSize::WS, &[]);
+        a1080_eq.width = 1920;
+        a1080_eq.height = 1080;
+        a1080_eq.embedding = vec![0.24, 0.9708];
+        a1080_eq.ocr_text = "RESCUE".into();
+        a1080_eq.audio_tags = vec!["helicopter".into()];
+
+        let (s480, _) = score_unary(&node, Some(&node_emb), &a480, &cart).unwrap();
+        let (s1080_w, _) = score_unary(&node, Some(&node_emb), &a1080_weak, &cart).unwrap();
+        let (s1080_eq, _) = score_unary(&node, Some(&node_emb), &a1080_eq, &cart).unwrap();
+        assert!(s480 > s1080_w, "accurate 480p ({s480:.2}) must beat weak 1080p ({s1080_w:.2})");
+        assert!(s1080_eq > s480, "equal-accuracy 1080p ({s1080_eq:.2}) must edge 480p ({s480:.2})");
     }
 }

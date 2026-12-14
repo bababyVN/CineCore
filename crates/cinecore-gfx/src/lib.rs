@@ -7,6 +7,7 @@ pub mod templates;
 
 pub use html_renderer::{
     decode_base64, render_html_to_video, resolve_chrome_bin, HtmlRenderOptions, HtmlRenderReport,
+    WordEvent,
 };
 pub use keyframes::{make_punch_in_keyframes, make_smart_ken_burns_keyframes};
 pub use planner::{
@@ -205,6 +206,7 @@ mod tests {
                 fps: 30,
                 duration_s: 1.0,
                 transparent: false,
+                ..Default::default()
             },
         )
         .unwrap();

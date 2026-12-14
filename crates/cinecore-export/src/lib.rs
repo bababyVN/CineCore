@@ -1,7 +1,10 @@
 #![recursion_limit = "256"]
 
 use anyhow::{bail, Result};
-use cinecore_audio::{build_sound_design_plan, ensure_sfx_pack, SfxKind, SoundDesignPlan};
+use cinecore_audio::{
+    build_sound_design_plan, compute_breathing_voice_slices, ensure_sfx_pack,
+    separate_quote_vocal_stem, SfxKind, SoundDesignPlan,
+};
 use cinecore_gfx::{
     detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
     MotionGfxPlan, PunchInCue,
@@ -438,6 +441,37 @@ pub fn export_capcut_v9_full(
     sound_plan: Option<&SoundDesignPlan>,
     gfx_plan: Option<&MotionGfxPlan>,
 ) -> Result<CapCutExportResult> {
+    let env_stems = env::var("CINECORE_QUOTE_STEMS")
+        .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    export_capcut_v9_full_opts(
+        tl,
+        vault,
+        cartridge,
+        overlays_dir,
+        drafts_root,
+        draft_name,
+        register_in_root,
+        strict,
+        sound_plan,
+        gfx_plan,
+        env_stems,
+    )
+}
+
+pub fn export_capcut_v9_full_opts(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    overlays_dir: &Path,
+    drafts_root: Option<&Path>,
+    draft_name: Option<&str>,
+    register_in_root: bool,
+    strict: bool,
+    sound_plan: Option<&SoundDesignPlan>,
+    gfx_plan: Option<&MotionGfxPlan>,
+    separate_quote_stems: bool,
+) -> Result<CapCutExportResult> {
     let _audit = validate_solved_timeline(tl, vault, strict)?;
     let atom_map: HashMap<&str, &MediaAtom> = vault.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
     let overlays = ensure_default_overlays(overlays_dir, &tl.watermark_label)?;
@@ -540,6 +574,8 @@ pub fn export_capcut_v9_full(
     let mut a3_segs: Vec<Value> = Vec::new();
     let mut a4_segs: Vec<Value> = Vec::new();
     let mut a5_segs: Vec<Value> = Vec::new();
+    let mut pending_quote_stems: Vec<(u64, u64, PathBuf, f64)> = Vec::new();
+    let quote_stems_dir = overlays_dir.join("quote_stems");
 
     let punch_by_beat: HashMap<usize, &PunchInCue> = gfx_plan
         .map(|gp| gp.punch_ins.iter().map(|p| (p.beat_id, p)).collect())
@@ -628,7 +664,26 @@ pub fn export_capcut_v9_full(
             }
             ranges.push((src_start, src_start.saturating_add(src_dur)));
         }
-        let vol = compute_v1_segment_volume(n.tier, is_photo, cartridge);
+        let mut vol = compute_v1_segment_volume(n.tier, is_photo, cartridge);
+        if separate_quote_stems
+            && n.tier == BeatTier::Quote
+            && !is_photo
+            && !atom.uri.is_empty()
+            && Path::new(&atom.uri).is_file()
+        {
+            let stem_wav = quote_stems_dir.join(format!("quote_beat_{}.wav", n.id));
+            if separate_quote_vocal_stem(
+                Path::new(&atom.uri),
+                src_start / MS_TO_US,
+                (src_dur / MS_TO_US).max(500),
+                &stem_wav,
+            )
+            .is_ok()
+            {
+                pending_quote_stems.push((start_us, dur_us, stem_wav, vol));
+                vol = 0.0;
+            }
+        }
         let base_scale = (atom.crop_zoom as f64).clamp(1.0, 1.34);
         let keyframes = if is_photo {
             let (fx, fy) = if let Some([cx, cy]) = n.camera_focus {
@@ -791,13 +846,35 @@ pub fn export_capcut_v9_full(
 
     if !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file() {
         let vp = Path::new(&tl.voice_path);
-        let vdur = probe_media(vp)?.duration_ms * MS_TO_US;
+        let vdur_ms = probe_media(vp)?.duration_ms;
+        let vdur = vdur_ms * MS_TO_US;
         let amat = make_audio_material(vp, vdur);
         let aid = amat["id"].as_str().unwrap().to_string();
         audio_mats.push(amat);
+        let tl_nodes: Vec<cinecore_ir::StoryNode> = tl.nodes.iter().map(|sn| sn.node.clone()).collect();
+        let slices = compute_breathing_voice_slices(&tl_nodes, vdur_ms);
+        for sl in slices {
+            let sl_dur_us = sl.duration_ms * MS_TO_US;
+            let tl_start_us = sl.timeline_start_ms * MS_TO_US;
+            let src_start_us = sl.source_start_ms * MS_TO_US;
+            if sl_dur_us == 0 {
+                continue;
+            }
+            let refs = attach_audio_refs();
+            a1_segs.push(make_audio_segment(&aid, tl_start_us, sl_dur_us, src_start_us, 1.0, refs));
+            total_end_us = total_end_us.max(tl_start_us + sl_dur_us);
+        }
+    }
+    for (st_us, d_us, stem_wav, q_vol) in pending_quote_stems {
+        let stem_dur_us = probe_media(&stem_wav)
+            .map(|m| (m.duration_ms * MS_TO_US).min(d_us))
+            .unwrap_or(d_us)
+            .max(200_000);
+        let amat = make_audio_material(&stem_wav, stem_dur_us);
+        let aid = amat["id"].as_str().unwrap().to_string();
+        audio_mats.push(amat);
         let refs = attach_audio_refs();
-        a1_segs.push(make_audio_segment(&aid, 0, vdur, 0, 1.0, refs));
-        total_end_us = total_end_us.max(vdur);
+        a3_segs.push(make_audio_segment(&aid, st_us, stem_dur_us, 0, q_vol, refs));
     }
     if total_end_us > 0 {
         let mut bgm_mat_cache: HashMap<String, (String, u64)> = HashMap::new();
@@ -1475,6 +1552,69 @@ mod tests {
         let dc: Value = serde_json::from_str(&fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap()).unwrap();
         let v5_segs = dc["tracks"].as_array().unwrap()[11]["segments"].as_array().unwrap();
         assert_eq!(v5_segs.len(), 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a1_voiceover_splits_around_breathing_pauses() {
+        let base = std::env::temp_dir().join("cinecore_export_breath_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let img = base.join("frame.jpg");
+        let voice = base.join("voice.wav");
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=navy:s=320x180:d=1", "-frames:v", "1"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-ar", "16000", "-ac", "1"])
+            .arg(&voice)
+            .status()
+            .unwrap()
+            .success());
+
+        let atom1 = MediaAtom {
+            atom_id: "p1".into(), source_id: "p1".into(), source_title: "P1".into(),
+            uri: img.to_string_lossy().to_string(), kind: "photo".into(), phase: "now".into(),
+            start_ms: 0, end_ms: 8000, width: 1920, height: 1080, luma: 0.4, motion_energy: 0.0,
+            shot_size: ShotSize::MS, clean: true, ..Default::default()
+        };
+        let atom2 = MediaAtom {
+            atom_id: "p2".into(), source_id: "p2".into(), source_title: "P2".into(),
+            uri: img.to_string_lossy().to_string(), kind: "photo".into(), phase: "now".into(),
+            start_ms: 0, end_ms: 8000, width: 1920, height: 1080, luma: 0.4, motion_energy: 0.0,
+            shot_size: ShotSize::WS, clean: true, ..Default::default()
+        };
+        let n1 = StoryNode { id: 1, start_ms: 0, end_ms: 3000, narration: "Intro.".into(), ..Default::default() };
+        let n2 = StoryNode {
+            id: 2, start_ms: 3000, end_ms: 7000,
+            pre_pause_ms: 1000, narration: "Dramatic reveal.".into(), tier: BeatTier::Hero, ..Default::default()
+        };
+        let tl = SolvedTimeline {
+            project_name: "BreathTest".into(), video_title: "BreathTest".into(), cartridge_name: "top15_docu".into(),
+            voice_path: voice.to_string_lossy().to_string(),
+            nodes: vec![
+                SolvedNode { node: n1, chosen_atom_id: Some("p1".into()), ..Default::default() },
+                SolvedNode { node: n2, chosen_atom_id: Some("p2".into()), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let vault = VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![atom1, atom2], ..Default::default() };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu"}"#).unwrap();
+
+        let res = export_capcut_v9_full_opts(
+            &tl, &vault, &spec, &base.join("overlays"), Some(&base.join("drafts")), Some("BreathDraft"),
+            false, false, None, None, false,
+        ).unwrap();
+        let dc: Value = serde_json::from_str(&fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        let tracks = dc["tracks"].as_array().unwrap();
+        let a1 = tracks.iter().find(|t| t["name"] == "A1_Voiceover").unwrap()["segments"].as_array().unwrap();
+        assert_eq!(a1.len(), 2);
+        assert_eq!(a1[0]["target_timerange"]["start"], 0);
+        assert_eq!(a1[1]["target_timerange"]["start"], 4_000_000);
         let _ = fs::remove_dir_all(&base);
     }
 }

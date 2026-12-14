@@ -1,16 +1,19 @@
 pub mod planner;
 pub mod prosody;
 pub mod sfx_pack;
+pub mod stem;
 
 pub use planner::{
     build_sound_design_plan, is_twist_or_reveal_beat, AudioMixStats, BgmCue, MusicDrop, SfxCue,
     SoundDesignPlan,
 };
 pub use prosody::{
-    analyze_pcm_s16le, analyze_voice_prosody, snap_blueprint_to_prosody, EmphasisPeak, PauseWindow,
-    VoiceProsodyProfile,
+    analyze_pcm_s16le, analyze_voice_prosody, apply_breathing_pauses,
+    compute_breathing_voice_slices, snap_blueprint_to_prosody, EmphasisPeak, PauseWindow,
+    VoiceProsodyProfile, VoiceSlice,
 };
 pub use sfx_pack::{ensure_sfx_pack, SfxKind, SfxPack};
+pub use stem::separate_quote_vocal_stem;
 
 #[cfg(test)]
 mod tests {
@@ -256,5 +259,41 @@ mod tests {
         assert!(plan.sfx_cues.iter().any(|s| s.beat_id == 1 && s.kind == SfxKind::CuriosityDing));
         assert!(plan.sfx_cues.iter().any(|s| s.beat_id == 2 && s.kind == SfxKind::RecordScratch));
         assert!(plan.sfx_cues.iter().all(|s| s.beat_id != 3));
+    }
+
+    #[test]
+    fn breathing_voice_slices_preserve_zero_pause_and_expand_hero_pauses() {
+        let mut bp = DirectorBlueprint {
+            nodes: vec![
+                StoryNode { id: 1, start_ms: 0, end_ms: 3000, ..Default::default() },
+                StoryNode {
+                    id: 2, start_ms: 3000, end_ms: 7000,
+                    pre_pause_ms: 800, post_pause_ms: 400, ..Default::default()
+                },
+                StoryNode { id: 3, start_ms: 7000, end_ms: 10000, ..Default::default() },
+            ],
+            ..Default::default()
+        };
+
+        let zero_pause_nodes = vec![
+            StoryNode { id: 1, start_ms: 0, end_ms: 3000, ..Default::default() },
+            StoryNode { id: 2, start_ms: 3000, end_ms: 7000, ..Default::default() },
+        ];
+        let single = compute_breathing_voice_slices(&zero_pause_nodes, 10_000);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0], VoiceSlice { source_start_ms: 0, duration_ms: 10_000, timeline_start_ms: 0 });
+
+        let added = apply_breathing_pauses(&mut bp);
+        assert_eq!(added, 1200);
+        assert_eq!(bp.nodes[1].start_ms, 3000);
+        assert_eq!(bp.nodes[1].end_ms, 8200);
+        assert_eq!(bp.nodes[2].start_ms, 8200);
+        assert_eq!(bp.nodes[2].end_ms, 11200);
+
+        let slices = compute_breathing_voice_slices(&bp.nodes, 10_000);
+        assert_eq!(slices.len(), 3);
+        assert_eq!(slices[0], VoiceSlice { source_start_ms: 0, duration_ms: 3000, timeline_start_ms: 0 });
+        assert_eq!(slices[1], VoiceSlice { source_start_ms: 3000, duration_ms: 4000, timeline_start_ms: 3800 });
+        assert_eq!(slices[2], VoiceSlice { source_start_ms: 7000, duration_ms: 3000, timeline_start_ms: 8200 });
     }
 }

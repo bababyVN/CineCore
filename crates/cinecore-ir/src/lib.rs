@@ -204,6 +204,10 @@ pub struct StoryNode {
     pub search_queries: Vec<String>,
     #[serde(default)]
     pub pinned_atom_id: Option<String>,
+    #[serde(default)]
+    pub pre_pause_ms: u64,
+    #[serde(default)]
+    pub post_pause_ms: u64,
 }
 
 impl StoryNode {
@@ -334,6 +338,12 @@ pub struct MediaAtom {
     pub temporal_embedding: Vec<f32>,
     #[serde(default)]
     pub story_embedding: Vec<f32>,
+    #[serde(default)]
+    pub audio_tags: Vec<String>,
+    #[serde(default)]
+    pub ocr_text: String,
+    #[serde(default)]
+    pub motion_direction: String,
 }
 
 fn default_half() -> f32 { 0.5 }
@@ -553,7 +563,7 @@ pub struct CartridgeSpec {
     pub watermark_opacity: f64,
 }
 
-fn default_min_width() -> u32 { 640 }
+fn default_min_width() -> u32 { 426 }
 fn default_min_clip_ms() -> u64 { 1800 }
 fn default_max_clip_ms() -> u64 { 4500 }
 fn default_hero_max_clip_ms() -> u64 { 6500 }
@@ -838,5 +848,34 @@ default_story_lock = true
         assert_eq!(loaded.scenes.len(), 1);
         assert_eq!(loaded.character_map.get("CHAR_01").map(String::as_str), Some("Pan Sheng"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backwards_compat_ir_defaults() {
+        let legacy_node_json = r#"{
+            "id": 1,
+            "start_ms": 0,
+            "end_ms": 2500,
+            "narration": "Legacy narration line"
+        }"#;
+        let node: StoryNode = serde_json::from_str(legacy_node_json).unwrap();
+        assert_eq!(node.pre_pause_ms, 0);
+        assert_eq!(node.post_pause_ms, 0);
+
+        let legacy_atom_json = r#"{
+            "atom_id": "a1",
+            "source_id": "s1",
+            "source_title": "Legacy",
+            "uri": "clip.mp4",
+            "kind": "video",
+            "phase": "then"
+        }"#;
+        let atom: MediaAtom = serde_json::from_str(legacy_atom_json).unwrap();
+        assert!(atom.audio_tags.is_empty());
+        assert!(atom.ocr_text.is_empty());
+        assert!(atom.motion_direction.is_empty());
+
+        let legacy_cart: CartridgeSpec = toml::from_str("name = \"legacy\"").unwrap();
+        assert_eq!(legacy_cart.min_width, 426);
     }
 }

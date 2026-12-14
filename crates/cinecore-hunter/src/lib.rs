@@ -2,6 +2,7 @@ pub mod entities;
 pub mod firewall;
 pub mod net;
 pub mod providers;
+pub mod ram_probe;
 pub mod sniffer;
 pub mod sniper;
 
@@ -17,13 +18,22 @@ use std::time::Duration;
 
 pub use entities::{
     append_safe_negatives, build_query_bundle_for_node, build_query_bundle_from_raw,
-    norm_query_key, plan_queries_from_blueprint, plan_queries_from_blueprint_with_history,
+    norm_query_key, plan_concept_packs_from_blueprint, plan_queries_from_blueprint,
+    plan_queries_from_blueprint_with_history,
 };
 pub use firewall::{
     is_blocked_page_domain, is_clean_media_url, is_direct_video_url, score_candidate,
     verify_downloaded_media,
 };
-pub use net::{load_env_map, run_command_with_timeout, stable_id};
+pub use net::{
+    load_env_map, query_cache_get, query_cache_put, run_command_with_timeout, stable_id,
+    DEFAULT_QUERY_CACHE_TTL_SECS,
+};
+pub use ram_probe::{
+    compute_resolution_penalty, filter_ram_frames_with_gpu, parse_m3u8_manifest,
+    passes_relaxed_physics_gate, probe_stream_metadata_in_ram, probe_url_in_ram,
+    sample_keyframes_rgb384_in_ram, RamFilterVerdict, RamProbeConfig, RamProbeResult,
+};
 pub use sniffer::{parse_html_evidence, sniff_webpage};
 pub use sniper::{
     append_ytdlp_auth_args, build_virtual_internet_atoms, build_virtual_remote_video_atoms,
@@ -182,6 +192,9 @@ pub struct HunterConfig {
     pub limit_per_provider: usize,
     pub enable_sniff: bool,
     pub enable_youtube_meta: bool,
+    pub cluster_beats: bool,
+    pub gap_fill_mode: bool,
+    pub use_cache: bool,
 }
 
 impl Default for HunterConfig {
@@ -190,6 +203,9 @@ impl Default for HunterConfig {
             limit_per_provider: 6,
             enable_sniff: true,
             enable_youtube_meta: true,
+            cluster_beats: true,
+            gap_fill_mode: false,
+            use_cache: true,
         }
     }
 }
@@ -202,8 +218,20 @@ pub struct MaterializeReport {
     pub skipped_duplicates: usize,
 }
 
-/// Fan out all Zero-Key + Optional-Key providers in parallel threads with Provider-Aware Query Routing.
+/// Fan out 3-Tier Waterfall providers in parallel threads with Query Cache & Provider-Aware Routing.
 pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<UniversalHuntIndex> {
+    let cache_key = format!(
+        "{}|{}|{}|yt={}|gap={}",
+        eq.query, eq.scope, eq.phase, cfg.enable_youtube_meta, cfg.gap_fill_mode
+    );
+    if cfg.use_cache {
+        if let Some(cached) =
+            net::query_cache_get::<UniversalHuntIndex>("hunt_entity_v61", &cache_key, net::DEFAULT_QUERY_CACHE_TTL_SECS)
+        {
+            return Ok(cached);
+        }
+    }
+
     let env_map = load_env_map();
     let lim = cfg.limit_per_provider.clamp(1, 10);
 
@@ -225,8 +253,6 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         "openverse".to_string(),
         "tvmaze".to_string(),
         "archive_org".to_string(),
-        "ddg_lite".to_string(),
-        "bing_news_rss".to_string(),
         "nasa_media".to_string(),
         "wikimedia_video".to_string(),
         "mixkit_video".to_string(),
@@ -276,8 +302,8 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         active.push("youtube_api".into());
     }
 
-    let (evs, raw_cands) = thread::scope(|s| {
-        // Entity/Encyclopedia providers -> crisp canonical entity (NO negative operators)
+    // Tier 1 (Structured APIs & Open Archives) + Tier 2 (YouTube Meta/API)
+    let (mut evs, mut raw_cands) = thread::scope(|s| {
         let h_wp = s.spawn(|| providers::query_wikipedia(q_entity, scope, phase, lim));
         let h_wm = s.spawn(|| providers::query_wikimedia(q_entity, scope, phase, lim));
         let h_tv = s.spawn(|| providers::query_tvmaze(q_entity, scope, phase, lim));
@@ -285,7 +311,6 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
             .as_deref()
             .map(|k| s.spawn(move || providers::query_tmdb(q_entity, scope, phase, k, lim)));
 
-        // Stock/Atmosphere providers -> clean descriptive B-roll/atmosphere (NO proper nouns, NO `-`)
         let h_ov = s.spawn(|| providers::query_openverse(q_stock, scope, phase, lim));
         let h_px = pexels_key
             .as_deref()
@@ -294,15 +319,11 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
             .as_deref()
             .map(|k| s.spawn(move || providers::query_pixabay_videos(q_stock, scope, phase, k, lim)));
 
-        // Documentary archives -> visual action query (NO `-`)
         let h_ia = s.spawn(|| providers::query_archive_org(q_visual, scope, phase, 3));
         let h_nasa = s.spawn(|| providers::query_nasa_media(q_visual, scope, phase, 3));
         let h_wmv = s.spawn(|| providers::query_wikimedia_videos(q_visual, scope, phase, 3));
         let h_mx = s.spawn(|| providers::query_mixkit_videos(q_stock, scope, phase, 4));
 
-        // Web/News discovery -> entity/event query WITH safe negative operators
-        let h_ddg = s.spawn(|| providers::query_ddg_lite_and_sniff(q_news, scope, phase, 4, cfg.enable_sniff));
-        let h_rss = s.spawn(|| providers::query_bing_news_rss_and_sniff(q_news, scope, phase, 4, cfg.enable_sniff));
         let h_br = brave_key
             .as_deref()
             .map(|k| s.spawn(move || providers::query_brave(q_news, scope, phase, k, lim)));
@@ -310,7 +331,6 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
             .as_deref()
             .map(|u| s.spawn(move || providers::query_searxng(q_news, scope, phase, u, lim)));
 
-        // YouTube video discovery -> visual query WITH YouTube safe negative operators
         let q_yt_ref = q_yt.as_str();
         let h_ytm = if cfg.enable_youtube_meta {
             Some(s.spawn(move || providers::query_youtube_meta(q_yt_ref, scope, phase, 4)))
@@ -321,23 +341,10 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
             .as_deref()
             .map(|k| s.spawn(move || providers::query_youtube_api(q_yt_ref, scope, phase, k, 4)));
 
-        // Memes/Reaction strictly gated by DirectorIntent
         let h_tnr = if eq.allow_memes {
             tenor_key
                 .as_deref()
                 .map(|k| s.spawn(move || providers::query_tenor_memes(q_visual, scope, phase, k, lim)))
-        } else {
-            None
-        };
-
-        // Bilingual Cross-Language Native Wave
-        let h_nat_rss = if run_native_wave {
-            Some(s.spawn(|| providers::query_bing_news_rss_and_sniff(q_native, scope, phase, 3, cfg.enable_sniff)))
-        } else {
-            None
-        };
-        let h_nat_ddg = if run_native_wave {
-            Some(s.spawn(|| providers::query_ddg_lite_and_sniff(q_native, scope, phase, 3, cfg.enable_sniff)))
         } else {
             None
         };
@@ -348,7 +355,7 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         };
 
         let mut all_cands = Vec::new();
-        let mut all_evs = Vec::new();
+        let all_evs = Vec::new();
 
         if let Ok(v) = h_wp.join() { all_cands.extend(v); }
         if let Ok(v) = h_wm.join() { all_cands.extend(v); }
@@ -358,56 +365,56 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         if let Ok(v) = h_nasa.join() { all_cands.extend(v); }
         if let Ok(v) = h_wmv.join() { all_cands.extend(v); }
         if let Ok(v) = h_mx.join() { all_cands.extend(v); }
-        if let Ok((e, c)) = h_ddg.join() {
-            all_evs.extend(e);
-            all_cands.extend(c);
-        }
-        if let Ok((e, c)) = h_rss.join() {
-            all_evs.extend(e);
-            all_cands.extend(c);
-        }
-        if let Some(h) = h_ytm {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_tmdb {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_px {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_pxb {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_tnr {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_br {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_sx {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_yta {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
-        if let Some(h) = h_nat_rss {
-            if let Ok((e, c)) = h.join() {
-                all_evs.extend(e);
-                all_cands.extend(c);
-            }
-        }
-        if let Some(h) = h_nat_ddg {
-            if let Ok((e, c)) = h.join() {
-                all_evs.extend(e);
-                all_cands.extend(c);
-            }
-        }
-        if let Some(h) = h_nat_ytm {
-            if let Ok(v) = h.join() { all_cands.extend(v); }
-        }
+        if let Some(h) = h_ytm { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_tmdb { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_px { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_pxb { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_tnr { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_br { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_sx { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_yta { if let Ok(v) = h.join() { all_cands.extend(v); } }
+        if let Some(h) = h_nat_ytm { if let Ok(v) = h.join() { all_cands.extend(v); } }
 
         (all_evs, all_cands)
     });
+
+    // Tier 3 (HTML Sniffer / DDG Lite / Bing News RSS) ONLY when gap_fill_mode is enabled OR Tier 1+2 < 2 clean hits
+    let tier12_clean_count = raw_cands
+        .iter()
+        .filter(|c| is_clean_media_url(&c.media_url))
+        .count();
+    if cfg.gap_fill_mode || tier12_clean_count < 2 {
+        active.push("ddg_lite".to_string());
+        active.push("bing_news_rss".to_string());
+        let (t3_evs, t3_cands) = thread::scope(|s| {
+            let h_ddg = s.spawn(|| providers::query_ddg_lite_and_sniff(q_news, scope, phase, 4, cfg.enable_sniff));
+            let h_rss = s.spawn(|| providers::query_bing_news_rss_and_sniff(q_news, scope, phase, 4, cfg.enable_sniff));
+            let h_nat_rss = if run_native_wave {
+                Some(s.spawn(|| providers::query_bing_news_rss_and_sniff(q_native, scope, phase, 3, cfg.enable_sniff)))
+            } else {
+                None
+            };
+            let h_nat_ddg = if run_native_wave {
+                Some(s.spawn(|| providers::query_ddg_lite_and_sniff(q_native, scope, phase, 3, cfg.enable_sniff)))
+            } else {
+                None
+            };
+
+            let mut t3_c = Vec::new();
+            let mut t3_e = Vec::new();
+            if let Ok((e, c)) = h_ddg.join() { t3_e.extend(e); t3_c.extend(c); }
+            if let Ok((e, c)) = h_rss.join() { t3_e.extend(e); t3_c.extend(c); }
+            if let Some(h) = h_nat_rss {
+                if let Ok((e, c)) = h.join() { t3_e.extend(e); t3_c.extend(c); }
+            }
+            if let Some(h) = h_nat_ddg {
+                if let Ok((e, c)) = h.join() { t3_e.extend(e); t3_c.extend(c); }
+            }
+            (t3_e, t3_c)
+        });
+        evs.extend(t3_evs);
+        raw_cands.extend(t3_cands);
+    }
 
     let mut seen_urls = HashSet::new();
     let mut cands: Vec<MediaCandidate> = raw_cands
@@ -422,7 +429,7 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         .filter(|e| seen_ev.insert(e.url.clone()))
         .collect();
 
-    Ok(UniversalHuntIndex {
+    let out_idx = UniversalHuntIndex {
         mode: if has_optional {
             "hybrid_with_optional_keys".into()
         } else {
@@ -432,7 +439,11 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         queries: vec![eq.clone()],
         evidences: dedup_evs,
         candidates: cands,
-    })
+    };
+    if cfg.use_cache {
+        let _ = net::query_cache_put("hunt_entity_v61", &cache_key, &out_idx);
+    }
+    Ok(out_idx)
 }
 
 /// Fan out all Zero-Key + Optional-Key providers in parallel threads from a single raw query.
@@ -456,13 +467,17 @@ pub fn hunt_blueprint_with_history(
     tried: Option<&HashSet<String>>,
 ) -> Result<UniversalHuntIndex> {
     let empty_tried = HashSet::new();
-    let queries = plan_queries_from_blueprint_with_history(
-        blueprint,
-        solved,
-        siglip_threshold,
-        max_queries,
-        tried.unwrap_or(&empty_tried),
-    );
+    let queries = if cfg.cluster_beats && solved.is_none() {
+        plan_concept_packs_from_blueprint(blueprint, solved, siglip_threshold, max_queries)
+    } else {
+        plan_queries_from_blueprint_with_history(
+            blueprint,
+            solved,
+            siglip_threshold,
+            max_queries,
+            tried.unwrap_or(&empty_tried),
+        )
+    };
     let mut all_evs = Vec::new();
     let mut all_cands = Vec::new();
     let mut mode = "zero_key".to_string();
@@ -695,7 +710,7 @@ pub fn materialize_index(
                 report.rejected_quality += 1;
                 continue;
             }
-            if verify_downloaded_media(&dest, "photo", min_short_side).is_err() {
+            if verify_downloaded_media(&dest, "photo", min_short_side.min(360)).is_err() {
                 let _ = fs::remove_file(&dest);
                 report.rejected_quality += 1;
                 continue;
@@ -759,7 +774,7 @@ pub fn materialize_index(
                     continue;
                 }
             }
-            if verify_downloaded_media(&dest, "video", min_short_side.min(480)).is_err() {
+            if verify_downloaded_media(&dest, "video", min_short_side.min(360)).is_err() {
                 let _ = fs::remove_file(&dest);
                 report.rejected_quality += 1;
                 continue;

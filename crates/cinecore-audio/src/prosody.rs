@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use cinecore_ir::DirectorBlueprint;
+use cinecore_ir::{DirectorBlueprint, StoryNode};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -244,4 +244,84 @@ pub fn snap_blueprint_to_prosody(
         }
     }
     snapped
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceSlice {
+    pub source_start_ms: u64,
+    pub duration_ms: u64,
+    pub timeline_start_ms: u64,
+}
+
+/// Shift beat timestamps cumulatively to insert `pre_pause_ms` and `post_pause_ms` breathing room
+/// while preserving each beat's spoken voiceover duration. Returns total added pause ms.
+pub fn apply_breathing_pauses(bp: &mut DirectorBlueprint) -> u64 {
+    let mut cum_shift = 0u64;
+    for node in &mut bp.nodes {
+        let orig_dur = node.duration_ms();
+        let pre = node.pre_pause_ms;
+        let post = node.post_pause_ms;
+        node.start_ms = node.start_ms.saturating_add(cum_shift);
+        cum_shift = cum_shift.saturating_add(pre).saturating_add(post);
+        node.end_ms = node.start_ms.saturating_add(orig_dur).saturating_add(pre).saturating_add(post);
+    }
+    cum_shift
+}
+
+/// Compute contiguous A1_Voiceover slices respecting `pre_pause_ms` / `post_pause_ms` breathing gaps.
+/// When no pauses exist, merges cleanly into a single full-length slice `[0..total_voice_ms]`.
+pub fn compute_breathing_voice_slices(nodes: &[StoryNode], total_voice_ms: u64) -> Vec<VoiceSlice> {
+    if nodes.is_empty() || nodes.iter().all(|n| n.pre_pause_ms == 0 && n.post_pause_ms == 0) {
+        return vec![VoiceSlice {
+            source_start_ms: 0,
+            duration_ms: total_voice_ms,
+            timeline_start_ms: 0,
+        }];
+    }
+
+    let mut sorted: Vec<&StoryNode> = nodes.iter().collect();
+    sorted.sort_by_key(|n| n.start_ms);
+
+    let mut raw: Vec<VoiceSlice> = Vec::with_capacity(sorted.len());
+    let mut src_cursor = 0u64;
+
+    for n in sorted {
+        let tl_start = n.start_ms.saturating_add(n.pre_pause_ms);
+        let tl_end = n.end_ms.saturating_sub(n.post_pause_ms);
+        let spoken_dur = tl_end.saturating_sub(tl_start);
+        if spoken_dur == 0 || src_cursor >= total_voice_ms {
+            continue;
+        }
+        let clamped_dur = spoken_dur.min(total_voice_ms.saturating_sub(src_cursor));
+        if clamped_dur > 0 {
+            raw.push(VoiceSlice {
+                source_start_ms: src_cursor,
+                duration_ms: clamped_dur,
+                timeline_start_ms: tl_start,
+            });
+            src_cursor = src_cursor.saturating_add(clamped_dur);
+        }
+    }
+
+    if raw.is_empty() {
+        return vec![VoiceSlice {
+            source_start_ms: 0,
+            duration_ms: total_voice_ms,
+            timeline_start_ms: 0,
+        }];
+    }
+
+    let mut merged: Vec<VoiceSlice> = Vec::with_capacity(raw.len());
+    for sl in raw {
+        if let Some(prev) = merged.last_mut() {
+            let prev_src_end = prev.source_start_ms.saturating_add(prev.duration_ms);
+            let prev_tl_end = prev.timeline_start_ms.saturating_add(prev.duration_ms);
+            if prev_src_end == sl.source_start_ms && prev_tl_end == sl.timeline_start_ms {
+                prev.duration_ms = prev.duration_ms.saturating_add(sl.duration_ms);
+                continue;
+            }
+        }
+        merged.push(sl);
+    }
+    merged
 }

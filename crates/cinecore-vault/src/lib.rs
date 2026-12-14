@@ -12,10 +12,12 @@ use std::process::Command;
 
 pub mod dense_2fps;
 pub mod graph;
+pub mod inventory;
 pub mod story_bible;
 pub mod virtual_media;
 
 pub use graph::{build_temporal_context_graph, populate_story_embeddings, GraphBuildStats};
+pub use inventory::{generate_vault_inventory_md, InventoryStats};
 
 pub fn cosine_sim_f32(a: &[f32], b: &[f32]) -> f32 {
     if a.is_empty() || a.len() != b.len() {
@@ -258,7 +260,7 @@ fn map_srt_to_window(cues: &[SrtCue], s_ms: u64, e_ms: u64) -> (String, bool) {
     (texts.join(" "), (ov_ms as f64 / dur) >= 0.35)
 }
 
-fn python_gpu_exe() -> PathBuf {
+pub fn python_gpu_exe() -> PathBuf {
     env::var("CINECORE_PYTHON")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(r"F:\ai_movie_editor\.venv\Scripts\python.exe"))
@@ -270,7 +272,7 @@ fn hf_home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(r"F:\AME_models\hf"))
 }
 
-fn worker_script_path() -> PathBuf {
+pub fn worker_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_ANALYZER") {
         return PathBuf::from(p);
     }
@@ -1206,17 +1208,60 @@ pub fn build_deep_vault(
 }
 
 pub fn transcribe_voice_to_srt(audio_path: &Path, out_srt: &Path) -> Result<()> {
-    let status = Command::new(python_gpu_exe())
-        .env("HF_HOME", hf_home_dir())
+    transcribe_voice_to_srt_with_words(audio_path, out_srt, None)
+}
+
+pub fn transcribe_voice_to_srt_with_words(
+    audio_path: &Path,
+    out_srt: &Path,
+    words_out: Option<&Path>,
+) -> Result<()> {
+    let mut cmd = Command::new(python_gpu_exe());
+    cmd.env("HF_HOME", hf_home_dir())
         .arg(worker_script_path())
         .args(["--mode", "transcribe-srt", "--input"])
         .arg(audio_path)
         .args(["--output"])
-        .arg(out_srt)
+        .arg(out_srt);
+    if let Some(wp) = words_out {
+        cmd.arg("--words-out").arg(wp);
+    }
+    let status = cmd
         .status()
         .context("Failed to execute deep_analyze.py --mode transcribe-srt")?;
     if !status.success() {
         bail!("deep_analyze.py --mode transcribe-srt failed with status {}", status);
+    }
+    Ok(())
+}
+
+pub fn enrich_vault_deep(
+    vault_path: &Path,
+    vlm_backend: &str,
+    vlm_model: Option<&str>,
+    max_atoms: usize,
+) -> Result<()> {
+    let mut cmd = Command::new(python_gpu_exe());
+    cmd.env("HF_HOME", hf_home_dir())
+        .arg(worker_script_path())
+        .args(["--mode", "enrich-deep", "--input"])
+        .arg(vault_path)
+        .args(["--output"])
+        .arg(vault_path)
+        .args(["--vlm-backend", vlm_backend]);
+    if let Some(mdl) = vlm_model {
+        if !mdl.trim().is_empty() {
+            cmd.args(["--vlm-model", mdl.trim()]);
+        }
+    }
+    if max_atoms > 0 {
+        cmd.args(["--max-atoms", &max_atoms.to_string()]);
+    }
+    let status = cmd
+        .status()
+        .context("Failed to execute deep_analyze.py --mode enrich-deep")?;
+    if !status.success() {
+        bail!("deep_analyze.py --mode enrich-deep failed with status {}", status);
     }
     Ok(())
 }

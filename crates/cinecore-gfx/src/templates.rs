@@ -204,15 +204,28 @@ body {{
 </div>
 <script>
 const easeOutCubic = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
-window.renderFrame = function(tSec, p) {{
+const findCueSec = (txt, wordEvents) => {{
+  if (!Array.isArray(wordEvents) || !wordEvents.length || !txt) return null;
+  const toks = txt.toLowerCase().split(/[^a-z0-9\u00C0-\u1EF9]+/).filter(w => w.length >= 2);
+  if (!toks.length) return null;
+  for (const ev of wordEvents) {{
+    const w = String(ev.word || '').toLowerCase().replace(/[^a-z0-9\u00C0-\u1EF9]+/g, '');
+    if (w && toks.includes(w)) return (Number(ev.start_ms) || 0) / 1000.0;
+  }}
+  return null;
+}};
+window.renderFrame = function(tSec, p, _idx, _tot, wordEvents) {{
   const panel = document.getElementById('panel');
   const intro = easeOutCubic(Math.min(1, p / 0.18));
   panel.style.opacity = String(intro);
   panel.style.transform = `translateY(${{(1 - intro) * 36}}px) scale(${{0.96 + intro * 0.04}})`;
   const rows = document.querySelectorAll('.bar-row');
   rows.forEach((row, i) => {{
-    const startP = 0.06 + i * 0.06;
-    const local = easeOutCubic((p - startP) / 0.24);
+    const lblTxt = row.querySelector('.bar-label') ? row.querySelector('.bar-label').textContent : '';
+    const hitSec = findCueSec(lblTxt, wordEvents);
+    const local = hitSec !== null
+      ? easeOutCubic((tSec - hitSec) / 0.45)
+      : easeOutCubic((p - (0.06 + i * 0.06)) / 0.24);
     row.style.opacity = String(Math.min(1, local * 2.5));
     const targetPct = parseFloat(row.dataset.pct);
     const fill = row.querySelector('.bar-fill');
@@ -226,7 +239,7 @@ window.renderFrame = function(tSec, p) {{
     row.querySelector('.bar-value').textContent = txt;
   }});
 }};
-window.renderFrame(0, 0);
+window.renderFrame(0, 0, 0, 1, []);
 </script></body></html>"##
     )
 }
@@ -737,6 +750,7 @@ fn build_headline_card_html(data: &Value, bg_css: &str) -> String {
         format!("<div class=\"snippet\">{snippet_html}</div>")
     };
 
+    let phrase_attr = escape_html(phrase);
     format!(
         r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -796,7 +810,7 @@ body {{
 }}
 </style></head>
 <body>
-<div class="paper" id="paper">
+<div class="paper" id="paper" data-hl="{phrase_attr}">
   <div class="top-meta">
     <div class="outlet-group">
       <div class="outlet">{outlet}</div>
@@ -810,19 +824,31 @@ body {{
 </div>
 <script>
 const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
-window.renderFrame = function(tSec, p) {{
+const findCueSec = (txt, wordEvents) => {{
+  if (!Array.isArray(wordEvents) || !wordEvents.length || !txt) return null;
+  const toks = txt.toLowerCase().split(/[^a-z0-9\u00C0-\u1EF9]+/).filter(w => w.length >= 2);
+  if (!toks.length) return null;
+  for (const ev of wordEvents) {{
+    const w = String(ev.word || '').toLowerCase().replace(/[^a-z0-9\u00C0-\u1EF9]+/g, '');
+    if (w && toks.includes(w)) return (Number(ev.start_ms) || 0) / 1000.0;
+  }}
+  return null;
+}};
+window.renderFrame = function(tSec, p, _idx, _tot, wordEvents) {{
   const paper = document.getElementById('paper');
   const intro = easeOut(p / 0.24);
   paper.style.opacity = String(intro);
   const creep = 0.95 + intro * 0.05 + p * 0.015;
   paper.style.transform = `translateY(${{(1 - intro) * 28}}px) scale(${{creep.toFixed(4)}})`;
-  const hl = easeOut((p - 0.20) / 0.48);
+  const hlPhrase = paper.dataset.hl || (document.querySelector('.hl-sweep') ? document.querySelector('.hl-sweep').textContent : '');
+  const hitSec = findCueSec(hlPhrase, wordEvents);
+  const hl = hitSec !== null ? easeOut((tSec - hitSec) / 0.55) : easeOut((p - 0.20) / 0.48);
   const pct = (hl * 100).toFixed(1) + '% 100%';
   document.querySelectorAll('.hl-sweep').forEach(el => {{
     el.style.backgroundSize = pct;
   }});
 }};
-window.renderFrame(0, 0);
+window.renderFrame(0, 0, 0, 1, []);
 </script></body></html>"##
     )
 }
@@ -944,7 +970,17 @@ body {{
 </div>
 <script>
 const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
-window.renderFrame = function(tSec, p) {{
+const findCueSec = (txt, wordEvents) => {{
+  if (!Array.isArray(wordEvents) || !wordEvents.length || !txt) return null;
+  const toks = txt.toLowerCase().split(/[^a-z0-9\u00C0-\u1EF9]+/).filter(w => w.length >= 2);
+  if (!toks.length) return null;
+  for (const ev of wordEvents) {{
+    const w = String(ev.word || '').toLowerCase().replace(/[^a-z0-9\u00C0-\u1EF9]+/g, '');
+    if (w && toks.includes(w)) return (Number(ev.start_ms) || 0) / 1000.0;
+  }}
+  return null;
+}};
+window.renderFrame = function(tSec, p, _idx, _tot, wordEvents) {{
   const k = easeOut(p / 0.20);
   const kicker = document.getElementById('kicker');
   kicker.style.opacity = String(k);
@@ -959,8 +995,10 @@ window.renderFrame = function(tSec, p) {{
 
   const lines = document.querySelectorAll('.k-line');
   lines.forEach((el, i) => {{
-    const st = 0.12 + i * 0.16;
-    const lp = easeOut((p - st) / 0.26);
+    const hitSec = findCueSec(el.textContent || '', wordEvents);
+    const lp = hitSec !== null
+      ? easeOut((tSec - hitSec) / 0.35)
+      : easeOut((p - (0.12 + i * 0.16)) / 0.26);
     el.style.opacity = String(lp);
     el.style.transform = `translateY(${{(1 - lp) * 32}}px) scale(${{0.96 + lp * 0.04}})`;
   }});
@@ -972,7 +1010,7 @@ window.renderFrame = function(tSec, p) {{
     sub.style.transform = `translateY(${{(1 - sp) * 16}}px)`;
   }}
 }};
-window.renderFrame(0, 0);
+window.renderFrame(0, 0, 0, 1, []);
 </script></body></html>"##
     )
 }
@@ -1009,5 +1047,36 @@ mod tests {
         assert!(shtml.contains("120K km2"));
         assert!(shtml.contains("$150M"));
         assert!(shtml.contains("#ef4444"));
+        assert!(shtml.contains("wordEvents"));
+
+        let hl_html = render_template_html(
+            "headline_card",
+            &serde_json::json!({ "headline": "1997 release shattered records", "highlight": "1997" }),
+            false,
+        )
+        .unwrap();
+        assert!(hl_html.contains("data-hl=\"1997\""));
+        assert!(hl_html.contains("wordEvents"));
+
+        let km_html = render_template_html(
+            "kinetic_metaphor",
+            &serde_json::json!({ "lines": ["FIRST LINE", "SECOND LINE"] }),
+            false,
+        )
+        .unwrap();
+        assert!(km_html.contains("wordEvents"));
+    }
+
+    #[test]
+    fn word_event_serde_roundtrip() {
+        use crate::html_renderer::{HtmlRenderOptions, WordEvent};
+        let opts = HtmlRenderOptions {
+            word_events: vec![WordEvent { word: "1997".into(), start_ms: 1320, end_ms: 1650 }],
+            ..Default::default()
+        };
+        let s = serde_json::to_string(&opts).unwrap();
+        let back: HtmlRenderOptions = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.word_events.len(), 1);
+        assert_eq!(back.word_events[0].start_ms, 1320);
     }
 }

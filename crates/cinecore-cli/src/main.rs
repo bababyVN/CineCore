@@ -6,31 +6,35 @@ use cinecore_audio::{
     SoundDesignPlan, VoiceProsodyProfile,
 };
 use cinecore_critic::{critique_and_refine, TimelineCritiqueReport};
-use cinecore_export::{export_capcut_v9, export_capcut_v9_full, validate_solved_timeline};
+use cinecore_export::{
+    export_capcut_v9, export_capcut_v9_full, export_capcut_v9_full_opts, validate_solved_timeline,
+};
 use cinecore_gfx::{
     build_motion_gfx_plan, detect_image_focal_point, render_gfx_plan_assets, render_html_to_video,
-    render_template_html, GfxStats, HtmlGfxCue, HtmlRenderOptions, MotionGfxPlan,
+    render_template_html, GfxStats, HtmlGfxCue, HtmlRenderOptions, MotionGfxPlan, WordEvent,
 };
 use cinecore_hunter::{
-    build_virtual_internet_atoms, download_youtube_source_native, hunt_blueprint,
-    hunt_blueprint_with_history, hunt_universal, inspect_clip_filmstrip, materialize_index,
-    norm_query_key, scout_youtube_storyboard,
-    sniff_webpage, sniper_download_clip, stable_id, trim_local_clip_fast,
-    verify_downloaded_media, HunterConfig, UniversalHuntIndex,
+    build_virtual_internet_atoms, filter_ram_frames_with_gpu, download_youtube_source_native,
+    hunt_blueprint, hunt_blueprint_with_history, hunt_universal, inspect_clip_filmstrip,
+    materialize_index, norm_query_key, probe_url_in_ram, scout_youtube_storyboard, sniff_webpage,
+    sniper_download_clip, stable_id, trim_local_clip_fast, verify_downloaded_media, HunterConfig,
+    RamProbeConfig, UniversalHuntIndex,
 };
 use cinecore_ir::{
     compile_blueprint_from_srt, list_style_plugins, load_style_plugin, BeatTier, CartridgeSpec,
-    DirectorBlueprint, DirectorIntent, MediaAtom, MediaMode, SceneCard, SolvedNode, SolvedTimeline,
-    SourceEntry, SourceManifest, VaultStore, VideoDigest,
+    DirectorBlueprint, DirectorIntent, FilmStoryBible, MediaAtom, MediaMode, SceneCard, SolvedNode,
+    SolvedTimeline, SourceEntry, SourceManifest, VaultStore, VideoDigest,
 };
 use cinecore_solver::{detect_shot_chains, solve_sequence, ShotChainSuggestion};
 use cinecore_vault::{
     analyze_atoms_gpu, build_deep_vault, build_temporal_context_graph,
-    dense_2fps::dense_slice_scene_2fps, encode_blueprint_cues, populate_story_embeddings,
-    promote_internet_sources_to_scdet, run_source_hunter,
-    select_top_internet_sources_for_promotion,
+    dense_2fps::dense_slice_scene_2fps, encode_blueprint_cues, enrich_vault_deep,
+    generate_vault_inventory_md, populate_story_embeddings, promote_internet_sources_to_scdet,
+    python_gpu_exe, run_source_hunter, select_top_internet_sources_for_promotion,
     story_bible::{enrich_story_bible, index_film_to_story_bible},
-    transcribe_voice_to_srt, virtual_media::{virtual_materialize, virtual_search},
+    transcribe_voice_to_srt, transcribe_voice_to_srt_with_words,
+    virtual_media::{virtual_materialize, virtual_search},
+    worker_script_path,
 };
 use clap::{Parser, Subcommand};
 use regex::Regex;
@@ -204,6 +208,8 @@ enum Commands {
         sound_plan: Option<PathBuf>,
         #[arg(long)]
         gfx_plan: Option<PathBuf>,
+        #[arg(long)]
+        separate_quote_stems: bool,
     },
     /// Render a visual proof contact sheet JPEG inspecting every beat's chosen shot & scores
     RenderProof {
@@ -391,6 +397,12 @@ enum Commands {
         no_youtube: bool,
         #[arg(long)]
         no_sniff: bool,
+        #[arg(long)]
+        no_cluster_beats: bool,
+        #[arg(long)]
+        gap_fill: bool,
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Sniff any public webpage URL for clean OpenGraph/JSON-LD ArticleEvidence + watermark-free media
     SniffUrl {
@@ -688,6 +700,8 @@ enum Commands {
         out_blueprint: Option<PathBuf>,
         #[arg(long)]
         transcribe_srt: Option<PathBuf>,
+        #[arg(long)]
+        words_out: Option<PathBuf>,
         #[arg(long, default_value_t = 280)]
         max_snap_ms: u64,
         #[arg(long, default_value_t = 1500)]
@@ -813,6 +827,8 @@ enum Commands {
         beat_id: Option<usize>,
         #[arg(long, default_value_t = 0)]
         start_ms: u64,
+        #[arg(long)]
+        word_events: Option<String>,
     },
     /// [5.0 Verb 6/8] Solve sequence + apply VLM Lock JSON + lazy sniper-download winning 1080p clips
     Cut {
@@ -936,6 +952,39 @@ enum Commands {
         register_in_capcut: bool,
         #[arg(long, default_value_t = 8)]
         max_render: usize,
+        #[arg(long)]
+        separate_quote_stems: bool,
+    },
+    /// Generate compact LLM-readable vault_inventory.md from VaultStore (+ optional StoryBible)
+    Inventory {
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        bible: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Zero-SSD In-RAM Probe & SigLIP2 GPU Filter for remote MP4/M3U8 URLs (allows 480p/720p with soft penalty)
+    ProbeRam {
+        #[arg(long)]
+        urls: String,
+        #[arg(long)]
+        topic: String,
+        #[arg(long, default_value = "")]
+        cue: String,
+        #[arg(long, default_value_t = 240)]
+        min_short_side: u32,
+    },
+    /// Enrich clean Vault atoms with in-RAM acoustic tags, optical flow direction, and optional VLM OCR/action, then rebuild graph + inventory
+    EnrichVault {
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long, default_value = "auto")]
+        vlm_backend: String,
+        #[arg(long)]
+        vlm_model: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        max_atoms: usize,
     },
 }
 
@@ -2693,7 +2742,7 @@ fn main() -> Result<()> {
                 rep.timeline_gaps_ms, rep.repeated_atoms, rep.hero_mismatches, rep.missing_assets
             );
         }
-        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan } => {
+        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan, separate_quote_stems } => {
             let tl = SolvedTimeline::load(&solved)?;
             let vs = VaultStore::load(&vault)?;
             let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
@@ -2706,7 +2755,7 @@ fn main() -> Result<()> {
                 None => None,
             };
             let ov_dir = solved.parent().unwrap_or(Path::new(".")).join("overlays");
-            let res = export_capcut_v9_full(
+            let res = export_capcut_v9_full_opts(
                 &tl,
                 &vs,
                 &spec,
@@ -2717,6 +2766,7 @@ fn main() -> Result<()> {
                 strict,
                 sp.as_ref(),
                 gp.as_ref(),
+                separate_quote_stems,
             )?;
             println!(
                 "Exported CapCut [{}]: {}\nTimeline ID: {} | Duration: {:.2}s | V1 segments: {} | Transitions: {} | SfxCues: {} | MusicDrops: {} | GfxOverlays: {} | KineticCallouts: {} | PunchIns: {}",
@@ -2917,11 +2967,17 @@ fn main() -> Result<()> {
             min_short_side,
             no_youtube,
             no_sniff,
+            no_cluster_beats,
+            gap_fill,
+            no_cache,
         } => {
             let cfg = HunterConfig {
                 limit_per_provider: limit,
                 enable_sniff: !no_sniff,
                 enable_youtube_meta: !no_youtube,
+                cluster_beats: !no_cluster_beats,
+                gap_fill_mode: gap_fill,
+                use_cache: !no_cache,
             };
             let idx = if let Some(q) = query {
                 hunt_universal(&q, &scope, &phase, &cfg)?
@@ -3684,11 +3740,12 @@ fn main() -> Result<()> {
             out_prosody,
             out_blueprint,
             transcribe_srt,
+            words_out,
             max_snap_ms,
             min_clip_ms,
         } => {
             if let Some(srt_out) = transcribe_srt {
-                transcribe_voice_to_srt(&voice, &srt_out)?;
+                transcribe_voice_to_srt_with_words(&voice, &srt_out, words_out.as_deref())?;
                 println!("Transcribed SRT -> {}", srt_out.display());
             }
             let pros = analyze_voice_prosody(&voice)?;
@@ -3953,6 +4010,17 @@ fn main() -> Result<()> {
                     cu, su
                 );
             }
+            if let Ok(vs_inv) = VaultStore::load(&vault) {
+                let inv_path = vault.parent().unwrap_or(Path::new(".")).join("vault_inventory.md");
+                if let Ok(inv_stats) = generate_vault_inventory_md(&vs_inv, Some(&bible), &inv_path) {
+                    println!(
+                        "Vault Inventory Updated -> {} ({} clean atoms, {} EventArcs)",
+                        inv_path.display(),
+                        inv_stats.total_clean,
+                        inv_stats.event_arcs
+                    );
+                }
+            }
         }
         Commands::PromoteInternet {
             vault,
@@ -4079,7 +4147,19 @@ fn main() -> Result<()> {
             gfx_plan,
             beat_id,
             start_ms,
+            word_events,
         } => {
+            let parsed_word_events: Vec<WordEvent> = if let Some(we_raw) = word_events {
+                let wt = we_raw.trim();
+                if Path::new(wt).is_file() {
+                    let raw = std::fs::read_to_string(wt)?;
+                    serde_json::from_str(raw.trim_start_matches('\u{feff}'))?
+                } else {
+                    serde_json::from_str(wt)?
+                }
+            } else {
+                Vec::new()
+            };
             let html_path = if let Some(h) = html {
                 h
             } else if let Some(tpl) = template {
@@ -4110,6 +4190,7 @@ fn main() -> Result<()> {
                     fps,
                     duration_s: duration,
                     transparent,
+                    word_events: parsed_word_events,
                 },
             )?;
             println!(
@@ -4421,16 +4502,19 @@ fn main() -> Result<()> {
                 populate_story_embeddings(&mut vs, &work_dir)?
             };
             vs.save(&vault)?;
+            let inv_path = vault.parent().unwrap_or(Path::new(".")).join("vault_inventory.md");
+            let _ = generate_vault_inventory_md(&vs, None, &inv_path);
             let total_ms = t0.elapsed().as_millis();
             println!(
-                "GraphIndex Complete ({total_ms}ms total, pure_rust_graph={graph_ms}ms): clean={} | event_arcs={} | linked_edges={} | temporal_vecs={} | context_texts={} | story_vecs_added={} -> {}",
+                "GraphIndex Complete ({total_ms}ms total, pure_rust_graph={graph_ms}ms): clean={} | event_arcs={} | linked_edges={} | temporal_vecs={} | context_texts={} | story_vecs_added={} -> {} (inventory={})",
                 gstats.total_clean,
                 gstats.event_arcs,
                 gstats.linked_edges,
                 gstats.temporal_vecs_built,
                 gstats.context_texts_built,
                 story_vecs,
-                vault.display()
+                vault.display(),
+                inv_path.display()
             );
         }
         Commands::Refill {
@@ -4489,12 +4573,17 @@ fn main() -> Result<()> {
                 let mut tried_log = TriedQueriesLog::load_or_default(&tried_log_path);
                 let mut tried_set = tried_log.tried_set();
 
+                let refill_cfg = HunterConfig {
+                    gap_fill_mode: true,
+                    cluster_beats: false,
+                    ..HunterConfig::default()
+                };
                 let idx = hunt_blueprint_with_history(
                     &refill_bp,
                     Some(&solved_tl),
                     siglip_threshold,
                     max_queries,
-                    &HunterConfig::default(),
+                    &refill_cfg,
                     Some(&tried_set),
                 )?;
                 idx.save(&project_dir.join("refill_hunt_index.json"))?;
@@ -4648,6 +4737,7 @@ fn main() -> Result<()> {
             drafts_root,
             register_in_capcut,
             max_render,
+            separate_quote_stems,
         } => {
             std::fs::create_dir_all(&out_dir)?;
             let tl = SolvedTimeline::load(&solved)?;
@@ -4673,7 +4763,7 @@ fn main() -> Result<()> {
             }
             let _ = render_gfx_plan_assets(&mut gp, &out_dir.join("gfx_assets"), max_render)?;
             let dname = draft_name.or_else(|| Some(format!("{}_v5", tl.project_name)));
-            let exp = export_capcut_v9_full(
+            let exp = export_capcut_v9_full_opts(
                 &tl,
                 &vs,
                 &spec,
@@ -4684,6 +4774,7 @@ fn main() -> Result<()> {
                 true,
                 Some(&sp),
                 Some(&gp),
+                separate_quote_stems,
             )?;
             println!(
                 "Export Complete -> {} | Duration={:.2}s | V1={} | GFX={} | SfxCues={}",
@@ -4692,6 +4783,92 @@ fn main() -> Result<()> {
                 exp.v1_segments,
                 exp.gfx_overlays,
                 exp.sfx_cues
+            );
+        }
+        Commands::Inventory { vault, bible, out } => {
+            let vs = VaultStore::load(&vault)?;
+            let bible_opt = bible
+                .as_ref()
+                .filter(|p| p.is_file())
+                .and_then(|p| FilmStoryBible::load(p).ok());
+            let out_path = out.unwrap_or_else(|| {
+                vault.parent().unwrap_or(Path::new(".")).join("vault_inventory.md")
+            });
+            let stats = generate_vault_inventory_md(&vs, bible_opt.as_ref(), &out_path)?;
+            println!(
+                "Vault Inventory Ready -> {} | clean={} (video={}, photo={}) | arcs={} | 1080p={} 720p={} 480p={}",
+                out_path.display(),
+                stats.total_clean,
+                stats.video_atoms,
+                stats.photo_atoms,
+                stats.event_arcs,
+                stats.res_1080p,
+                stats.res_720p,
+                stats.res_480p
+            );
+        }
+        Commands::ProbeRam {
+            urls,
+            topic,
+            cue,
+            min_short_side,
+        } => {
+            let cfg = RamProbeConfig {
+                min_short_side,
+                ..RamProbeConfig::default()
+            };
+            let url_list: Vec<String> = urls
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut probed = Vec::with_capacity(url_list.len());
+            for u in &url_list {
+                match probe_url_in_ram(u, &cfg) {
+                    Ok(r) => probed.push(r),
+                    Err(e) => println!("FAIL probe {u}: {e}"),
+                }
+            }
+            let py = python_gpu_exe();
+            let script = worker_script_path();
+            let verdicts = filter_ram_frames_with_gpu(&probed, &topic, &cue, &py, &script)?;
+            for (pr, v) in probed.iter().zip(verdicts.iter()) {
+                println!(
+                    "[{}] {}x{} ({:.1}s) | topic={:.3} cue={:.3} pen={:.2} score={:.2} | {} -> {}",
+                    if v.pass { "PASS" } else { "DROP" },
+                    pr.width,
+                    pr.height,
+                    pr.duration_s,
+                    v.topic_sim,
+                    v.cue_sim,
+                    v.resolution_penalty,
+                    v.combined_score,
+                    if v.reject_reason.is_empty() { "ok" } else { v.reject_reason.as_str() },
+                    v.url
+                );
+            }
+        }
+        Commands::EnrichVault {
+            vault,
+            vlm_backend,
+            vlm_model,
+            max_atoms,
+        } => {
+            enrich_vault_deep(&vault, &vlm_backend, vlm_model.as_deref(), max_atoms)?;
+            let mut vs = VaultStore::load(&vault)?;
+            let gstats = build_temporal_context_graph(&mut vs);
+            let work_dir = vault.parent().unwrap_or(Path::new(".")).join("graph_tmp");
+            let story_vecs = populate_story_embeddings(&mut vs, &work_dir).unwrap_or(0);
+            vs.save(&vault)?;
+            let inv_path = vault.parent().unwrap_or(Path::new(".")).join("vault_inventory.md");
+            let inv_stats = generate_vault_inventory_md(&vs, None, &inv_path)?;
+            println!(
+                "EnrichVault Complete -> {} | arcs={} | story_vecs={} | inventory={} ({} clean atoms)",
+                vault.display(),
+                gstats.event_arcs,
+                story_vecs,
+                inv_path.display(),
+                inv_stats.total_clean
             );
         }
     }

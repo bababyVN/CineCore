@@ -310,7 +310,7 @@ pub fn verify_downloaded_media(
         );
     }
     let aspect = (w as f64) / (h as f64);
-    if !(0.40..=3.50).contains(&aspect) {
+    if !(0.35..=3.80).contains(&aspect) {
         bail!("Extreme aspect ratio {aspect:.2} ({w}x{h}): {}", path.display());
     }
     Ok((w, h, dur))
@@ -379,10 +379,15 @@ pub fn score_candidate(
 
     let mut score = overlap_ratio * 58.0 + authority;
 
-    if width >= 1200 && height >= 675 {
+    let short_side = width.min(height);
+    if short_side >= 1080 {
         score += 10.0;
-    } else if width >= 720 && height >= 480 {
-        score += 5.0;
+    } else if short_side >= 720 {
+        score += 7.0;
+    } else if short_side >= 480 {
+        score += 4.0;
+    } else if short_side >= 360 {
+        score += 1.0;
     }
     if width > height && width > 0 {
         score += 4.0;

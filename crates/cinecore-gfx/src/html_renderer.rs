@@ -10,6 +10,13 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WordEvent {
+    pub word: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HtmlRenderOptions {
     pub width: u32,
@@ -17,6 +24,8 @@ pub struct HtmlRenderOptions {
     pub fps: u32,
     pub duration_s: f64,
     pub transparent: bool,
+    #[serde(default)]
+    pub word_events: Vec<WordEvent>,
 }
 
 impl Default for HtmlRenderOptions {
@@ -27,6 +36,7 @@ impl Default for HtmlRenderOptions {
             fps: 30,
             duration_s: 3.5,
             transparent: false,
+            word_events: Vec::new(),
         }
     }
 }
@@ -476,6 +486,17 @@ pub fn render_html_to_video(
         }),
     );
 
+    let words_json = serde_json::to_string(&opts.word_events)?;
+    let _ = cdp_call(
+        &mut ws,
+        &mut msg_id,
+        "Runtime.evaluate",
+        json!({
+            "expression": format!("window.__CINECORE_WORD_EVENTS__ = {words_json}; true"),
+            "returnByValue": true
+        }),
+    );
+
     let mut ff_cmd = Command::new("ffmpeg");
     ff_cmd.args([
         "-hide_banner",
@@ -548,7 +569,7 @@ pub fn render_html_to_video(
             "(async () => {{\
                const tMs = {t_ms:.4}, tSec = {t_sec:.6}, p = {progress:.6};\
                for (const a of document.getAnimations()) {{ a.pause(); a.currentTime = tMs; }}\
-               if (typeof window.renderFrame === 'function') {{ await window.renderFrame(tSec, p, {idx}, {total_frames}); }}\
+               if (typeof window.renderFrame === 'function') {{ await window.renderFrame(tSec, p, {idx}, {total_frames}, window.__CINECORE_WORD_EVENTS__ || []); }}\
                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
                return true;\
              }})()"

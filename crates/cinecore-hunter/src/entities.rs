@@ -799,6 +799,120 @@ pub fn plan_queries_from_blueprint_with_history(
     out
 }
 
+/// Cluster repetitive StoryNodes into compact ConceptPacks (by scope/block/canonical entity/Jaccard >= 0.35)
+/// to avoid per-beat request explosions and favor long multi-shot documentary/gameplay sources.
+pub fn plan_concept_packs_from_blueprint(
+    blueprint: &DirectorBlueprint,
+    solved: Option<&SolvedTimeline>,
+    siglip_threshold: f64,
+    max_packs: usize,
+) -> Vec<EntityQuery> {
+    let mut candidate_nodes: Vec<&StoryNode> = Vec::new();
+    if let Some(st) = solved {
+        for sn in &st.nodes {
+            if sn.node.channel.eq_ignore_ascii_case("gfx") {
+                continue;
+            }
+            let sc = sn
+                .top_candidates
+                .first()
+                .map(|c| extract_siglip_score(&c.reason))
+                .unwrap_or(0.0);
+            if sn.chosen_atom_id.is_none() || sc < siglip_threshold {
+                candidate_nodes.push(&sn.node);
+            }
+        }
+    } else {
+        for n in &blueprint.nodes {
+            if !n.channel.eq_ignore_ascii_case("gfx") {
+                candidate_nodes.push(n);
+            }
+        }
+    }
+
+    struct PackAccum {
+        bundle: EntityQuery,
+        scope_key: String,
+        block_key: String,
+        entity_key: String,
+        terms: HashSet<String>,
+    }
+
+    let mut packs: Vec<PackAccum> = Vec::new();
+    let empty_tried = HashSet::new();
+
+    for node in candidate_nodes {
+        let bundle = build_query_bundle_for_node(node, &empty_tried);
+        if bundle.query.is_empty() && bundle.entity_query.is_empty() {
+            continue;
+        }
+        let scope_key = node
+            .required_scope
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let block_key = node
+            .visual_block_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let entity_key = norm_query_key(&bundle.entity_query);
+        let node_terms = tokenize_terms(&format!("{} {}", node.narration, node.visual_cue));
+
+        let mut matched_idx: Option<usize> = None;
+        for (i, p) in packs.iter().enumerate() {
+            if !scope_key.is_empty() && p.scope_key == scope_key {
+                matched_idx = Some(i);
+                break;
+            }
+            if !block_key.is_empty() && p.block_key == block_key {
+                matched_idx = Some(i);
+                break;
+            }
+            if !entity_key.is_empty()
+                && entity_key.split_whitespace().count() >= 2
+                && p.entity_key == entity_key
+            {
+                matched_idx = Some(i);
+                break;
+            }
+            if jaccard_similarity(&node_terms, &p.terms) >= 0.35 {
+                matched_idx = Some(i);
+                break;
+            }
+        }
+
+        if let Some(idx) = matched_idx {
+            let p = &mut packs[idx];
+            if !p.bundle.beat_ids.contains(&node.id) {
+                p.bundle.beat_ids.push(node.id);
+            }
+            for t in node_terms {
+                p.terms.insert(t);
+            }
+            if p.bundle.visual_query.is_empty() && !bundle.visual_query.is_empty() {
+                p.bundle.visual_query = bundle.visual_query;
+            }
+            if p.bundle.native_query.is_empty() && !bundle.native_query.is_empty() {
+                p.bundle.native_query = bundle.native_query;
+            }
+        } else {
+            packs.push(PackAccum {
+                bundle,
+                scope_key,
+                block_key,
+                entity_key,
+                terms: node_terms,
+            });
+        }
+    }
+
+    let cap = if max_packs == 0 { usize::MAX } else { max_packs };
+    packs.into_iter().take(cap).map(|p| p.bundle).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -903,5 +1017,44 @@ mod tests {
         let pass2 = plan_queries_from_blueprint_with_history(&single_bp, None, 0.088, 10, &tried);
         assert_eq!(pass2.len(), 1);
         assert_ne!(norm_query_key(&pass2[0].query), norm_query_key(&pass1[0].query));
+    }
+
+    #[test]
+    fn concept_clustering_collapses_repetitive_beats_into_few_packs() {
+        let mut nodes = Vec::new();
+        let topics = [
+            ("Age of Empires 1997", "Ensemble Studios Age of Empires 1997 gameplay"),
+            ("StarCraft 1998", "Blizzard StarCraft 1998 terran base gameplay"),
+            ("Command Conquer 1995", "Westwood Command Conquer 1995 Tiberium harvest"),
+        ];
+        let mut id = 1usize;
+        for (ti, (ent, cue)) in topics.iter().enumerate() {
+            for _ in 0..6 {
+                nodes.push(StoryNode {
+                    id,
+                    narration: format!("{ent} classic strategy mechanics"),
+                    visual_cue: cue.to_string(),
+                    required_scope: Some(format!("topic_{ti}")),
+                    ..Default::default()
+                });
+                id += 1;
+            }
+        }
+        // Add 2 GFX beats that should be skipped
+        nodes.push(StoryNode {
+            id: 99,
+            narration: "Sales chart".into(),
+            channel: "gfx".into(),
+            ..Default::default()
+        });
+        let bp = DirectorBlueprint {
+            nodes,
+            ..Default::default()
+        };
+        let packs = plan_concept_packs_from_blueprint(&bp, None, 0.088, 25);
+        assert_eq!(packs.len(), 3);
+        assert_eq!(packs[0].beat_ids.len(), 6);
+        assert_eq!(packs[1].beat_ids.len(), 6);
+        assert_eq!(packs[2].beat_ids.len(), 6);
     }
 }

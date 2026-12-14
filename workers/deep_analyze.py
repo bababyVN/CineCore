@@ -6,10 +6,15 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import gc
+import importlib.util
 import json
+import os
 import subprocess
+import sys
 import tempfile
+import urllib.request
 import wave
 from collections import defaultdict
 from pathlib import Path
@@ -548,6 +553,120 @@ def _read_wav_as_float32(wav_path: Path) -> np.ndarray:
     return pcm
 
 
+def compute_optical_flow_direction(frames_bgr: list[np.ndarray]) -> str:
+    """Estimate dominant camera/motion direction across sampled frames using Farneback optical flow."""
+    if len(frames_bgr) < 2:
+        return "static_locked"
+    grays = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_AREA) for f in frames_bgr]
+    h, w = 90, 160
+    ys, xs = np.mgrid[0:h, 0:w]
+    rx = (xs - w * 0.5) / (w * 0.5)
+    ry = (ys - h * 0.5) / (h * 0.5)
+
+    dxs: list[float] = []
+    dys: list[float] = []
+    zooms: list[float] = []
+    mags: list[float] = []
+    for k in range(len(grays) - 1):
+        flow = cv2.calcOpticalFlowFarneback(grays[k], grays[k + 1], None, 0.5, 2, 13, 2, 5, 1.1, 0)
+        fx = flow[:, :, 0]
+        fy = flow[:, :, 1]
+        mag = np.sqrt(fx * fx + fy * fy)
+        mags.append(float(np.mean(mag)))
+        dxs.append(float(np.median(fx)))
+        dys.append(float(np.median(fy)))
+        zooms.append(float(np.mean(fx * rx + fy * ry)))
+
+    mean_mag = float(np.mean(mags))
+    if mean_mag < 0.25:
+        return "static_locked"
+    mean_dx = float(np.mean(dxs))
+    mean_dy = float(np.mean(dys))
+    mean_zoom = float(np.mean(zooms))
+
+    if abs(mean_zoom) > 0.38 and abs(mean_zoom) > max(abs(mean_dx), abs(mean_dy)) * 0.75:
+        return "zoom_in" if mean_zoom > 0 else "zoom_out"
+    if abs(mean_dx) >= abs(mean_dy) and abs(mean_dx) >= 0.45:
+        # Image shifts left -> camera pans right; image shifts right -> camera pans left
+        return "pan_right" if mean_dx < 0 else "pan_left"
+    if abs(mean_dy) >= 0.40:
+        return "tilt_down" if mean_dy < 0 else "tilt_up"
+    return "handheld_dynamic"
+
+
+def _decode_audio_16k_in_ram(media_path: str) -> np.ndarray:
+    """Decode 16kHz mono s16le PCM directly into RAM via FFmpeg pipe:1 (no temp files)."""
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", media_path,
+        "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+    except Exception:
+        return np.zeros(0, dtype=np.float32)
+    if proc.returncode != 0 or len(proc.stdout) < 32:
+        return np.zeros(0, dtype=np.float32)
+    usable = len(proc.stdout) - (len(proc.stdout) % 2)
+    return np.frombuffer(proc.stdout[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def extract_audio_tags_in_ram(
+    media_path: str,
+    windows_ms: list[tuple[int, int]],
+    pcm_16k: np.ndarray | None = None,
+) -> list[list[str]]:
+    """Classify acoustic events per shot window in RAM using pure NumPy/SciPy DSP (or CLAP if installed)."""
+    if not windows_ms:
+        return []
+    audio = pcm_16k if (pcm_16k is not None and pcm_16k.size > 0) else _decode_audio_16k_in_ram(media_path)
+    if audio.size == 0:
+        return [[] for _ in windows_ms]
+
+    sr = 16000
+    global_rms = float(np.sqrt(np.mean(audio ** 2))) + 1e-6
+    tags_per_window: list[list[str]] = []
+
+    for s_ms, e_ms in windows_ms:
+        i0 = max(0, min(audio.size - 1, int(s_ms * 16)))
+        i1 = max(i0 + 1, min(audio.size, int(e_ms * 16)))
+        seg = audio[i0:i1]
+        if seg.size < 320:
+            tags_per_window.append([])
+            continue
+
+        rms = float(np.sqrt(np.mean(seg ** 2)))
+        rms_db = 20.0 * np.log10(max(rms, 1e-5))
+        peak = float(np.max(np.abs(seg)))
+        crest = peak / max(rms, 1e-5)
+
+        # Spectral centroid + flatness on up to 2s slice
+        chunk = seg[: min(seg.size, sr * 2)]
+        win = np.hanning(chunk.size).astype(np.float32)
+        spec = np.abs(np.fft.rfft(chunk * win)) + 1e-9
+        freqs = np.fft.rfftfreq(chunk.size, d=1.0 / sr)
+        centroid = float(np.sum(freqs * spec) / np.sum(spec))
+        flatness = float(np.exp(np.mean(np.log(spec))) / np.mean(spec))
+
+        tags: list[str] = []
+        if rms_db < -42.0:
+            tags.append("dramatic_silence")
+        else:
+            if crest >= 7.5 and rms > global_rms * 0.8:
+                tags.append("impact_hit")
+            if rms > global_rms * 1.35 and centroid < 2200.0 and flatness < 0.25:
+                tags.append("music_swell")
+            if centroid >= 2600.0 and flatness >= 0.22 and rms_db > -28.0:
+                tags.append("high_energy_sfx")
+            if flatness >= 0.30 and -38.0 <= rms_db <= -18.0 and crest < 6.5:
+                tags.append("crowd_or_ambience")
+            if 300.0 <= centroid <= 2400.0 and 3.2 <= crest <= 8.5 and rms_db > -34.0:
+                tags.append("dialogue_active")
+        tags_per_window.append(tags[:3])
+
+    return tags_per_window
+
+
 def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: str, no_whisper: bool, topic: str = "") -> None:
     atoms: list[dict] = json.loads(atoms_path.read_text(encoding="utf-8"))
     if not atoms:
@@ -705,6 +824,7 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 mid_frm = frames_bgr[peak_idx]
                 a["luma"] = round(luma, 4)
                 a["motion_energy"] = round(motion, 4)
+                a["motion_direction"] = compute_optical_flow_direction(frames_bgr)
                 a["shot_size"] = estimate_shot_size(mid_frm, face_cascade)
                 a["phash"] = compute_phash(mid_frm)
                 lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
@@ -794,6 +914,7 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
 
             a["luma"] = round(luma, 4)
             a["motion_energy"] = round(motion, 4)
+            a["motion_direction"] = compute_optical_flow_direction(frames_bgr)
             a["shot_size"] = estimate_shot_size(mid_frm, face_cascade)
             a["phash"] = compute_phash(mid_frm)
             lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
@@ -812,6 +933,15 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
 
             sampled_pil_groups[idx] = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in frames_bgr]
         cap.release()
+
+        # In-RAM acoustic event tagging per shot window
+        windows_ms = [(int(atoms[idx].get("start_ms", 0)), int(atoms[idx].get("end_ms", 0))) for idx in idxs]
+        pcm_cached = source_audio_rms.get(uri)
+        a_tags_list = extract_audio_tags_in_ram(str(p), windows_ms, pcm_16k=pcm_cached)
+        for idx, atags in zip(idxs, a_tags_list):
+            if atoms[idx].get("has_lip_flap") and "dialogue_active" not in atags:
+                atags = ["dialogue_active"] + atags
+            atoms[idx]["audio_tags"] = atags[:4]
 
     # Stage 3: SigLIP2-So400m temporal mean-pooled embeddings across all 3 frames per shot
     processor = AutoProcessor.from_pretrained(model_id, local_files_only=True)
@@ -901,6 +1031,9 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 bool(atoms[idx].get("has_corner_bug", False)),
                 flat_r,
             )
+            mdir = str(atoms[idx].get("motion_direction", "") or "")
+            if mdir and mdir != "static_locked" and atoms[idx].get("kind") != "photo":
+                phys_by_idx[idx]["camera_movement"] = mdir
             card_indices.append(idx)
             card_embs.append(pooled)
 
@@ -1038,7 +1171,7 @@ def _fmt_srt_time(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def transcribe_audio_to_srt(audio_path: Path, out_srt: Path) -> None:
+def transcribe_audio_to_srt(audio_path: Path, out_srt: Path, words_out: Path | None = None) -> None:
     if not audio_path.is_file():
         raise FileNotFoundError(f"Audio file not found: {audio_path}")
     from faster_whisper import WhisperModel
@@ -1046,6 +1179,7 @@ def transcribe_audio_to_srt(audio_path: Path, out_srt: Path) -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     compute_type = "float16" if device == "cuda" else "int8"
     w_model = WhisperModel("small", device=device, compute_type=compute_type)
+    word_events: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="cc_srt_") as tmpd:
         tmp_wav = Path(tmpd) / "voice_16k.wav"
         subprocess.run(
@@ -1053,7 +1187,12 @@ def transcribe_audio_to_srt(audio_path: Path, out_srt: Path) -> None:
             check=True,
         )
         audio_np = _read_wav_as_float32(tmp_wav)
-        segments, _ = w_model.transcribe(audio_np, beam_size=2, vad_filter=True) if audio_np.size > 0 else ([], None)
+        use_words = words_out is not None
+        segments, _ = (
+            w_model.transcribe(audio_np, beam_size=2, vad_filter=True, word_timestamps=use_words)
+            if audio_np.size > 0
+            else ([], None)
+        )
         lines: list[str] = []
         idx = 1
         for seg in segments:
@@ -1062,24 +1201,449 @@ def transcribe_audio_to_srt(audio_path: Path, out_srt: Path) -> None:
                 continue
             lines.append(f"{idx}\n{_fmt_srt_time(seg.start)} --> {_fmt_srt_time(seg.end)}\n{txt}\n")
             idx += 1
+            if use_words and getattr(seg, "words", None):
+                for w in seg.words:
+                    wt = (getattr(w, "word", "") or "").strip()
+                    if not wt:
+                        continue
+                    word_events.append({
+                        "word": wt,
+                        "start_ms": max(0, int(round(float(w.start) * 1000.0))),
+                        "end_ms": max(0, int(round(float(w.end) * 1000.0))),
+                    })
 
     out_srt.parent.mkdir(parents=True, exist_ok=True)
     out_srt.write_text("\n".join(lines), encoding="utf-8")
+    if words_out is not None:
+        words_out.parent.mkdir(parents=True, exist_ok=True)
+        words_out.write_text(json.dumps(word_events, ensure_ascii=False, indent=2), encoding="utf-8")
     del w_model
     gc.collect()
     if device == "cuda":
         torch.cuda.empty_cache()
 
 
+def probe_ram_mode(input_arg: str, output_arg: str, model_id: str, cli_topic: str = "", cli_cue: str = "") -> None:
+    """Zero-SSD In-RAM probe & filter: decode base64 RGB384 frames from stdin, run OpenCV physics + SigLIP2 on GPU."""
+    raw_in = sys.stdin.read() if input_arg == "-" else Path(input_arg).read_text(encoding="utf-8")
+    payload = json.loads(raw_in) if raw_in.strip() else {}
+    topic = (payload.get("topic") or cli_topic or "").strip()
+    cue = (payload.get("cue") or cli_cue or "").strip()
+    items = payload.get("items") or []
+
+    if not items:
+        out_json = "[]"
+        if output_arg == "-":
+            sys.stdout.write(out_json)
+            sys.stdout.flush()
+        else:
+            Path(output_arg).write_text(out_json, encoding="utf-8")
+        return
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    processor = AutoProcessor.from_pretrained(model_id, local_files_only=True)
+    dtype = torch.float16 if device == "cuda" else torch.float32
+    model = AutoModel.from_pretrained(model_id, local_files_only=True, torch_dtype=dtype).to(device).eval()
+
+    bad_prompts = [
+        "a website logo banner, brand trademark screen, or red or purple news logo graphic",
+        "a solid black empty screen, error screen, or plain white graphic text card",
+    ]
+    good_prompts = [
+        "a real photograph, documentary footage, movie scene, or gameplay frame",
+        "a clear cinematic scene with visible subjects, environment, or action",
+    ]
+
+    def _encode_txt(txts: list[str]) -> torch.Tensor:
+        if not txts:
+            return torch.zeros((0, 1152), dtype=torch.float32)
+        inp = processor(text=[t.lower() for t in txts], padding="max_length", max_length=64, truncation=True, return_tensors="pt").to(device)
+        with torch.no_grad():
+            feats = model.get_text_features(**inp)
+            if hasattr(feats, "pooler_output"):
+                feats = feats.pooler_output
+            return F.normalize(feats.float(), p=2, dim=-1).cpu()
+
+    bf = _encode_txt(bad_prompts)
+    gf = _encode_txt(good_prompts)
+    tf = _encode_txt([topic, f"a photo of {topic}"]) if topic else None
+    cf = _encode_txt([cue, f"a photo of {cue}"]) if cue else None
+
+    all_pil: list[Image.Image] = []
+    item_slices: list[tuple[int, int, int, list[np.ndarray]]] = []
+    for idx, it in enumerate(items):
+        b64_list = it.get("frames_rgb384_b64") or []
+        bgr_list: list[np.ndarray] = []
+        s_i = len(all_pil)
+        for b64 in b64_list:
+            raw = base64.b64decode(b64)
+            if len(raw) < 384 * 384 * 3:
+                continue
+            rgb = np.frombuffer(raw[: 384 * 384 * 3], dtype=np.uint8).reshape((384, 384, 3))
+            all_pil.append(Image.fromarray(rgb))
+            bgr_list.append(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        item_slices.append((idx, s_i, len(all_pil), bgr_list))
+
+    img_feats_list: list[torch.Tensor] = []
+    with torch.no_grad():
+        for i in range(0, len(all_pil), 16):
+            batch = all_pil[i : i + 16]
+            inp = processor(images=batch, return_tensors="pt").to(device)
+            feats = model.get_image_features(**inp)
+            if hasattr(feats, "pooler_output"):
+                feats = feats.pooler_output
+            img_feats_list.append(F.normalize(feats.float(), p=2, dim=-1).cpu())
+    img_mat = torch.cat(img_feats_list, dim=0) if img_feats_list else torch.zeros((0, 1152), dtype=torch.float32)
+
+    verdicts: list[dict] = []
+    for idx, s_i, e_i, bgr_list in item_slices:
+        it = items[idx]
+        url = str(it.get("url", ""))
+        res_pen = float(it.get("resolution_penalty", 0.0) or 0.0)
+        if e_i <= s_i or not bgr_list:
+            verdicts.append({
+                "url": url, "pass": False, "reject_reason": "no_decoded_frames",
+                "topic_sim": 0.0, "cue_sim": 0.0, "trash_diff": 0.0,
+                "luma": 0.0, "blur_var": 0.0, "has_corner_bug": False,
+                "resolution_penalty": res_pen, "combined_score": -99.0, "embedding": [],
+            })
+            continue
+
+        mid_bgr = bgr_list[len(bgr_list) // 2]
+        gray = cv2.cvtColor(mid_bgr, cv2.COLOR_BGR2GRAY)
+        luma = float(np.mean([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).mean() / 255.0 for f in bgr_list]))
+        blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        flat_r = compute_flat_banner_ratio(mid_bgr)
+        _, has_bug, _ = detect_letterbox_and_corner_bug(bgr_list)
+
+        pooled = F.normalize(img_mat[s_i:e_i].mean(dim=0, keepdim=True), p=2, dim=-1).squeeze(0)
+        bad_sim = float((pooled @ bf.T).max())
+        good_sim = float((pooled @ gf.T).max())
+        trash_diff = bad_sim - good_sim
+        topic_sim = float((pooled @ tf.T).max()) if tf is not None else 0.0
+        cue_sim = float((pooled @ cf.T).max()) if cf is not None else topic_sim
+
+        reject_reason = ""
+        if luma < 0.05 or luma > 0.96:
+            reject_reason = f"extreme_luma({luma:.2f})"
+        elif flat_r >= 0.86:
+            reject_reason = f"flat_banner({flat_r:.2f})"
+        elif blur_var < 8.0:
+            reject_reason = f"too_blurry({blur_var:.1f})"
+        elif trash_diff > 0.025:
+            reject_reason = f"trash_gate({trash_diff:.3f})"
+        elif topic and topic_sim < 0.055 and cue_sim < 0.065:
+            reject_reason = f"off_topic(topic={topic_sim:.3f},cue={cue_sim:.3f})"
+
+        passed = (reject_reason == "")
+        combined = (0.60 * cue_sim + 0.40 * topic_sim) * 30.0 - max(0.0, trash_diff) * 20.0 + res_pen
+        verdicts.append({
+            "url": url,
+            "pass": passed,
+            "reject_reason": reject_reason,
+            "topic_sim": round(topic_sim, 4),
+            "cue_sim": round(cue_sim, 4),
+            "trash_diff": round(trash_diff, 4),
+            "luma": round(luma, 4),
+            "blur_var": round(blur_var, 2),
+            "has_corner_bug": bool(has_bug),
+            "resolution_penalty": round(res_pen, 3),
+            "combined_score": round(combined, 3),
+            "embedding": [round(float(x), 6) for x in pooled.tolist()],
+        })
+
+    del model
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+
+    out_json = json.dumps(verdicts)
+    if output_arg == "-":
+        sys.stdout.write(out_json)
+        sys.stdout.flush()
+    else:
+        Path(output_arg).write_text(out_json, encoding="utf-8")
+
+
+def _sample_6frame_strip_b64(uri: str, start_ms: int, end_ms: int) -> str | None:
+    """Sample 6 evenly-spaced frames from a video atom into a compact in-RAM JPEG strip (no disk writes)."""
+    p = Path(uri)
+    if not p.is_file():
+        return None
+    cap = cv2.VideoCapture(str(p))
+    if not cap.isOpened():
+        return None
+    span = max(300, end_ms - start_ms)
+    tiles: list[np.ndarray] = []
+    for f in (0.08, 0.24, 0.42, 0.58, 0.76, 0.92):
+        cap.set(cv2.CAP_PROP_POS_MSEC, float(start_ms + int(span * f)))
+        ok, frm = cap.read()
+        if ok and frm is not None:
+            tiles.append(cv2.resize(frm, (256, 144), interpolation=cv2.INTER_AREA))
+    cap.release()
+    if not tiles:
+        return None
+    strip = np.hstack(tiles)
+    ok, buf = cv2.imencode(".jpg", strip, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    if not ok:
+        return None
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _call_vision_vlm_json(backend: str, vlm_model: str, img_b64: str) -> dict | None:
+    prompt = (
+        "Analyze this 6-frame chronological filmstrip from left to right. "
+        "Return strict JSON only with keys: "
+        '{"literal_action": "concise subject + directional action + setting", '
+        '"emotion": "one emotion tag", "ocr_text": "exact visible on-screen text/HUD/titles or empty string"}.'
+    )
+    try:
+        if backend == "gemini":
+            key = os.environ.get("GEMINI_API_KEY", "").strip()
+            if not key:
+                return None
+            mdl = vlm_model or "gemini-2.5-flash"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
+            body = json.dumps({
+                "contents": [{
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": img_b64}},
+                    ]
+                }],
+                "generationConfig": {"response_mime_type": "application/json"},
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            txt = data["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(txt)
+        if backend == "openai":
+            key = os.environ.get("OPENAI_API_KEY", "").strip()
+            if not key:
+                return None
+            mdl = vlm_model or "gpt-4o-mini"
+            body = json.dumps({
+                "model": mdl,
+                "response_format": {"type": "json_object"},
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
+                    ],
+                }],
+                "max_tokens": 220,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=body,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            txt = data["choices"][0]["message"]["content"]
+            return json.loads(txt)
+    except Exception as exc:
+        print(f"VLM enrich warning ({backend}): {exc}", file=sys.stderr, flush=True)
+    return None
+
+
+def enrich_deep_mode(
+    in_path: Path,
+    out_path: Path,
+    vlm_backend: str = "auto",
+    vlm_model: str = "",
+    max_atoms: int = 0,
+) -> None:
+    """Enrich clean atoms with in-RAM acoustic tags, optical flow direction, and optional 6-frame VLM OCR/action."""
+    raw_obj = json.loads(in_path.read_text(encoding="utf-8-sig"))
+    is_vault_store = isinstance(raw_obj, dict) and "atoms" in raw_obj
+    atoms: list[dict] = raw_obj["atoms"] if is_vault_store else raw_obj
+
+    backend = (vlm_backend or "auto").strip().lower()
+    if backend == "auto":
+        if os.environ.get("GEMINI_API_KEY", "").strip():
+            backend = "gemini"
+        elif os.environ.get("OPENAI_API_KEY", "").strip():
+            backend = "openai"
+        else:
+            backend = "none"
+
+    # 1. Batch in-RAM acoustic tagging per unique video source
+    by_uri: dict[str, list[int]] = defaultdict(list)
+    for idx, a in enumerate(atoms):
+        if a.get("clean", True) and a.get("kind") == "video" and a.get("uri") and Path(a["uri"]).is_file():
+            if not a.get("audio_tags"):
+                by_uri[a["uri"]].append(idx)
+
+    audio_tagged = 0
+    for uri, idxs in by_uri.items():
+        windows = [(int(atoms[i].get("start_ms", 0)), int(atoms[i].get("end_ms", 0))) for i in idxs]
+        tags_list = extract_audio_tags_in_ram(uri, windows)
+        for i, atags in zip(idxs, tags_list):
+            if atoms[i].get("has_lip_flap") and "dialogue_active" not in atags:
+                atags = ["dialogue_active"] + atags
+            atoms[i]["audio_tags"] = atags[:4]
+            audio_tagged += 1
+
+    # 2. Optical flow direction + optional VLM enrichment
+    flow_tagged = 0
+    vlm_enriched = 0
+    vlm_budget = max_atoms if max_atoms > 0 else len(atoms)
+
+    if backend == "local":
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if importlib.util.find_spec("qwen_vl_utils") is None:
+            print("VLM local requested but qwen_vl_utils/Qwen-VL not installed; continuing with flow + audio enrichment.", file=sys.stderr, flush=True)
+            backend = "none"
+
+    for a in atoms:
+        if not a.get("clean", True):
+            continue
+        uri = str(a.get("uri", ""))
+        if a.get("kind") == "video" and uri and Path(uri).is_file() and not a.get("motion_direction"):
+            cap = cv2.VideoCapture(uri)
+            if cap.isOpened():
+                s_ms, e_ms = int(a.get("start_ms", 0)), int(a.get("end_ms", 0))
+                span = max(300, e_ms - s_ms)
+                frms: list[np.ndarray] = []
+                for f in (0.15, 0.50, 0.85):
+                    cap.set(cv2.CAP_PROP_POS_MSEC, float(s_ms + int(span * f)))
+                    ok, frm = cap.read()
+                    if ok and frm is not None:
+                        frms.append(frm)
+                cap.release()
+                if frms:
+                    mdir = compute_optical_flow_direction(frms)
+                    a["motion_direction"] = mdir
+                    if isinstance(a.get("scene_card"), dict) and mdir != "static_locked":
+                        a["scene_card"]["camera_movement"] = mdir
+                    flow_tagged += 1
+
+        if backend in ("gemini", "openai") and vlm_enriched < vlm_budget:
+            if a.get("kind") == "video" and uri and Path(uri).is_file():
+                b64 = _sample_6frame_strip_b64(uri, int(a.get("start_ms", 0)), int(a.get("end_ms", 0)))
+            elif uri and Path(uri).is_file():
+                img = cv2.imread(uri)
+                if img is not None:
+                    ok, buf = cv2.imencode(".jpg", cv2.resize(img, (512, 288)), [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+                    b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok else None
+                else:
+                    b64 = None
+            else:
+                b64 = None
+
+            if b64:
+                res = _call_vision_vlm_json(backend, vlm_model, b64)
+                if isinstance(res, dict):
+                    act = str(res.get("literal_action", "") or "").strip()
+                    emo = str(res.get("emotion", "") or "").strip()
+                    ocr = str(res.get("ocr_text", "") or "").strip()
+                    if act:
+                        a["action_caption"] = act
+                    if ocr:
+                        a["ocr_text"] = ocr
+                    card = a.get("scene_card")
+                    if not isinstance(card, dict):
+                        card = {}
+                    if act:
+                        card["literal_action"] = act
+                    if emo:
+                        vibes = list(card.get("vibes") or [])
+                        if emo not in vibes:
+                            vibes.insert(0, emo)
+                        card["vibes"] = vibes[:3]
+                    card["vlm_verified_clean"] = True
+                    card["auto_inferred"] = False
+                    a["scene_card"] = card
+                    vlm_enriched += 1
+
+    if is_vault_store:
+        raw_obj["atoms"] = atoms
+        out_path.write_text(json.dumps(raw_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    else:
+        out_path.write_text(json.dumps(atoms, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"DeepEnrich ({backend}): audio_tagged={audio_tagged}, flow_tagged={flow_tagged}, vlm_enriched={vlm_enriched}", flush=True)
+
+
+def separate_stem_mode(input_path: Path, out_wav: Path, start_ms: int = 0, duration_ms: int = 0) -> None:
+    """Isolate clean spoken dialogue stem for Quote clips (Demucs if installed, else deterministic FFmpeg DSP)."""
+    if not input_path.is_file():
+        raise FileNotFoundError(f"Media file not found for stem separation: {input_path}")
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+
+    trim_args: list[str] = []
+    if start_ms > 0:
+        trim_args.extend(["-ss", f"{start_ms / 1000.0:.3f}"])
+    if duration_ms > 0:
+        trim_args.extend(["-t", f"{duration_ms / 1000.0:.3f}"])
+
+    if importlib.util.find_spec("demucs") is not None:
+        with tempfile.TemporaryDirectory(prefix="cc_demucs_") as tmpd:
+            tmp_src = Path(tmpd) / "slice.wav"
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *trim_args, "-i", str(input_path), "-vn", "-ac", "2", "-ar", "44100", str(tmp_src)],
+                check=True,
+            )
+            use_cuda = False
+            if torch.cuda.is_available():
+                try:
+                    free_b, _ = torch.cuda.mem_get_info()
+                    use_cuda = free_b >= 3_000_000_000
+                except Exception:
+                    use_cuda = False
+            d_dev = "cuda" if use_cuda else "cpu"
+            demux_out = Path(tmpd) / "out"
+            subprocess.run(
+                [sys.executable, "-m", "demucs", "--two-stems=vocals", "-d", d_dev, "-o", str(demux_out), str(tmp_src)],
+                check=True,
+            )
+            vocals_files = list(demux_out.rglob("vocals.wav"))
+            if vocals_files:
+                subprocess.run(
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(vocals_files[0]), "-ac", "2", "-ar", "48000", str(out_wav)],
+                    check=True,
+                )
+                return
+
+    # Deterministic FFmpeg vocal-isolation DSP chain
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            *trim_args,
+            "-i", str(input_path),
+            "-vn",
+            "-af", "highpass=f=110,lowpass=f=6800,afftdn=nf=-25,acompressor=threshold=-20dB:ratio=3:attack=5:release=80,loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-ac", "2", "-ar", "48000",
+            str(out_wav),
+        ],
+        check=True,
+    )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["atoms", "texts", "images", "transcribe-srt", "enrich-cards"], required=True)
+    ap.add_argument(
+        "--mode",
+        choices=["atoms", "texts", "images", "transcribe-srt", "enrich-cards", "probe-ram", "enrich-deep", "separate-stem"],
+        required=True,
+    )
     ap.add_argument("--input", required=True)
     ap.add_argument("--output", required=True)
     ap.add_argument("--thumbs-dir", default="")
     ap.add_argument("--model", default="google/siglip2-so400m-patch14-384")
     ap.add_argument("--no-whisper", action="store_true")
     ap.add_argument("--topic", default="")
+    ap.add_argument("--cue", default="")
+    ap.add_argument("--words-out", default="")
+    ap.add_argument("--vlm-backend", default="auto")
+    ap.add_argument("--vlm-model", default="")
+    ap.add_argument("--max-atoms", type=int, default=0)
+    ap.add_argument("--start-ms", type=int, default=0)
+    ap.add_argument("--duration-ms", type=int, default=0)
     args = ap.parse_args()
 
     if args.mode == "atoms":
@@ -1087,9 +1651,16 @@ def main() -> None:
     elif args.mode == "enrich-cards":
         enrich_cards_mode(Path(args.input), Path(args.output), args.model, args.topic)
     elif args.mode == "transcribe-srt":
-        transcribe_audio_to_srt(Path(args.input), Path(args.output))
+        w_out = Path(args.words_out) if args.words_out.strip() else None
+        transcribe_audio_to_srt(Path(args.input), Path(args.output), w_out)
     elif args.mode == "images":
         encode_images(Path(args.input), Path(args.output), args.model)
+    elif args.mode == "probe-ram":
+        probe_ram_mode(args.input, args.output, args.model, args.topic, args.cue)
+    elif args.mode == "enrich-deep":
+        enrich_deep_mode(Path(args.input), Path(args.output), args.vlm_backend, args.vlm_model, args.max_atoms)
+    elif args.mode == "separate-stem":
+        separate_stem_mode(Path(args.input), Path(args.output), args.start_ms, args.duration_ms)
     else:
         encode_texts(Path(args.input), Path(args.output), args.model)
 

@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::env;
@@ -6,8 +7,14 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const MAX_CONNS_PER_HOST: usize = 2;
+pub const CIRCUIT_BREAKER_THRESHOLD: u32 = 2;
+pub const CIRCUIT_BREAKER_COOLDOWN_SECS: u64 = 300;
+pub const DEFAULT_QUERY_CACHE_TTL_SECS: u64 = 86_400;
 
 pub const BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 CineCore/3.0";
@@ -22,6 +29,192 @@ fn select_user_agent(url: &str) -> &'static str {
     } else {
         BROWSER_USER_AGENT
     }
+}
+
+// ---------------------------------------------------------------------------
+// Per-Host Concurrency Semaphore (max MAX_CONNS_PER_HOST active per domain)
+// ---------------------------------------------------------------------------
+
+struct HostSlot {
+    active: Mutex<usize>,
+    cv: Condvar,
+}
+
+pub struct HostPermit {
+    slot: Arc<HostSlot>,
+}
+
+impl Drop for HostPermit {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.active.lock() {
+            *guard = guard.saturating_sub(1);
+            self.slot.cv.notify_one();
+        }
+    }
+}
+
+fn host_slots_map() -> &'static Mutex<HashMap<String, Arc<HostSlot>>> {
+    static SLOTS: OnceLock<Mutex<HashMap<String, Arc<HostSlot>>>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn acquire_host_permit(domain_or_key: &str) -> HostPermit {
+    let key = if domain_or_key.trim().is_empty() {
+        "default".to_string()
+    } else {
+        domain_or_key.trim().to_ascii_lowercase()
+    };
+    let slot = {
+        let mut map = host_slots_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(key)
+            .or_insert_with(|| {
+                Arc::new(HostSlot {
+                    active: Mutex::new(0),
+                    cv: Condvar::new(),
+                })
+            })
+            .clone()
+    };
+    let mut guard = slot.active.lock().unwrap_or_else(|e| e.into_inner());
+    while *guard >= MAX_CONNS_PER_HOST {
+        guard = slot.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+    }
+    *guard += 1;
+    drop(guard);
+    HostPermit { slot }
+}
+
+// ---------------------------------------------------------------------------
+// Circuit Breaker (2 consecutive 403/429/503/timeout failures -> 300s cooldown)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+struct BreakerState {
+    consecutive_failures: u32,
+    open_until: Option<Instant>,
+    last_reason: String,
+}
+
+fn circuit_breakers_map() -> &'static Mutex<HashMap<String, BreakerState>> {
+    static BREAKERS: OnceLock<Mutex<HashMap<String, BreakerState>>> = OnceLock::new();
+    BREAKERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn is_circuit_open(key: &str) -> bool {
+    let k = key.trim().to_ascii_lowercase();
+    if k.is_empty() {
+        return false;
+    }
+    let mut map = circuit_breakers_map().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(st) = map.get_mut(&k) {
+        if let Some(until) = st.open_until {
+            if Instant::now() < until {
+                return true;
+            }
+            st.open_until = None;
+            st.consecutive_failures = 0;
+        }
+    }
+    false
+}
+
+pub fn record_provider_failure(key: &str, reason: &str) {
+    let k = key.trim().to_ascii_lowercase();
+    if k.is_empty() {
+        return;
+    }
+    let mut map = circuit_breakers_map().lock().unwrap_or_else(|e| e.into_inner());
+    let st = map.entry(k).or_default();
+    st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+    st.last_reason = reason.to_string();
+    if st.consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD {
+        st.open_until = Some(Instant::now() + Duration::from_secs(CIRCUIT_BREAKER_COOLDOWN_SECS));
+    }
+}
+
+pub fn record_provider_success(key: &str) {
+    let k = key.trim().to_ascii_lowercase();
+    if k.is_empty() {
+        return;
+    }
+    let mut map = circuit_breakers_map().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(st) = map.get_mut(&k) {
+        st.consecutive_failures = 0;
+        st.open_until = None;
+        st.last_reason.clear();
+    }
+}
+
+pub fn reset_circuit_breakers_for_test() {
+    let mut map = circuit_breakers_map().lock().unwrap_or_else(|e| e.into_inner());
+    map.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Persistent Query Cache (atomic JSON files, 24h default TTL)
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedPayload<T> {
+    stored_at_epoch_s: u64,
+    payload: T,
+}
+
+fn now_epoch_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn query_cache_dir() -> PathBuf {
+    if let Ok(p) = env::var("CINECORE_CACHE_DIR") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let default_root = Path::new(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\global_cache\hunter_query_cache");
+    if default_root.parent().map(|p| p.exists()).unwrap_or(false) {
+        default_root.to_path_buf()
+    } else {
+        PathBuf::from("global_cache").join("hunter_query_cache")
+    }
+}
+
+fn cache_entry_path(provider: &str, query: &str) -> PathBuf {
+    let norm_q: String = query.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let key = format!("{}|{}", provider.trim().to_ascii_lowercase(), norm_q);
+    let id = stable_id("qc", &key);
+    query_cache_dir().join(format!("{id}.json"))
+}
+
+pub fn query_cache_get<T: DeserializeOwned>(provider: &str, query: &str, ttl_secs: u64) -> Option<T> {
+    let path = cache_entry_path(provider, query);
+    let raw = fs::read_to_string(&path).ok()?;
+    let env: CachedPayload<T> = serde_json::from_str(&raw).ok()?;
+    if ttl_secs > 0 && now_epoch_s().saturating_sub(env.stored_at_epoch_s) > ttl_secs {
+        return None;
+    }
+    Some(env.payload)
+}
+
+pub fn query_cache_put<T: Serialize>(provider: &str, query: &str, val: &T) -> Result<()> {
+    let path = cache_entry_path(provider, query);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let wrapped = CachedPayload {
+        stored_at_epoch_s: now_epoch_s(),
+        payload: val,
+    };
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&tmp, serde_json::to_string(&wrapped)?)?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(&tmp, &path)?;
+    Ok(())
 }
 
 /// Execute any external command with a hard deadline, draining stdout/stderr on scoped threads
@@ -90,17 +283,24 @@ pub fn http_get_bytes(
     timeout_secs: u64,
     max_bytes: Option<u64>,
 ) -> Result<Vec<u8>> {
+    let domain = extract_domain(url);
+    if is_circuit_open(&domain) {
+        bail!("Circuit breaker open for domain {domain}");
+    }
+    let _permit = acquire_host_permit(&domain);
+
     let mut cmd = Command::new("curl.exe");
-    let max_t = timeout_secs.max(3).to_string();
+    let max_t = timeout_secs.max(3).min(12).to_string();
     cmd.args([
         "-sSL",
-        "--fail",
         "--connect-timeout",
-        "6",
+        "3",
         "--max-time",
         &max_t,
         "-A",
         select_user_agent(url),
+        "-w",
+        "\n__CC_HTTP__:%{http_code}",
     ]);
     if let Some(limit) = max_bytes {
         cmd.args(["--max-filesize", &limit.to_string()]);
@@ -110,17 +310,36 @@ pub fn http_get_bytes(
     }
     cmd.arg(url);
 
-    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(timeout_secs.max(3) + 3))?;
-    if !out.status.success() {
+    let out = match run_command_with_timeout(&mut cmd, Duration::from_secs(timeout_secs.max(3).min(12) + 3)) {
+        Ok(o) => o,
+        Err(e) => {
+            record_provider_failure(&domain, &e.to_string());
+            return Err(e);
+        }
+    };
+    let marker = b"\n__CC_HTTP__:";
+    let (body, http_code) = if let Some(pos) = out.stdout.windows(marker.len()).rposition(|w| w == marker) {
+        let code_str = String::from_utf8_lossy(&out.stdout[pos + marker.len()..]);
+        let code = code_str.trim().parse::<u16>().unwrap_or(0);
+        (&out.stdout[..pos], code)
+    } else {
+        (out.stdout.as_slice(), if out.status.success() { 200 } else { 0 })
+    };
+
+    if !out.status.success() || http_code >= 400 || http_code == 0 {
         let err_msg = String::from_utf8_lossy(&out.stderr);
-        bail!("HTTP fetch failed for {url}: {}", err_msg.trim());
+        if matches!(http_code, 403 | 429 | 503 | 0) {
+            record_provider_failure(&domain, &format!("HTTP {http_code}: {}", err_msg.trim()));
+        }
+        bail!("HTTP fetch failed ({http_code}) for {url}: {}", err_msg.trim());
     }
+    record_provider_success(&domain);
     if let Some(limit) = max_bytes {
-        if (out.stdout.len() as u64) > limit {
-            return Ok(out.stdout[..(limit as usize)].to_vec());
+        if (body.len() as u64) > limit {
+            return Ok(body[..(limit as usize)].to_vec());
         }
     }
-    Ok(out.stdout)
+    Ok(body.to_vec())
 }
 
 pub fn http_get_text(
@@ -141,6 +360,12 @@ pub fn http_get_json(url: &str, headers: &[(&str, &str)], timeout_secs: u64) -> 
 }
 
 pub fn http_download_file(url: &str, dest: &Path, timeout_secs: u64, max_bytes: Option<u64>) -> Result<u64> {
+    let domain = extract_domain(url);
+    if is_circuit_open(&domain) {
+        bail!("Circuit breaker open for domain {domain}");
+    }
+    let _permit = acquire_host_permit(&domain);
+
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -153,7 +378,7 @@ pub fn http_download_file(url: &str, dest: &Path, timeout_secs: u64, max_bytes: 
         "-sSL",
         "--fail",
         "--connect-timeout",
-        "6",
+        "3",
         "--max-time",
         &max_t,
         "-A",
@@ -368,4 +593,58 @@ pub fn load_env_map() -> HashMap<String, String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn host_permit_caps_concurrency_at_two() {
+        let cur = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let cur_c = cur.clone();
+            let max_c = max_seen.clone();
+            handles.push(thread::spawn(move || {
+                let _p = acquire_host_permit("unit-test-semaphore.local");
+                let now = cur_c.fetch_add(1, Ordering::SeqCst) + 1;
+                max_c.fetch_max(now, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(35));
+                cur_c.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(max_seen.load(Ordering::SeqCst) <= MAX_CONNS_PER_HOST);
+    }
+
+    #[test]
+    fn circuit_breaker_trips_on_two_failures() {
+        reset_circuit_breakers_for_test();
+        let key = "breaker-test.example.org";
+        assert!(!is_circuit_open(key));
+        record_provider_failure(key, "HTTP 429");
+        assert!(!is_circuit_open(key));
+        record_provider_failure(key, "HTTP 429");
+        assert!(is_circuit_open(key));
+        record_provider_success(key);
+        assert!(!is_circuit_open(key));
+    }
+
+    #[test]
+    fn persistent_query_cache_roundtrips() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp_dir = env::temp_dir().join(format!("cinecore_qcache_{uniq}"));
+        env::set_var("CINECORE_CACHE_DIR", &tmp_dir);
+        let sample = vec!["item_a".to_string(), "item_b".to_string()];
+        query_cache_put("wikipedia", "Age of Empires 1997", &sample).unwrap();
+        let got: Option<Vec<String>> = query_cache_get("wikipedia", "  age of   empires 1997 ", 60);
+        assert_eq!(got, Some(sample));
+        env::remove_var("CINECORE_CACHE_DIR");
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
 }
