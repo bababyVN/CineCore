@@ -7,16 +7,12 @@ use std::process::Command;
 fn python_gpu_exe() -> PathBuf {
     env::var("CINECORE_PYTHON")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"F:\ai_movie_editor\.venv\Scripts\python.exe"))
+        .unwrap_or_else(|_| cinecore_ir::default_python())
 }
 
 fn worker_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_DEEP_ANALYZE") {
         return PathBuf::from(p);
-    }
-    let direct = PathBuf::from(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\workers\deep_analyze.py");
-    if direct.is_file() {
-        return direct;
     }
     PathBuf::from("workers").join("deep_analyze.py")
 }
@@ -39,13 +35,8 @@ pub fn separate_quote_vocal_stem(
 
     let py = python_gpu_exe();
     let script = worker_script_path();
-    if py.is_file() && script.is_file() {
+    if script.is_file() {
         let mut cmd = Command::new(&py);
-        if let Ok(hf) = env::var("HF_HOME") {
-            cmd.env("HF_HOME", hf);
-        } else if Path::new(r"F:\AME_models\hf").is_dir() {
-            cmd.env("HF_HOME", r"F:\AME_models\hf");
-        }
         cmd.arg(&script)
             .args(["--mode", "separate-stem", "--input"])
             .arg(media_path)

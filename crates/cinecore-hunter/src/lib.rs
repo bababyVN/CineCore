@@ -726,7 +726,7 @@ pub fn materialize_index(
 
     let photos_dir = media_dir.join("photos");
     let videos_dir = media_dir.join("videos");
-    let cache_dir = Path::new(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\global_cache\hunter_v3");
+    let cache_dir = &cinecore_ir::cache_root().join("hunter_v3");
     fs::create_dir_all(&photos_dir)?;
     fs::create_dir_all(&videos_dir)?;
     fs::create_dir_all(cache_dir)?;

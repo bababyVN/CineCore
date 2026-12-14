@@ -14,12 +14,7 @@ pub fn default_global_vault_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    let root = Path::new(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\global_vault");
-    if root.parent().map(|p| p.exists()).unwrap_or(false) {
-        root.to_path_buf()
-    } else {
-        PathBuf::from("global_vault")
-    }
+    PathBuf::from("global_vault")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

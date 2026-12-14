@@ -269,22 +269,18 @@ fn map_srt_to_window(cues: &[SrtCue], s_ms: u64, e_ms: u64) -> (String, bool) {
 pub fn python_gpu_exe() -> PathBuf {
     env::var("CINECORE_PYTHON")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"F:\ai_movie_editor\.venv\Scripts\python.exe"))
+        .unwrap_or_else(|_| cinecore_ir::default_python())
 }
 
 fn hf_home_dir() -> PathBuf {
     env::var("HF_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"F:\AME_models\hf"))
+        .unwrap_or_else(|_| cinecore_ir::cache_root().join("hf"))
 }
 
 pub fn worker_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_ANALYZER") {
         return PathBuf::from(p);
-    }
-    let direct = PathBuf::from(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\workers\deep_analyze.py");
-    if direct.is_file() {
-        return direct;
     }
     PathBuf::from("workers").join("deep_analyze.py")
 }
@@ -292,10 +288,6 @@ pub fn worker_script_path() -> PathBuf {
 fn source_hunter_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_HUNTER") {
         return PathBuf::from(p);
-    }
-    let direct = PathBuf::from(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\workers\source_hunter.py");
-    if direct.is_file() {
-        return direct;
     }
     PathBuf::from("workers").join("source_hunter.py")
 }

@@ -10,7 +10,6 @@ use crate::{ArticleEvidence, MediaCandidate};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashSet;
-use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::thread;
@@ -700,11 +699,7 @@ pub fn query_bing_news_rss_and_sniff(
 
 /// Zero-Key Provider 8: YouTube Flat Metadata via yt-dlp with hard 12s timeout
 pub fn query_youtube_meta(query: &str, scope: &str, phase: &str, limit: usize) -> Vec<MediaCandidate> {
-    let yt_exe = if Path::new(r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe").is_file() {
-        r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
+    let yt_exe = std::env::var("CINECORE_YTDLP").unwrap_or_else(|_| "yt-dlp".into());
     let mut cmd = Command::new(yt_exe);
     crate::sniper::append_ytdlp_auth_args(&mut cmd, false);
     cmd.args([

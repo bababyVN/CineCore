@@ -4,7 +4,7 @@ use cinecore_ir::{MaterializePick, SourceEntry, SourceManifest, VirtualMediaInde
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub fn percent_encode(input: &str) -> String {
@@ -196,11 +196,7 @@ fn query_pexels_videos(query: &str, api_key: &str, limit: usize) -> Vec<VirtualM
 
 fn query_youtube_metadata(query: &str, limit: usize) -> Vec<VirtualMediaItem> {
     // 0-MB metadata search only; NEVER uses expired cookies.txt and gracefully returns empty if rate-limited
-    let yt_exe = if Path::new(r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe").is_file() {
-        r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe"
-    } else {
-        "yt-dlp"
-    };
+    let yt_exe = std::env::var("CINECORE_YTDLP").unwrap_or_else(|_| "yt-dlp".into());
     let Ok(out) = Command::new(yt_exe)
         .args(["--no-warnings", "--skip-download", "--flat-playlist", "--dump-json", &format!("ytsearch{limit}:{query}")])
         .output()
@@ -276,7 +272,7 @@ pub fn virtual_materialize(
     };
     let mut existing_ids: HashSet<String> = mf.sources.iter().map(|s| s.id.clone()).collect();
 
-    let cache_dir = PathBuf::from(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\global_cache\clips");
+    let cache_dir = cinecore_ir::cache_root().join("clips");
     fs::create_dir_all(&cache_dir)?;
     fs::create_dir_all(media_dir.join("videos"))?;
     fs::create_dir_all(media_dir.join("photos"))?;
@@ -323,11 +319,7 @@ pub fn virtual_materialize(
         let dest = media_dir.join("videos").join(format!("{sid}.mp4"));
         if !cache_file.is_file() || fs::metadata(&cache_file)?.len() < 50_000 {
             let stream_url = if item.virtual_url.contains("youtube.com") || item.virtual_url.contains("youtu.be") {
-                let yt_exe = if Path::new(r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe").is_file() {
-                    r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe"
-                } else {
-                    "yt-dlp"
-                };
+                let yt_exe = std::env::var("CINECORE_YTDLP").unwrap_or_else(|_| "yt-dlp".into());
                 let out = Command::new(yt_exe)
                     .args(["--no-warnings", "-f", "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1][ext=mp4]/best/bestvideo", "-g", &item.virtual_url])
                     .output()?;

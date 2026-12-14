@@ -601,6 +601,25 @@ pub fn export_capcut_v9_full_with_master(
     )
 }
 
+// Never remove a project to make room for a new export. create_dir also serializes
+// competing exports of the same name without a check-then-create race.
+fn reserve_draft(root: &Path, name: &str) -> Result<(String, PathBuf)> {
+    let name = name.trim();
+    if name.is_empty() || name.ends_with('.') || name.contains(['/', '\\', ':', '\0']) {
+        bail!("Invalid draft name: {name:?}");
+    }
+    for index in 1..=10000 {
+        let candidate = if index == 1 { name.to_owned() } else { format!("{name}_v{index}") };
+        let dir = root.join(&candidate);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok((candidate, dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("Too many drafts with name {name:?}")
+}
+
 pub fn export_capcut_v9_studio(
     tl: &SolvedTimeline,
     vault: &VaultStore,
@@ -638,26 +657,7 @@ pub fn export_capcut_v9_studio(
     let root = drafts_root.map(PathBuf::from).unwrap_or_else(default_capcut_drafts_dir);
     fs::create_dir_all(&root)?;
 
-    let base_name = draft_name.unwrap_or(&tl.project_name).to_string();
-    let mut final_name = base_name.clone();
-    let mut draft_dir = root.join(&final_name);
-
-    if draft_dir.exists() {
-        if draft_dir.join(".locked").exists() {
-            let mut v = 2u32;
-            while root.join(format!("{base_name}_v{v}")).exists()
-                && root.join(format!("{base_name}_v{v}")).join(".locked").exists()
-            {
-                v += 1;
-            }
-            final_name = format!("{base_name}_v{v}");
-            draft_dir = root.join(&final_name);
-        }
-        if draft_dir.exists() {
-            fs::remove_dir_all(&draft_dir)?;
-        }
-    }
-    fs::create_dir_all(&draft_dir)?;
+    let (final_name, draft_dir) = reserve_draft(&root, draft_name.unwrap_or(&tl.project_name))?;
 
     let mut video_mats: Vec<Value> = Vec::new();
     let mut audio_mats: Vec<Value> = Vec::new();
@@ -937,9 +937,6 @@ pub fn export_capcut_v9_studio(
                             "--out-json",
                         ])
                         .arg(&track_json);
-                    if std::env::var("HF_HOME").is_err() && Path::new(r"F:\AME_models\hf").exists() {
-                        cmd.env("HF_HOME", r"F:\AME_models\hf");
-                    }
                     let _ = cmd.status();
                 }
                 if track_json.is_file() {
@@ -1009,9 +1006,6 @@ pub fn export_capcut_v9_studio(
                         .arg(&track_json)
                         .arg("--out-video")
                         .arg(&sam2_mp4);
-                    if std::env::var("HF_HOME").is_err() && Path::new(r"F:\AME_models\hf").exists() {
-                        cmd.env("HF_HOME", r"F:\AME_models\hf");
-                    }
                     let _ = cmd.status();
                 }
                 if sam2_mp4.is_file() {
@@ -1786,6 +1780,20 @@ pub fn export_capcut_v9_studio(
 mod tests {
     use super::*;
     use cinecore_ir::{MediaMode, Mood, ShotSize, SolvedNode, StoryNode};
+
+    #[test]
+    fn draft_names_preserve_existing_edits_and_stay_in_root() {
+        let root = std::env::temp_dir().join(new_id());
+        fs::create_dir(&root).unwrap();
+        let (_, original) = reserve_draft(&root, "Cut").unwrap();
+        fs::write(original.join("edit"), "keep").unwrap();
+        assert_eq!(reserve_draft(&root, "Cut").unwrap().0, "Cut_v2");
+        assert_eq!(fs::read_to_string(original.join("edit")).unwrap(), "keep");
+        for bad in ["", ".", "..", "../x", "C:/test", r"..\dir"] {
+            assert!(reserve_draft(&root, bad).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn quote_beat_preserves_film_audio_while_broll_mutes() {

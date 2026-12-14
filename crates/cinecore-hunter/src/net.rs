@@ -176,12 +176,7 @@ pub fn query_cache_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    let default_root = Path::new(r"C:\Users\Admin\.gemini\antigravity\scratch\cinecore\global_cache\hunter_query_cache");
-    if default_root.parent().map(|p| p.exists()).unwrap_or(false) {
-        default_root.to_path_buf()
-    } else {
-        PathBuf::from("global_cache").join("hunter_query_cache")
-    }
+    cinecore_ir::cache_root().join("hunter_query_cache")
 }
 
 fn cache_entry_path(provider: &str, query: &str) -> PathBuf {

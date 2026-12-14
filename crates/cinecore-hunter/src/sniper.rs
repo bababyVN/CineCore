@@ -30,7 +30,7 @@ pub struct StoryboardScoutResult {
     pub transcript: Vec<TranscriptLine>,
 }
 
-/// Resolve yt-dlp executable path (env override -> PATH -> docu-studio fallback).
+/// Resolve yt-dlp executable path (env override -> PATH).
 pub fn resolve_ytdlp_bin() -> String {
     if let Ok(p) = env::var("CINECORE_YTDLP") {
         let trimmed = p.trim();
@@ -41,15 +41,6 @@ pub fn resolve_ytdlp_bin() -> String {
     if let Ok(o) = Command::new("yt-dlp").arg("--version").output() {
         if o.status.success() {
             return "yt-dlp".to_string();
-        }
-    }
-    let fallbacks = [
-        r"C:\Users\Admin\.gemini\antigravity\scratch\docu-studio\.venv\Scripts\yt-dlp.exe",
-        r"C:\Users\Admin\AppData\Local\Programs\yt-dlp\yt-dlp.exe",
-    ];
-    for fb in fallbacks {
-        if Path::new(fb).is_file() {
-            return fb.to_string();
         }
     }
     "yt-dlp".to_string()

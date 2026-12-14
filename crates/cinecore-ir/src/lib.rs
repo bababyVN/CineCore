@@ -956,3 +956,15 @@ default_story_lock = true
         assert_eq!(legacy_cart.min_width, 426);
     }
 }
+
+/// Resolve the project interpreter before falling back to the process PATH.
+pub fn default_python() -> std::path::PathBuf {
+    let local = Path::new(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
+    if local.is_file() { local.to_path_buf() }
+    else { std::path::PathBuf::from(if cfg!(windows) { "python" } else { "python3" }) }
+}
+
+pub fn cache_root() -> std::path::PathBuf {
+    std::env::var_os("CINECORE_CACHE_ROOT").filter(|x| !x.is_empty())
+        .map(std::path::PathBuf::from).unwrap_or_else(|| "global_cache".into())
+}

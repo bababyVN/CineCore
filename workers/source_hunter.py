@@ -27,7 +27,7 @@ import torch.nn.functional as F
 from PIL import Image
 from transformers import AutoModel, AutoProcessor
 
-GLOBAL_CACHE_DIR = Path(__file__).resolve().parents[1] / "global_cache"
+GLOBAL_CACHE_DIR = Path(os.environ.get("CINECORE_CACHE_ROOT") or Path(__file__).resolve().parents[1] / "global_cache")
 
 USER_AGENT = "CineCore/1.0 (documentary research engine)"
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
@@ -1264,9 +1264,9 @@ def main() -> None:
     ap.add_argument("--no-video", action="store_true")
     args = ap.parse_args()
 
-    default_cookies = Path(r"C:\Users\Admin\.gemini\antigravity\scratch\docu-studio\cookies.txt")
-    cookies_p = Path(args.cookies) if args.cookies else (default_cookies if default_cookies.is_file() else None)
-    browser = args.cookies_from_browser.strip() or None
+    cookie_path = args.cookies or os.environ.get("CINECORE_YTDLP_COOKIES")
+    cookies_p = Path(cookie_path) if cookie_path else None
+    browser = args.cookies_from_browser.strip() or os.environ.get("CINECORE_COOKIES_BROWSER") or None
 
     if args.mode == "hunt-gaps":
         res = mode_hunt_gaps(

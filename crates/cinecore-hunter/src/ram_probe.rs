@@ -446,11 +446,6 @@ pub fn filter_ram_frames_with_gpu(
     }))?;
 
     let mut cmd = Command::new(python_exe);
-    if let Ok(hf) = std::env::var("HF_HOME") {
-        cmd.env("HF_HOME", hf);
-    } else if Path::new(r"F:\AME_models\hf").is_dir() {
-        cmd.env("HF_HOME", r"F:\AME_models\hf");
-    }
     cmd.arg(worker_script)
         .args(["--mode", "probe-ram", "--input", "-", "--output", "-"])
         .stdin(Stdio::piped())

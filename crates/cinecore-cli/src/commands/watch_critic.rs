@@ -1,0 +1,150 @@
+use super::*;
+
+#[derive(clap::Args)]
+pub(super) struct Options {
+    #[arg(long)]
+    solved: PathBuf,
+    #[arg(long)]
+    vault: PathBuf,
+    #[arg(long)]
+    blueprint: Option<PathBuf>,
+    #[arg(long)]
+    gfx_plan: Option<PathBuf>,
+    #[arg(long, default_value = "top15_docu")]
+    plugin: String,
+    #[arg(long, default_value = "plugins")]
+    plugins_dir: PathBuf,
+    #[arg(long)]
+    out_dir: PathBuf,
+    #[arg(long, default_value = "auto")]
+    backend: String,
+    #[arg(long)]
+    max_seconds: Option<f64>,
+    #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true")]
+    apply: bool,
+}
+
+pub(super) fn run(args: Options) -> Result<()> {
+    let Options {
+        solved,
+        vault,
+        blueprint,
+        gfx_plan,
+        plugin,
+        plugins_dir,
+        out_dir,
+        backend,
+        max_seconds,
+        apply,
+    } = args;
+    std::fs::create_dir_all(&out_dir)?;
+    let preview_mp4 = out_dir.join("preview_480p.mp4");
+    let audit_before_dir = out_dir.join("audit_before");
+    let patches_json = out_dir.join("critic_patches.json");
+
+    run_preview_render(
+        &solved,
+        &vault,
+        &preview_mp4,
+        gfx_plan.as_deref(),
+        15,
+        480,
+        false,
+        max_seconds,
+    )?;
+    let (rep_before, _) = run_audit_verb(
+        &solved,
+        &vault,
+        &plugin,
+        &plugins_dir,
+        &audit_before_dir,
+        None,
+        gfx_plan.as_deref(),
+        8.5,
+    )?;
+    let audit_json = audit_before_dir.join("audit_report.json");
+
+    let py = python_gpu_exe();
+    let wc_script = worker_script_path()
+        .parent()
+        .map(|d| d.join("watch_critic.py"))
+        .unwrap_or_else(|| PathBuf::from("workers/watch_critic.py"));
+    let wc_out = Command::new(&py)
+        .arg(&wc_script)
+        .arg("--video")
+        .arg(&preview_mp4)
+        .arg("--solved")
+        .arg(&solved)
+        .arg("--audit")
+        .arg(&audit_json)
+        .arg("--out-patches")
+        .arg(&patches_json)
+        .args(["--backend", &backend])
+        .output()?;
+    if !wc_out.status.success() {
+        bail!(
+            "watch_critic.py failed: {}",
+            String::from_utf8_lossy(&wc_out.stderr).trim()
+        );
+    }
+    print!("{}", String::from_utf8_lossy(&wc_out.stdout));
+
+    let raw_p = std::fs::read_to_string(&patches_json)?;
+    let ops = parse_critic_patches(&raw_p)?;
+    if apply && !ops.is_empty() {
+        let mut bp_opt = blueprint
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| DirectorBlueprint::load(p))
+            .transpose()?;
+        let mut tl = SolvedTimeline::load(&solved)?;
+        let mut gp_opt = gfx_plan
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| MotionGfxPlan::load(p))
+            .transpose()?;
+        let vs = VaultStore::load(&vault)?;
+        let pat_rep = apply_critic_patches(
+            &ops,
+            bp_opt.as_mut(),
+            Some(&mut tl),
+            gp_opt.as_mut(),
+            Some(&vs),
+        );
+        if let (Some(bp), Some(bp_path)) = (bp_opt.as_ref(), blueprint.as_ref()) {
+            bp.save(bp_path)?;
+        }
+        tl.save(&solved)?;
+        if let (Some(gp), Some(gp_path)) = (gp_opt.as_ref(), gfx_plan.as_ref()) {
+            gp.save(gp_path)?;
+        }
+        let audit_after_dir = out_dir.join("audit_after");
+        let (rep_after, _) = run_audit_verb(
+            &solved,
+            &vault,
+            &plugin,
+            &plugins_dir,
+            &audit_after_dir,
+            None,
+            gfx_plan.as_deref(),
+            8.5,
+        )?;
+        println!(
+                    "WatchCritic Applied {}/{} patches | Score Before={:.2} (Grade {}) -> After={:.2} (Grade {})",
+                    pat_rep.applied,
+                    pat_rep.total_ops,
+                    rep_before.overall_score,
+                    rep_before.grade,
+                    rep_after.overall_score,
+                    rep_after.grade,
+                );
+    } else {
+        println!(
+            "WatchCritic Dry-Run | Score={:.2} (Grade {}) | ProposedPatches={}",
+            rep_before.overall_score,
+            rep_before.grade,
+            ops.len(),
+        );
+    }
+    Ok(())
+}
