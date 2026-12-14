@@ -152,6 +152,9 @@ fn compute_entity_and_cleanliness(
     issues: &mut Vec<String>,
 ) -> (f64, f64) {
     let n = &sn.node;
+    if n.channel.eq_ignore_ascii_case("gfx") {
+        return (9.5, 10.0);
+    }
     let Some(atom) = atom_opt else {
         issues.push("missing_chosen_atom".into());
         return (0.0, 0.0);
@@ -293,6 +296,9 @@ pub fn evaluate_timeline(
         for c in &gp.newspaper_cards {
             gfx_beats.insert(c.beat_id);
         }
+        for c in &gp.html_overlays {
+            gfx_beats.insert(c.beat_id);
+        }
     }
 
     let mut prev_shot_size: Option<ShotSize> = None;
@@ -300,22 +306,68 @@ pub fn evaluate_timeline(
     let mut static_photo_streak = 0usize;
     let mut last_interrupt_ms = 0u64;
 
+    let mut source_max_ms: HashMap<&str, u64> = HashMap::new();
+    let mut has_long_film = false;
+    let mut long_film_has_bible = false;
+    for a in &vault.atoms {
+        if !a.is_photo() {
+            let cur_max = source_max_ms.entry(a.source_id.as_str()).or_insert(0);
+            *cur_max = (*cur_max).max(a.end_ms);
+            if a.end_ms >= 1_200_000 {
+                has_long_film = true;
+                if !a.scene_id.is_empty() {
+                    long_film_has_bible = true;
+                }
+            }
+        }
+    }
+    let mut prev_non_hook_long: Option<(&str, u64)> = None;
+    let mut backward_jumps = 0usize;
+    let mut huge_leaps = 0usize;
+    let mut non_gfx_beats = 0usize;
+    let mut video_beats = 0usize;
+    let total_dur_ms: u64 = tl.nodes.iter().map(|sn| sn.node.duration_ms()).sum();
+
     let mut critiques: Vec<BeatCritique> = Vec::with_capacity(tl.nodes.len());
 
     for sn in &tl.nodes {
         let n = &sn.node;
         let dur_ms = n.duration_ms();
+        let is_gfx_beat = n.channel.eq_ignore_ascii_case("gfx") || gfx_beats.contains(&n.id);
         let atom_opt = sn.chosen_atom_id.as_deref().and_then(|id| atom_map.get(id).copied());
+        if !is_gfx_beat {
+            non_gfx_beats += 1;
+            if atom_opt.is_some_and(|a| !a.is_photo()) {
+                video_beats += 1;
+            }
+        }
         let mut issues = Vec::new();
         let siglip = chosen_siglip(sn);
 
         let (entity_score, clean_score) = compute_entity_and_cleanliness(sn, atom_opt, siglip, &mut issues);
 
         let mut pacing = 9.5f64;
+        let max_elastic_hold_ms = if matches!(
+            n.intent,
+            cinecore_ir::DirectorIntent::EmotionalBreathe
+                | cinecore_ir::DirectorIntent::ExplainerStory
+        ) {
+            10_000u64.max(((cartridge.max_clip_ms as f64) * 2.2) as u64)
+        } else {
+            ((cartridge.max_clip_ms as f64) * 1.55) as u64
+        };
         if dur_ms < ((cartridge.min_clip_ms as f64) * 0.65) as u64 {
             pacing -= 1.5;
             issues.push("too_short_flash_cut".into());
-        } else if n.tier != BeatTier::Hero && dur_ms > ((cartridge.max_clip_ms as f64) * 1.55) as u64 {
+        } else if !is_gfx_beat && atom_opt.is_some_and(|a| a.is_photo()) {
+            if dur_ms > 7000 {
+                pacing -= 2.8;
+                issues.push("stale_static_photo_hold(>7s)".into());
+            } else if dur_ms > 4800 {
+                pacing -= 1.8;
+                issues.push("stale_static_photo_hold(>4.8s)".into());
+            }
+        } else if n.tier != BeatTier::Hero && dur_ms > max_elastic_hold_ms {
             pacing -= 1.4;
             issues.push("stale_long_clip".into());
         }
@@ -341,12 +393,33 @@ pub fn evaluate_timeline(
                 pacing -= 1.1;
                 issues.push("long_static_photo_streak".into());
             }
+
+            let is_long_src = source_max_ms.get(atom.source_id.as_str()).copied().unwrap_or(0) >= 600_000;
+            if cartridge.chronological_weight >= 1.5 && !n.is_hook && is_long_src {
+                if let Some((prev_src, prev_ms)) = prev_non_hook_long {
+                    if prev_src == atom.source_id {
+                        if atom.start_ms + 30_000 < prev_ms {
+                            pacing -= 2.2;
+                            backward_jumps += 1;
+                            issues.push("narrative_backward_jump".into());
+                        } else if n.required_scene_id.as_deref().unwrap_or("").is_empty()
+                            && atom.start_ms.abs_diff(prev_ms) > 900_000
+                        {
+                            pacing -= 1.8;
+                            huge_leaps += 1;
+                            issues.push("narrative_time_leap_15m".into());
+                        }
+                    }
+                }
+                prev_non_hook_long = Some((atom.source_id.as_str(), atom.start_ms));
+            }
         }
         pacing = pacing.clamp(0.0, 10.0);
 
         let has_interrupt = sfx_beats.contains(&n.id)
             || drop_beats.contains(&n.id)
             || gfx_beats.contains(&n.id)
+            || n.channel.eq_ignore_ascii_case("gfx")
             || n.is_section_start
             || n.is_title_card;
         let mut polish = 8.6f64;
@@ -388,7 +461,7 @@ pub fn evaluate_timeline(
     let avg_c = critiques.iter().map(|c| c.cleanliness_score).sum::<f64>() / n_total;
     let avg_p = critiques.iter().map(|c| c.pacing_score).sum::<f64>() / n_total;
     let avg_pol = critiques.iter().map(|c| c.polish_score).sum::<f64>() / n_total;
-    let overall_score = critiques.iter().map(|c| c.overall_score).sum::<f64>() / n_total;
+    let mut overall_score = critiques.iter().map(|c| c.overall_score).sum::<f64>() / n_total;
 
     let mut weak_beats: Vec<BeatCritique> = critiques
         .into_iter()
@@ -406,10 +479,36 @@ pub fn evaluate_timeline(
         }
     }
 
+    let clean_atoms = vault.atoms.iter().filter(|a| a.clean).count();
+    let indexed_atoms = vault.atoms.iter().filter(|a| a.clean && !a.scene_id.is_empty()).count();
     let mut actionable_summary = Vec::new();
-    if weak_beats.is_empty() {
+    let missing_long_bible = has_long_film && cartridge.chronological_weight >= 1.5 && !long_film_has_bible;
+    let missing_univ_bible = !has_long_film && clean_atoms >= 25 && indexed_atoms == 0;
+    if missing_long_bible {
+        overall_score = (overall_score - 1.5).max(0.0);
+        actionable_summary.push(
+            "CRITICAL: Long film (>20m) cut without Story Bible (0 scene_id atoms) — run 'cinecore understand' before 'cut'!".into(),
+        );
+    } else if missing_univ_bible {
+        overall_score = (overall_score - 0.8).max(0.0);
+        actionable_summary.push(
+            "Vault has >=25 clean atoms without Universal Story Bible — run 'cinecore understand' so scenes, web photos, and recurring subjects are organized before cutting.".into(),
+        );
+    }
+    if backward_jumps > 0 || huge_leaps > 0 {
+        actionable_summary.push(format!(
+            "Continuity audit: narrative_backward_jumps={backward_jumps}, narrative_time_leaps_15m={huge_leaps}."
+        ));
+    }
+    let refill_flagged = tl.nodes.iter().filter(|sn| sn.needs_refill).count();
+    if refill_flagged > 0 {
+        actionable_summary.push(format!(
+            "Match Floor Guard: {refill_flagged} beat(s) flagged 'needs_refill' (SigLIP < 0.085 or missing candidate) — switch to HTML GFX or run targeted refill."
+        ));
+    }
+    if weak_beats.is_empty() && !missing_long_bible && !missing_univ_bible {
         actionable_summary.push("All beats passed threshold cleanly; timeline ready for final render.".into());
-    } else {
+    } else if !weak_beats.is_empty() {
         actionable_summary.push(format!(
             "{} beat(s) scored below {:.2}/10 — run `cinecore hunt-v3` with the suggested refill queries if higher visual match is desired.",
             weak_beats.len(),
@@ -417,12 +516,42 @@ pub fn evaluate_timeline(
         ));
     }
 
+    let video_ratio = video_beats as f64 / non_gfx_beats.max(1) as f64;
+    if non_gfx_beats >= 4 && video_ratio < 0.50 {
+        let pen = ((0.50 - video_ratio) * 5.0).min(2.5);
+        overall_score = (overall_score - pen).max(0.0);
+        actionable_summary.push(format!(
+            "SLIDESHOW WARNING: Only {:.0}% moving video ({}/{} non-GFX beats; target >=60%).",
+            video_ratio * 100.0,
+            video_beats,
+            non_gfx_beats
+        ));
+    }
+    let avg_beat_sec = (total_dur_ms as f64 / 1000.0) / n_total;
+    if tl.nodes.len() >= 4 && cartridge.max_clip_ms <= 6000 && avg_beat_sec > 5.5 {
+        let pen = ((avg_beat_sec - 5.5) * 0.45).min(2.0);
+        overall_score = (overall_score - pen).max(0.0);
+        actionable_summary.push(format!(
+            "SLOW PACING WARNING: Avg shot {:.1}s (target 2.5-4.5s).",
+            avg_beat_sec
+        ));
+    }
+
+    let mut grade = grade_for_score(overall_score);
+    if non_gfx_beats >= 4 {
+        if video_ratio < 0.25 && matches!(grade.as_str(), "S+" | "S" | "A" | "B") {
+            grade = "C".into();
+        } else if video_ratio < 0.45 && matches!(grade.as_str(), "S+" | "S" | "A") {
+            grade = "B".into();
+        }
+    }
+
     TimelineCritiqueReport {
         project_name: tl.project_name.clone(),
         total_beats: tl.nodes.len(),
         threshold,
         overall_score,
-        grade: grade_for_score(overall_score),
+        grade,
         avg_entity_score: avg_e,
         avg_cleanliness_score: avg_c,
         avg_pacing_score: avg_p,
@@ -587,13 +716,14 @@ mod tests {
             transcript: "".into(), action_caption: "".into(), phash: "0".into(), clean: !lip_flap,
             tags: vec!["char_01".into()], embedding: vec![1.0], thumb_path: "".into(), crop_zoom: 1.0,
             has_corner_bug: false, letterbox_ratio: 0.0, scene_id: "".into(), characters: vec![],
-            dense_labels: vec![], virtual_url: None,
+            dense_labels: vec![], virtual_url: None, scene_card: None, ..Default::default()
         };
 
         let vault = VaultStore {
             topic: "t".into(),
             model_id: "m".into(),
             atoms: vec![mk_atom("dirty_talker", true), mk_atom("clean_broll", false)],
+            ..Default::default()
         };
         let mut tl = SolvedTimeline {
             project_name: "CriticTest".into(), video_title: "CriticTest".into(),
@@ -610,13 +740,14 @@ mod tests {
                         required_source_id: None, required_scope: Some("char_01".into()),
                         required_phase: Some("then".into()), quote_keywords: vec![],
                         required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
-                        dense_2fps_action: false, narrative_arc: None,
+                        dense_2fps_action: false, narrative_arc: None, ..Default::default()
                     },
                     chosen_atom_id: Some("dirty_talker".into()),
                     top_candidates: vec![
                         CandidatePick { atom_id: "dirty_talker".into(), score: 10.0, reason: "SigLIP=0.1100".into() },
                         CandidatePick { atom_id: "clean_broll".into(), score: 9.8, reason: "SigLIP=0.1120".into() },
                     ],
+                    ..Default::default()
                 },
                 SolvedNode {
                     node: StoryNode {
@@ -628,17 +759,20 @@ mod tests {
                         required_source_id: None, required_scope: Some("char_01".into()),
                         required_phase: Some("then".into()), quote_keywords: vec![],
                         required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
-                        dense_2fps_action: false, narrative_arc: None,
+                        dense_2fps_action: false, narrative_arc: None, ..Default::default()
                     },
                     chosen_atom_id: Some("dirty_talker".into()), // simulate dirty weak second beat too
                     top_candidates: vec![],
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu","max_clip_ms":4500}"#).unwrap();
         let mut gfx = MotionGfxPlan {
             project_name: "CriticTest".into(),
             punch_ins: vec![], kinetic_callouts: vec![], split_screens: vec![], newspaper_cards: vec![],
+            html_overlays: vec![],
             stats: GfxStats { total_punch_ins: 0, total_kinetic_callouts: 0, total_split_screens: 0, total_newspaper_cards: 0, visual_interrupts_per_min: 0.0 },
         };
 
@@ -648,5 +782,100 @@ mod tests {
         assert!(rep.overall_score > rep.score_before_refine);
         assert_eq!(gfx.punch_ins.len(), 1);
         assert!(rep.to_markdown().contains("Critic-Refiner Audit Report"));
+    }
+
+    #[test]
+    fn critic_penalizes_chaotic_backward_jumps_and_missing_story_bible() {
+        let mk_long_atom = |id: &str, start_ms: u64| MediaAtom {
+            atom_id: id.into(), source_id: "movie_full".into(), source_title: "Movie".into(), uri: "m.mp4".into(),
+            kind: "video".into(), phase: "then".into(), start_ms, end_ms: start_ms + 3500, width: 1920, height: 1080,
+            luma: 0.45, motion_energy: 0.08, shot_size: ShotSize::MS, has_lip_flap: false,
+            transcript: "".into(), action_caption: "".into(), phash: id.into(), clean: true,
+            tags: vec![], embedding: vec![1.0], thumb_path: "".into(), crop_zoom: 1.0,
+            has_corner_bug: false, letterbox_ratio: 0.0, scene_id: "".into(), characters: vec![],
+            dense_labels: vec![], virtual_url: None, scene_card: None, ..Default::default()
+        };
+        let vault = VaultStore {
+            topic: "recap".into(),
+            model_id: "m".into(),
+            atoms: vec![mk_long_atom("late_min105", 6_300_000), mk_long_atom("early_min11", 660_000)],
+            ..Default::default()
+        };
+        let mut tl = SolvedTimeline {
+            project_name: "BlindCut".into(), video_title: "BlindCut".into(),
+            cartridge_name: "phephim_recap".into(), voice_path: "".into(), srt_path: "".into(),
+            bgm_path: "".into(), watermark_label: "".into(),
+            nodes: vec![
+                SolvedNode {
+                    node: StoryNode {
+                        id: 1, start_ms: 0, end_ms: 3500,
+                        narration: "Act 1 scene".into(), visual_cue: "office".into(),
+                        tier: BeatTier::Broll, media_mode: MediaMode::Film, mood: Mood::Tense,
+                        is_hook: false, ..Default::default()
+                    },
+                    chosen_atom_id: Some("late_min105".into()),
+                    top_candidates: vec![CandidatePick { atom_id: "late_min105".into(), score: 10.0, reason: "SigLIP=0.1100".into() }],
+                    ..Default::default()
+                },
+                SolvedNode {
+                    node: StoryNode {
+                        id: 2, start_ms: 3500, end_ms: 7000,
+                        narration: "Next beat".into(), visual_cue: "street".into(),
+                        tier: BeatTier::Broll, media_mode: MediaMode::Film, mood: Mood::Tense,
+                        is_hook: false, ..Default::default()
+                    },
+                    chosen_atom_id: Some("early_min11".into()),
+                    top_candidates: vec![CandidatePick { atom_id: "early_min11".into(), score: 10.0, reason: "SigLIP=0.1100".into() }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"phephim_recap","chronological_weight":4.5,"max_clip_ms":4400}"#).unwrap();
+        let rep = critique_and_refine(&mut tl, &vault, &spec, None, None, 9.2, false);
+        assert!(rep.actionable_summary.iter().any(|s| s.contains("without Story Bible")));
+        assert!(rep.actionable_summary.iter().any(|s| s.contains("narrative_backward_jumps=1")));
+        assert!(rep.weak_beats.iter().any(|w| w.issues.iter().any(|i| i == "narrative_backward_jump")));
+    }
+
+    #[test]
+    fn critic_rejects_slow_static_slideshow_as_grade_c_or_lower() {
+        let mk_photo = |id: &str| MediaAtom {
+            atom_id: id.into(), source_id: id.into(), source_title: id.into(), uri: format!("{id}.jpg"),
+            kind: "photo".into(), phase: "now".into(), start_ms: 0, end_ms: 0, width: 1920, height: 1080,
+            luma: 0.5, motion_energy: 0.0, shot_size: ShotSize::WS, has_lip_flap: false,
+            transcript: "".into(), action_caption: "".into(), phash: id.into(), clean: true,
+            tags: vec![], embedding: vec![1.0], thumb_path: "".into(), crop_zoom: 1.0,
+            has_corner_bug: false, letterbox_ratio: 0.0, scene_id: "s1".into(), characters: vec![],
+            dense_labels: vec![], virtual_url: None, scene_card: None, ..Default::default()
+        };
+        let nodes: Vec<SolvedNode> = (1..=6)
+            .map(|i| SolvedNode {
+                node: StoryNode {
+                    id: i, start_ms: (i as u64 - 1) * 8500, end_ms: (i as u64) * 8500,
+                    narration: "Slow static slide".into(), visual_cue: "plane".into(),
+                    tier: BeatTier::Hero, media_mode: MediaMode::Auto, mood: Mood::Tense,
+                    ..Default::default()
+                },
+                chosen_atom_id: Some(format!("p{i}")),
+                top_candidates: vec![CandidatePick { atom_id: format!("p{i}"), score: 10.0, reason: "SigLIP=0.1400".into() }],
+                ..Default::default()
+            })
+            .collect();
+        let vault = VaultStore {
+            topic: "doc".into(), model_id: "m".into(),
+            atoms: (1..=6).map(|i| mk_photo(&format!("p{i}"))).collect(),
+            ..Default::default()
+        };
+        let mut tl = SolvedTimeline {
+            project_name: "SlideshowFail".into(), video_title: "SlideshowFail".into(),
+            cartridge_name: "top15_docu".into(), nodes, ..Default::default()
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu","max_clip_ms":4500}"#).unwrap();
+        let rep = critique_and_refine(&mut tl, &vault, &spec, None, None, 8.5, false);
+        assert!(rep.overall_score < 7.4, "Expected slideshow score < 7.4, got {}", rep.overall_score);
+        assert!(matches!(rep.grade.as_str(), "C" | "D"), "Expected C or D grade, got {}", rep.grade);
+        assert!(rep.actionable_summary.iter().any(|s| s.contains("SLIDESHOW WARNING")));
+        assert!(rep.actionable_summary.iter().any(|s| s.contains("SLOW PACING WARNING")));
     }
 }

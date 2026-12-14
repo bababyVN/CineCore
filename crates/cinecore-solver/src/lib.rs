@@ -1,7 +1,7 @@
 use anyhow::Result;
 use cinecore_ir::{
-    BeatTier, CandidatePick, CartridgeSpec, DirectorBlueprint, MediaAtom, MediaMode, Mood,
-    ShotSize, SolvedNode, SolvedTimeline, StoryNode, VaultStore,
+    BeatTier, CandidatePick, CartridgeSpec, DirectorBlueprint, DirectorIntent, MediaAtom,
+    MediaMode, Mood, ShotSize, SolvedNode, SolvedTimeline, StoryNode, VaultStore, VideoDigest,
 };
 use std::collections::HashSet;
 
@@ -32,21 +32,126 @@ fn word_set(s: &str) -> HashSet<String> {
 
 fn motion_mood_score(mood: Mood, motion: f32) -> f64 {
     match mood {
-        Mood::Reflective | Mood::Nostalgic | Mood::Warm => (1.0 - (motion as f64 * 4.5).min(1.0)).max(0.0),
-        Mood::Tense | Mood::Action => (motion as f64 * 5.0).min(1.0),
-        Mood::Neutral => 0.4,
+        Mood::Reflective | Mood::Nostalgic | Mood::Warm | Mood::Sad => {
+            (1.0 - (motion as f64 * 4.5).min(1.0)).max(0.0)
+        }
+        Mood::Tense | Mood::Action | Mood::Upbeat => (motion as f64 * 5.0).min(1.0),
+        Mood::Neutral | Mood::Funny | Mood::Curious => 0.4,
     }
 }
 
-/// Score one StoryNode against one MediaAtom using CartridgeSpec rules.
+fn mood_vibe_affinity(mood: Mood, vibes: &[String]) -> f64 {
+    if vibes.is_empty() {
+        return 0.0;
+    }
+    let has = |keys: &[&str]| {
+        vibes.iter().any(|v| {
+            let vl = v.to_ascii_lowercase();
+            keys.iter().any(|k| vl.contains(k))
+        })
+    };
+    match mood {
+        Mood::Tense => {
+            if has(&["tense", "suspense", "shock", "horror", "dramatic"]) {
+                4.5
+            } else if has(&["funny", "joyful", "absurd"]) {
+                -4.0
+            } else {
+                0.0
+            }
+        }
+        Mood::Sad => {
+            if has(&["sad", "melancholic", "calm", "reflective"]) {
+                4.5
+            } else if has(&["funny", "joyful", "absurd"]) {
+                -4.0
+            } else {
+                0.0
+            }
+        }
+        Mood::Funny => {
+            if has(&["funny", "absurd", "joyful"]) {
+                4.5
+            } else if has(&["sad", "horror", "melancholic", "tense"]) {
+                -4.0
+            } else {
+                0.0
+            }
+        }
+        Mood::Curious => {
+            if has(&["curious", "mysterious", "informative", "tense"]) {
+                4.5
+            } else {
+                0.0
+            }
+        }
+        Mood::Upbeat | Mood::Warm => {
+            if has(&["joyful", "warm", "funny", "calm"]) {
+                4.5
+            } else if has(&["horror", "shock", "sad", "melancholic"]) {
+                -4.0
+            } else {
+                0.0
+            }
+        }
+        Mood::Action => {
+            if has(&["epic", "dramatic", "tense", "shock"]) {
+                4.5
+            } else if has(&["calm", "sad"]) {
+                -2.5
+            } else {
+                0.0
+            }
+        }
+        Mood::Reflective | Mood::Nostalgic => {
+            if has(&["calm", "reflective", "sad", "warm"]) {
+                4.5
+            } else if has(&["shock", "horror", "funny"]) {
+                -3.5
+            } else {
+                0.0
+            }
+        }
+        Mood::Neutral => 0.0,
+    }
+}
+
+/// Score one StoryNode against one MediaAtom using CartridgeSpec rules + optional Whole-Video Digest.
 pub fn score_unary(
     node: &StoryNode,
     node_emb: Option<&[f32]>,
     atom: &MediaAtom,
     cartridge: &CartridgeSpec,
 ) -> Option<(f64, String)> {
+    score_unary_with_digest(node, node_emb, atom, None, cartridge)
+}
+
+/// Full 5D scoring combining SigLIP2 visual similarity, SRT/transcript overlap, VideoDigest whole-source context,
+/// Emotion/Vibe alignment, Footage-Type editorial guardrails, and Camera/Aesthetic quality.
+pub fn score_unary_with_digest(
+    node: &StoryNode,
+    node_emb: Option<&[f32]>,
+    atom: &MediaAtom,
+    digest: Option<&VideoDigest>,
+    cartridge: &CartridgeSpec,
+) -> Option<(f64, String)> {
     if !atom.clean {
         return None;
+    }
+    if let Some(pin) = &node.pinned_atom_id {
+        if &atom.atom_id != pin {
+            return None;
+        }
+        let sim = node_emb.map(|ne| cosine_sim(ne, &atom.embedding) as f64).unwrap_or(0.0);
+        let reason = format!(
+            "SigLIP={:.3} | {:?} | motion={:.3}{} | {} | LLM_PINNED",
+            sim,
+            atom.shot_size,
+            atom.motion_energy,
+            if atom.has_lip_flap { " | speech" } else { " | no-speech" },
+            atom.source_id
+        );
+        return Some((1000.0 + sim * 10.0, reason));
     }
     if !atom.is_photo() && atom.width > 0 && atom.width < cartridge.min_width {
         return None;
@@ -85,16 +190,45 @@ pub fn score_unary(
 
     let mut score = 0.0f64;
 
-    // 1. SigLIP2-So400m temporal mean-pooled cosine similarity
-    let sim = node_emb.map(|ne| cosine_sim(ne, &atom.embedding) as f64).unwrap_or(0.0);
-    score += sim * cartridge.semantic_weight;
+    // 1. 3-Vector Hybrid Recall: v_visual + neighbor v_temporal + calibrated v_story
+    let vis_sim = node_emb.map(|ne| cosine_sim(ne, &atom.embedding) as f64).unwrap_or(0.0);
+    let sim = vis_sim;
+    let has_emb = node_emb.is_some() && !atom.embedding.is_empty();
+    let visually_grounded = !has_emb || vis_sim >= 0.065;
+    let temp_sim = if has_emb && !atom.temporal_embedding.is_empty() {
+        node_emb.map(|ne| cosine_sim(ne, &atom.temporal_embedding) as f64).unwrap_or(vis_sim)
+    } else {
+        vis_sim
+    };
+    let visual_temporal_sim = 0.70 * vis_sim + 0.30 * temp_sim;
+    let story_bonus = if has_emb && visually_grounded && !atom.story_embedding.is_empty() {
+        let story_raw = node_emb.map(|ne| cosine_sim(ne, &atom.story_embedding) as f64).unwrap_or(0.0);
+        let story_aligned = ((story_raw - 0.55) / 0.35).clamp(0.0, 1.0) * 0.14;
+        story_aligned * (cartridge.semantic_weight * 0.65)
+    } else {
+        0.0
+    };
+    score += visual_temporal_sim * (cartridge.semantic_weight * 1.5) + story_bonus;
+    if has_emb && node.required_scene_id.is_none() && node.required_source_id.is_none() {
+        if vis_sim < 0.02 {
+            score -= 22.0;
+        } else if vis_sim < 0.05 {
+            score -= 12.0;
+        } else if vis_sim < 0.08 {
+            score -= 5.0;
+        }
+    }
 
-    // 1b. Soft Scene & Character affinity (CineCore 2.0)
+    // 1b. Soft Scene & Character affinity (soft guide, never a visual prison)
     if !node.preferred_scene_ids.is_empty() {
         if !atom.scene_id.is_empty() && node.preferred_scene_ids.iter().any(|s| s == &atom.scene_id) {
-            score += 14.0;
+            if visually_grounded || sim >= 0.055 {
+                score += 6.5;
+            } else {
+                score += 1.0;
+            }
         } else {
-            score -= 6.0;
+            score -= 2.0;
         }
     }
     if !node.required_characters.is_empty() {
@@ -114,16 +248,19 @@ pub fn score_unary(
         }
     }
 
-    // 2. Whisper/SRT transcript + LLM action caption + 2fps dense labels
+    // 2. Whisper/SRT per-atom transcript + capped scene-level caption overlap
     let cue_words = word_set(&format!("{} {}", node.effective_cue(), node.quote_keywords.join(" ")));
-    let transcript_words = word_set(&format!(
-        "{} {} {}",
+    let spoken_words = word_set(&format!(
+        "{} {}",
         atom.transcript,
-        atom.action_caption,
         atom.dense_labels.join(" ")
     ));
-    let transcript_overlap = cue_words.intersection(&transcript_words).count() as f64;
-    score += transcript_overlap * cartridge.transcript_weight;
+    let transcript_overlap = cue_words.intersection(&spoken_words).count() as f64;
+    score += (transcript_overlap * cartridge.transcript_weight).min(6.0);
+
+    let caption_words = word_set(&atom.action_caption);
+    let caption_overlap = cue_words.intersection(&caption_words).count() as f64;
+    score += (caption_overlap * (cartridge.transcript_weight * 0.45)).min(3.0);
 
     let meta_words = word_set(&format!("{} {}", atom.source_title, atom.tags.join(" ")));
     let meta_overlap = (cue_words.intersection(&meta_words).count() as f64).min(2.0);
@@ -133,10 +270,10 @@ pub fn score_unary(
     let m_fit = motion_mood_score(node.mood, atom.motion_energy);
     score += m_fit * cartridge.motion_match_weight;
 
-    // 4. Lip-flap rule: forbid talking-head lip-flap on BROLL, reward it on QUOTE
+    // 4. Lip-flap rule: avoid talking heads on B-roll when clean non-talking visuals exist
     match node.tier {
         BeatTier::Broll if cartridge.forbid_lip_flap_on_broll && atom.has_lip_flap => {
-            score -= 8.0;
+            score -= 4.2;
         }
         BeatTier::Quote if atom.has_lip_flap => {
             score += 5.0;
@@ -155,9 +292,122 @@ pub fn score_unary(
         score += 2.0;
     }
 
-    // 6. Clean frame preference: gently break ties against clips with corner TV/channel bugs
+    // 6. Clean frame & moving footage preference
     if atom.has_corner_bug {
         score -= 0.35;
+    }
+    if node.media_mode == MediaMode::Auto {
+        if !atom.is_photo() {
+            score += 2.2;
+        } else if node.duration_ms() > 7500 {
+            score -= 3.0;
+        } else if node.duration_ms() > 5000 {
+            score -= 1.8;
+        }
+    }
+
+    // 7. CineCore 5.0 5-Dimensional SceneCard + Whole-Video Digest + Emotion + Footage-Type Scoring
+    let mut intent_tag = String::new();
+    let mut ctx_blob = String::new();
+    if let Some(dg) = digest {
+        ctx_blob.push_str(&dg.title);
+        ctx_blob.push(' ');
+        ctx_blob.push_str(&dg.summary_transcript);
+        ctx_blob.push(' ');
+        ctx_blob.push_str(&dg.key_topics.join(" "));
+        ctx_blob.push(' ');
+    }
+    if let Some(card) = &atom.scene_card {
+        ctx_blob.push_str(&card.literal_action);
+        ctx_blob.push(' ');
+        ctx_blob.push_str(&card.composition);
+        ctx_blob.push(' ');
+        ctx_blob.push_str(&card.lighting_mood);
+
+        if node.intent != DirectorIntent::StandardBroll
+            && card.best_for_intents.contains(&node.intent)
+        {
+            intent_tag = " | IntentMatch".to_string();
+            if visually_grounded {
+                score += if card.auto_inferred { 2.0 } else { 12.0 };
+            }
+        }
+        if !node.target_color_mood.is_empty()
+            && card.color_mood.eq_ignore_ascii_case(&node.target_color_mood)
+            && visually_grounded
+        {
+            score += if card.auto_inferred { 1.5 } else { 5.0 };
+        }
+        if card.vlm_verified_clean && !card.auto_inferred && visually_grounded {
+            score += 6.0;
+        }
+        if visually_grounded && card.aesthetic_score > 0.0 {
+            let aes_w = if card.auto_inferred { 0.15 } else { 0.60 };
+            score += (card.aesthetic_score.clamp(0.0, 10.0) as f64) * aes_w;
+        }
+
+        // 7b. Emotion / Vibe alignment (penalties always active, positive bonus gated on visual grounding)
+        let emo_w = if card.auto_inferred { 0.30 } else { 1.0 };
+        let raw_emo = mood_vibe_affinity(node.mood, &card.vibes);
+        if raw_emo < 0.0 || visually_grounded {
+            score += raw_emo * emo_w;
+        }
+
+        // 7c. Footage-Type editorial guardrails
+        let ft = card.footage_type.as_str();
+        match ft {
+            "behind_the_scenes" => {
+                let wants_bts = ["behind", "making", "crew", "filming"]
+                    .iter()
+                    .any(|w| cue_words.contains(*w));
+                if !wants_bts {
+                    score -= 6.0;
+                }
+            }
+            "gameplay_or_cgi" => {
+                let wants_game = ["game", "cgi", "3d", "animation"]
+                    .iter()
+                    .any(|w| cue_words.contains(*w));
+                if !wants_game {
+                    score -= 8.0;
+                }
+            }
+            "text_heavy_slide" => {
+                if node.intent != DirectorIntent::ExplainerStory {
+                    score -= 4.5;
+                }
+            }
+            "cinematic_film" | "documentary_real" => {
+                if visually_grounded {
+                    score += 1.0;
+                }
+            }
+            "interview_talking" if node.tier == BeatTier::Quote => {
+                score += 3.0;
+            }
+            _ => {}
+        }
+
+        if let Some(pv) = card.vibes.first() {
+            intent_tag.push_str(&format!(" | {pv}"));
+        }
+        if !ft.is_empty() {
+            intent_tag.push_str(&format!(" | {ft}"));
+        }
+    }
+    if visually_grounded && !ctx_blob.trim().is_empty() {
+        let ctx_words = word_set(&ctx_blob);
+        let ctx_overlap = cue_words.intersection(&ctx_words).count() as f64;
+        score += (ctx_overlap * 0.65).min(2.5);
+    }
+
+    // Penalize short atoms that would bleed heavily past shot boundaries into adjacent clips
+    if !atom.is_photo() && atom.duration_ms() > 0 && atom.duration_ms() + 400 < node.duration_ms() {
+        if atom.duration_ms() * 2 < node.duration_ms() {
+            score -= 2.4;
+        } else if atom.duration_ms() * 10 < node.duration_ms() * 7 {
+            score -= 1.2;
+        }
     }
 
     let scene_tag = if atom.scene_id.is_empty() {
@@ -166,13 +416,14 @@ pub fn score_unary(
         format!(" | {}", atom.scene_id)
     };
     let reason = format!(
-        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}",
+        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}{}",
         sim,
         atom.shot_size,
         atom.motion_energy,
         if atom.has_lip_flap { " | speech" } else { " | no-speech" },
         atom.source_id,
-        scene_tag
+        scene_tag,
+        intent_tag
     );
     Some((score, reason))
 }
@@ -195,6 +446,13 @@ fn transition_penalty(
     }
 
     let same_scene = !prev.scene_id.is_empty() && prev.scene_id == cur.scene_id;
+    let same_block = match (
+        prev_node.and_then(|n| n.visual_block_id.as_deref()),
+        cur_node.visual_block_id.as_deref(),
+    ) {
+        (Some(a), Some(b)) if !a.is_empty() && a == b => true,
+        _ => false,
+    };
     let same_arc = match (
         prev_node.and_then(|n| n.narrative_arc.as_deref()),
         cur_node.narrative_arc.as_deref(),
@@ -206,37 +464,59 @@ fn transition_penalty(
     if same_scene {
         // Inside a locked narrative scene: reward chronological progression & WS->MS->CU cinema grammar
         if cur.start_ms >= prev.start_ms {
-            pen -= 5.5;
+            pen -= 2.5;
         } else {
             pen += 10.0;
+        }
+        if same_block {
+            pen -= 1.5;
         }
         match (prev.shot_size, cur.shot_size) {
             (ShotSize::WS, ShotSize::MS) | (ShotSize::MS, ShotSize::CU) => pen -= 1.5,
             _ => {}
         }
     } else {
+        if same_block
+            && cur_node.required_source_id.is_none()
+            && cur_node.required_scene_id.is_none()
+        {
+            // Gentle continuity guide without overpowering strong visual matches
+            if cur.source_id == prev.source_id {
+                if cur.start_ms >= prev.start_ms {
+                    pen -= 1.5;
+                } else {
+                    pen += 8.0;
+                }
+            } else {
+                pen += 3.2;
+            }
+        }
         if same_arc && cur_node.required_scene_id.is_none() {
             // Opt-in sequential storytelling arc: prefer forward movement, penalize jumping backward in plot time
             if cur.source_id == prev.source_id {
                 if cur.start_ms >= prev.start_ms {
-                    pen -= 4.0;
+                    pen -= 3.0;
                 } else {
-                    pen += 14.0;
+                    pen += 12.0;
                 }
             } else if cur.source_id > prev.source_id {
-                pen -= 2.0;
+                pen -= 1.5;
             } else {
                 pen += 16.0;
             }
         }
         if prev.source_id == cur.source_id {
-            // Outside locked scenes, penalize consecutive shots from the same source video within 15s
-            if !same_arc {
+            // Outside locked scenes/visual blocks, penalize consecutive shots from the same source video within 15s
+            if !same_arc && !same_block {
                 if prev.is_photo() || prev.start_ms.abs_diff(cur.start_ms) < 15_000 {
                     pen += cartridge.same_source_penalty;
                 } else {
                     pen += cartridge.same_source_penalty * 0.35;
                 }
+            }
+            if !same_arc && !prev.is_photo() && !cur.is_photo() && cur.start_ms < prev.start_ms {
+                let rewind_ms = prev.start_ms.saturating_sub(cur.start_ms);
+                pen += if rewind_ms < 45_000 { 7.5 } else { 4.5 };
             }
             if cartridge.chronological_weight > 0.0 && !same_arc {
                 if cur.start_ms >= prev.start_ms {
@@ -252,7 +532,44 @@ fn transition_penalty(
     if (prev.luma - cur.luma).abs() > 0.35 {
         pen += cartridge.luma_jump_penalty;
     }
+
+    // CineCore 4.0: SceneCard Color Continuity + 5D Framing Flow
+    if let (Some(pc), Some(cc)) = (&prev.scene_card, &cur.scene_card) {
+        if matches!(pc.composition.as_str(), "aerial_drone" | "wide_establishing")
+            && matches!(cc.composition.as_str(), "medium_shot" | "portrait_closeup")
+        {
+            pen -= 1.0;
+        }
+        if matches!(pc.footage_type.as_str(), "screen_graphic" | "behind_the_scenes")
+            && pc.footage_type == cc.footage_type
+        {
+            pen += 2.0;
+        }
+    }
+    let same_section = cur_node.section_number.is_some()
+        && prev_node.and_then(|p| p.section_number) == cur_node.section_number;
+    if same_section {
+        if let (Some(pc), Some(cc)) = (&prev.scene_card, &cur.scene_card) {
+            if !pc.color_mood.is_empty() && !cc.color_mood.is_empty() {
+                if pc.color_mood.eq_ignore_ascii_case(&cc.color_mood) {
+                    pen -= 3.0;
+                } else {
+                    let clash = (pc.color_mood.eq_ignore_ascii_case("moody_dark")
+                        && cc.color_mood.eq_ignore_ascii_case("vibrant_bright"))
+                        || (pc.color_mood.eq_ignore_ascii_case("vibrant_bright")
+                            && cc.color_mood.eq_ignore_ascii_case("moody_dark"));
+                    if clash && cur_node.intent != DirectorIntent::ComedyPunchline {
+                        pen += 2.5;
+                    }
+                }
+            }
+        }
+    }
     pen
+}
+
+fn ranges_overlap_ms(a0: u64, a1: u64, b0: u64, b1: u64, margin_ms: u64) -> bool {
+    a0 < b1.saturating_add(margin_ms) && b0 < a1.saturating_add(margin_ms)
 }
 
 #[derive(Clone)]
@@ -261,6 +578,7 @@ struct BeamState {
     picks: Vec<Option<usize>>,
     used_atoms: HashSet<usize>,
     used_phashes: Vec<String>,
+    used_ranges: Vec<(String, u64, u64)>,
 }
 
 /// Global Beam Search Sequence Solver over StoryNodes (enforces ZeroRepeat, Hero strictness, and smooth continuity).
@@ -281,11 +599,13 @@ pub fn solve_sequence(
             .iter()
             .enumerate()
             .filter_map(|(a_idx, atom)| {
-                score_unary(node, emb, atom, cartridge).map(|(sc, r)| (a_idx, sc, r))
+                let dg = vault.video_digests.get(&atom.source_id);
+                score_unary_with_digest(node, emb, atom, dg, cartridge).map(|(sc, r)| (a_idx, sc, r))
             })
             .collect();
         cands.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        cands.truncate(40);
+        let cand_cap = bp.nodes.len().clamp(80, 200);
+        cands.truncate(cand_cap);
         node_cands.push(cands);
     }
 
@@ -294,6 +614,7 @@ pub fn solve_sequence(
         picks: Vec::with_capacity(bp.nodes.len()),
         used_atoms: HashSet::new(),
         used_phashes: Vec::new(),
+        used_ranges: Vec::new(),
     }];
 
     for (n_idx, cands) in node_cands.iter().enumerate() {
@@ -313,6 +634,17 @@ pub fn solve_sequence(
                 if !atom.phash.is_empty() && state.used_phashes.iter().any(|ph| phash_hamming(ph, &atom.phash) <= 3) {
                     continue;
                 }
+                let play_start = atom.start_ms;
+                let play_end = atom
+                    .start_ms
+                    .saturating_add(cur_node.duration_ms().max(atom.duration_ms()).max(500));
+                if !atom.is_photo()
+                    && state.used_ranges.iter().any(|(sid, u0, u1)| {
+                        sid == &atom.source_id && ranges_overlap_ms(play_start, play_end, *u0, *u1, 250)
+                    })
+                {
+                    continue;
+                }
                 let pen = prev_atom
                     .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
                     .unwrap_or(0.0);
@@ -323,27 +655,50 @@ pub fn solve_sequence(
                 if !atom.phash.is_empty() {
                     ns.used_phashes.push(atom.phash.clone());
                 }
+                if !atom.is_photo() {
+                    ns.used_ranges.push((atom.source_id.clone(), play_start, play_end));
+                }
                 next_beam.push(ns);
                 extended = true;
             }
 
             if !extended {
-                // Retry without pHash strictness if candidate pool is very tight, still enforcing unique atom_id
-                for &(a_idx, u_score, _) in cands {
-                    if state.used_atoms.contains(&a_idx) {
-                        continue;
+                // Retry relaxing pHash first while still enforcing zero source range overlap, then relax overlap only if pool is exhausted
+                for allow_overlap in [false, true] {
+                    if extended {
+                        break;
                     }
-                    let atom = &vault.atoms[a_idx];
-                    let pen = prev_atom
-                        .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
-                        .unwrap_or(0.0);
-                    let mut ns = state.clone();
-                    ns.score += u_score - pen;
-                    ns.picks.push(Some(a_idx));
-                    ns.used_atoms.insert(a_idx);
-                    next_beam.push(ns);
-                    extended = true;
-                    break;
+                    for &(a_idx, u_score, _) in cands {
+                        if state.used_atoms.contains(&a_idx) {
+                            continue;
+                        }
+                        let atom = &vault.atoms[a_idx];
+                        let play_start = atom.start_ms;
+                        let play_end = atom
+                            .start_ms
+                            .saturating_add(cur_node.duration_ms().max(atom.duration_ms()).max(500));
+                        if !allow_overlap
+                            && !atom.is_photo()
+                            && state.used_ranges.iter().any(|(sid, u0, u1)| {
+                                sid == &atom.source_id && ranges_overlap_ms(play_start, play_end, *u0, *u1, 250)
+                            })
+                        {
+                            continue;
+                        }
+                        let pen = prev_atom
+                            .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
+                            .unwrap_or(0.0);
+                        let mut ns = state.clone();
+                        ns.score += u_score - pen;
+                        ns.picks.push(Some(a_idx));
+                        ns.used_atoms.insert(a_idx);
+                        if !atom.is_photo() {
+                            ns.used_ranges.push((atom.source_id.clone(), play_start, play_end));
+                        }
+                        next_beam.push(ns);
+                        extended = true;
+                        break;
+                    }
                 }
             }
 
@@ -370,10 +725,11 @@ pub fn solve_sequence(
         let mut top3: Vec<CandidatePick> = Vec::new();
         if let Some(ci) = chosen_idx {
             let ca = &vault.atoms[ci];
-            let (_, reason) = score_unary(
+            let (_, reason) = score_unary_with_digest(
                 node,
                 node_embeddings.and_then(|v| v.get(idx)).map(Vec::as_slice),
                 ca,
+                vault.video_digests.get(&ca.source_id),
                 cartridge,
             )
             .unwrap_or((0.0, "selected".into()));
@@ -397,10 +753,33 @@ pub fn solve_sequence(
             }
         }
 
+        let mut needs_refill = false;
+        let mut refill_reason = String::new();
+        if node.channel.eq_ignore_ascii_case("gfx") {
+            needs_refill = false;
+            refill_reason = "channel=gfx".to_string();
+        } else if node.pinned_atom_id.is_some() && chosen_idx.is_some() {
+            needs_refill = false;
+            refill_reason = "llm_pinned".to_string();
+        } else if let Some(ci) = chosen_idx {
+            if let Some(ne) = node_embeddings.and_then(|v| v.get(idx)) {
+                let csim = cosine_sim(ne, &vault.atoms[ci].embedding) as f64;
+                if (node.required_scene_id.is_none() && csim < 0.105) || csim < 0.055 {
+                    needs_refill = true;
+                    refill_reason = format!("below_match_floor (SigLIP={csim:.3} < 0.105)");
+                }
+            }
+        } else {
+            needs_refill = true;
+            refill_reason = "no_clean_candidate".to_string();
+        }
+
         solved_nodes.push(SolvedNode {
             node: node.clone(),
             chosen_atom_id: chosen_id,
             top_candidates: top3,
+            needs_refill,
+            refill_reason,
         });
     }
 
@@ -411,9 +790,148 @@ pub fn solve_sequence(
         voice_path: bp.voice_path.clone(),
         srt_path: bp.srt_path.clone(),
         bgm_path: bp.bgm_path.clone(),
+        bgm_by_mood: bp.bgm_by_mood.clone(),
         watermark_label: bp.watermark_label.clone(),
         nodes: solved_nodes,
     })
+}
+
+#[derive(Debug, Clone)]
+pub struct ShotChainSuggestion {
+    pub start_beat_id: usize,
+    pub beat_ids: Vec<usize>,
+    pub atom_ids: Vec<String>,
+    pub event_arc_id: String,
+    pub source_id: String,
+    pub summary: String,
+}
+
+/// Detect contiguous Shot-Chains (a_0 -> next_atom_id -> a_1...) across consecutive beats
+/// so the Director LLM can lock multi-beat continuous event sequences inside the same EventArc.
+pub fn detect_shot_chains(
+    beats: &[SolvedNode],
+    vault: &VaultStore,
+    min_len: usize,
+) -> Vec<ShotChainSuggestion> {
+    use std::collections::HashMap;
+    let atom_map: HashMap<&str, &MediaAtom> =
+        vault.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
+    let req_len = min_len.max(2);
+    let mut chains = Vec::new();
+    let mut i = 0usize;
+
+    while i + 1 < beats.len() {
+        if beats[i].node.channel.eq_ignore_ascii_case("gfx") {
+            i += 1;
+            continue;
+        }
+        let mut best_chain: Option<(Vec<usize>, Vec<String>, String, String, String)> = None;
+        for cand in beats[i].top_candidates.iter().take(5) {
+            let Some(&start_atom) = atom_map.get(cand.atom_id.as_str()) else {
+                continue;
+            };
+            if start_atom.event_arc_id.is_empty() || start_atom.is_photo() {
+                continue;
+            }
+            let mut beat_ids = vec![beats[i].node.id];
+            let mut atom_ids = vec![start_atom.atom_id.clone()];
+            let mut cur_atom = start_atom;
+            let mut j = i + 1;
+
+            while j < beats.len() {
+                if beats[j].node.channel.eq_ignore_ascii_case("gfx") {
+                    break;
+                }
+                let next_cands: HashSet<&str> = beats[j]
+                    .top_candidates
+                    .iter()
+                    .take(5)
+                    .map(|c| c.atom_id.as_str())
+                    .collect();
+
+                let mut matched_next: Option<&MediaAtom> = None;
+                if let Some(nxt_id) = cur_atom.next_atom_id.as_deref() {
+                    if let Some(&na) = atom_map.get(nxt_id) {
+                        if next_cands.contains(nxt_id)
+                            || na.event_arc_id == cur_atom.event_arc_id
+                                && (cur_atom.next_atom_id.as_deref() == Some(nxt_id))
+                                && beats[j].top_candidates.iter().take(5).any(|c| {
+                                    atom_map
+                                        .get(c.atom_id.as_str())
+                                        .map(|a| {
+                                            a.source_id == cur_atom.source_id
+                                                && a.event_arc_id == cur_atom.event_arc_id
+                                                && a.start_ms >= cur_atom.start_ms
+                                        })
+                                        .unwrap_or(false)
+                                })
+                        {
+                            // Prefer exact candidate if inside top-5, otherwise exact forward atom in same arc
+                            matched_next = beats[j]
+                                .top_candidates
+                                .iter()
+                                .take(5)
+                                .filter_map(|c| atom_map.get(c.atom_id.as_str()).copied())
+                                .find(|a| {
+                                    a.atom_id == nxt_id
+                                        || (a.source_id == cur_atom.source_id
+                                            && a.event_arc_id == cur_atom.event_arc_id
+                                            && a.start_ms > cur_atom.start_ms
+                                            && a.start_ms.saturating_sub(cur_atom.end_ms) <= 12_000)
+                                })
+                                .or(Some(na));
+                        }
+                    }
+                }
+
+                if let Some(mn) = matched_next {
+                    beat_ids.push(beats[j].node.id);
+                    atom_ids.push(mn.atom_id.clone());
+                    cur_atom = mn;
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+
+            if beat_ids.len() >= req_len {
+                let replace = best_chain
+                    .as_ref()
+                    .map(|b| beat_ids.len() > b.0.len())
+                    .unwrap_or(true);
+                if replace {
+                    let sum = if !start_atom.context_text.is_empty() {
+                        start_atom.context_text.chars().take(100).collect()
+                    } else {
+                        start_atom.source_title.chars().take(100).collect()
+                    };
+                    best_chain = Some((
+                        beat_ids,
+                        atom_ids,
+                        start_atom.event_arc_id.clone(),
+                        start_atom.source_id.clone(),
+                        sum,
+                    ));
+                }
+            }
+        }
+
+        if let Some((beat_ids, atom_ids, event_arc_id, source_id, summary)) = best_chain {
+            let adv = beat_ids.len();
+            chains.push(ShotChainSuggestion {
+                start_beat_id: beat_ids[0],
+                beat_ids,
+                atom_ids,
+                event_arc_id,
+                source_id,
+                summary,
+            });
+            i += adv;
+        } else {
+            i += 1;
+        }
+    }
+    chains
 }
 
 #[cfg(test)]
@@ -450,6 +968,8 @@ mod tests {
             characters: chars.iter().map(|s| s.to_string()).collect(),
             dense_labels: vec![],
             virtual_url: None,
+            scene_card: None,
+            ..Default::default()
         }
     }
 
@@ -508,6 +1028,7 @@ mod tests {
             required_characters: req_chars.iter().map(|s| s.to_string()).collect(),
             dense_2fps_action: false,
             narrative_arc: None,
+            ..Default::default()
         }
     }
 
@@ -522,6 +1043,7 @@ mod tests {
                 mk_atom("s1_a", "p1", "scene_001", 2_000, 5_000, ShotSize::WS, &["Pan Sheng"]),
                 mk_atom("s2_other", "p2", "scene_002", 20_000, 23_000, ShotSize::WS, &["Anna"]),
             ],
+            ..Default::default()
         };
         let bp = DirectorBlueprint {
             project_name: "p".into(),
@@ -534,6 +1056,7 @@ mod tests {
                 mk_node(1, Some("scene_001"), &["Pan Sheng"]),
                 mk_node(2, Some("scene_001"), &["Pan Sheng"]),
             ],
+            ..Default::default()
         };
         let solved = solve_sequence(&bp, &vault, &cart, None, 4).unwrap();
         assert_eq!(solved.nodes[0].chosen_atom_id.as_deref(), Some("s1_a"));
@@ -584,5 +1107,295 @@ mod tests {
         let free_n2 = mk_node(2, None, &[]);
         let free_pen = transition_penalty(Some(&free_n1), &free_n2, &later_part, &prev_part_back, &cart);
         assert_eq!(free_pen, 0.0);
+    }
+
+    #[test]
+    fn scene_card_intent_affinity_and_color_continuity_work() {
+        use cinecore_ir::SceneCard;
+        let cart = mk_cartridge();
+
+        let mut comedy_node = mk_node(1, None, &[]);
+        comedy_node.section_number = Some(1);
+        comedy_node.intent = DirectorIntent::ComedyPunchline;
+        comedy_node.target_color_mood = "vibrant_bright".into();
+
+        let mut match_atom = mk_atom("m1", "s1", "sc1", 0, 3000, ShotSize::CU, &[]);
+        match_atom.scene_card = Some(SceneCard {
+            literal_action: "cow staring bewildered at camera".into(),
+            vibes: vec!["funny".into(), "awkward".into()],
+            camera_movement: "push_in".into(),
+            color_mood: "vibrant_bright".into(),
+            aesthetic_score: 8.5,
+            vlm_verified_clean: true,
+            best_for_intents: vec![DirectorIntent::ComedyPunchline],
+            ..Default::default()
+        });
+
+        let mut plain_atom = mk_atom("p1", "s2", "sc2", 0, 3000, ShotSize::WS, &[]);
+        plain_atom.scene_card = Some(SceneCard {
+            literal_action: "generic dark mountain".into(),
+            color_mood: "moody_dark".into(),
+            aesthetic_score: 4.0,
+            vlm_verified_clean: false,
+            best_for_intents: vec![DirectorIntent::EmotionalBreathe],
+            ..Default::default()
+        });
+
+        let (sm, rm) = score_unary(&comedy_node, None, &match_atom, &cart).unwrap();
+        let (sp, _) = score_unary(&comedy_node, None, &plain_atom, &cart).unwrap();
+        assert!(rm.contains("IntentMatch"));
+        assert!(sm > sp + 20.0);
+
+        // Inside same section: standard node penalizes dark->bright clash, while ComedyPunchline exempts it
+        let mut std_n2 = mk_node(2, None, &[]);
+        std_n2.section_number = Some(1);
+        let mut prev_n1 = mk_node(1, None, &[]);
+        prev_n1.section_number = Some(1);
+
+        let pen_std = transition_penalty(Some(&prev_n1), &std_n2, &plain_atom, &match_atom, &cart);
+        let pen_comedy = transition_penalty(Some(&prev_n1), &comedy_node, &plain_atom, &match_atom, &cart);
+        assert!(pen_std > pen_comedy + 2.0);
+    }
+
+    #[test]
+    fn solver_uses_5d_emotion_footage_type_and_video_digest_context() {
+        use cinecore_ir::SceneCard;
+        let cart = mk_cartridge();
+
+        let mut tense_node = mk_node(1, None, &[]);
+        tense_node.mood = Mood::Tense;
+        tense_node.visual_cue = "trafficked workers trapped inside cyber scam compound".into();
+
+        // Candidate A: exact right mood, real documentary footage, VideoDigest topic match
+        let mut a_real = mk_atom("real_doc", "yt_scam", "sc1", 0, 4000, ShotSize::MS, &[]);
+        a_real.scene_card = Some(SceneCard {
+            vibes: vec!["tense_suspense".into()],
+            footage_type: "documentary_real".into(),
+            aesthetic_score: 7.0,
+            vlm_verified_clean: true,
+            ..Default::default()
+        });
+        let dg_real = VideoDigest {
+            source_id: "yt_scam".into(),
+            title: "Inside Cyber Scam Compound".into(),
+            summary_transcript: "Workers are trafficked into compounds across the border.".into(),
+            key_topics: vec!["trafficked".into(), "scam".into(), "compound".into()],
+            ..Default::default()
+        };
+
+        // Candidate B: identical visual vector, but joyful behind-the-scenes clip (editorial trap!)
+        let mut a_bts = mk_atom("bts_trap", "yt_bts", "sc2", 0, 4000, ShotSize::MS, &[]);
+        a_bts.scene_card = Some(SceneCard {
+            vibes: vec!["joyful_warm".into()],
+            footage_type: "behind_the_scenes".into(),
+            aesthetic_score: 7.0,
+            vlm_verified_clean: true,
+            ..Default::default()
+        });
+        let dg_bts = VideoDigest {
+            source_id: "yt_bts".into(),
+            title: "Actor Laughing With Camera Crew".into(),
+            ..Default::default()
+        };
+
+        let (s_real, r_real) = score_unary_with_digest(&tense_node, None, &a_real, Some(&dg_real), &cart).unwrap();
+        let (s_bts, _) = score_unary_with_digest(&tense_node, None, &a_bts, Some(&dg_bts), &cart).unwrap();
+        assert!(r_real.contains("tense_suspense"));
+        assert!(r_real.contains("documentary_real"));
+        assert!(s_real > s_bts + 14.0);
+    }
+
+    #[test]
+    fn visual_block_continuity_and_refill_floor_work() {
+        let mut cart = mk_cartridge();
+        cart.same_source_penalty = 2.0;
+
+        // 1. Rebalanced lip-flap (-2.8) must NOT discard a strong visual match (+6.0 advantage)
+        let broll = mk_node(1, None, &[]);
+        let mut strong_speech = mk_atom("strong_talk", "s1", "sc1", 0, 3000, ShotSize::MS, &[]);
+        strong_speech.has_lip_flap = true;
+        strong_speech.embedding = vec![1.0, 0.0];
+        let mut weak_silent = mk_atom("weak_silent", "s2", "sc2", 0, 3000, ShotSize::MS, &[]);
+        weak_silent.has_lip_flap = false;
+        weak_silent.embedding = vec![0.80, 0.0]; // diff = 0.20 * 30.0 = 6.0 > 2.8!
+        let (s_strong, _) = score_unary(&broll, Some(&[1.0, 0.0]), &strong_speech, &cart).unwrap();
+        let (s_weak, _) = score_unary(&broll, Some(&[1.0, 0.0]), &weak_silent, &cart).unwrap();
+        assert!(s_strong > s_weak);
+
+        // 2. VisualBlock keeps two beats inside the same source/scene instead of jumping randomly
+        let mut b1 = mk_node(1, None, &[]);
+        b1.visual_block_id = Some("blk_001".into());
+        let mut b2 = mk_node(2, None, &[]);
+        b2.visual_block_id = Some("blk_001".into());
+
+        let mut a1 = mk_atom("a1", "srcA", "scene_1", 0, 3000, ShotSize::WS, &[]);
+        a1.embedding = vec![1.0, 0.0];
+        let mut a2_same = mk_atom("a2_same", "srcA", "scene_1", 3000, 6000, ShotSize::MS, &[]);
+        a2_same.embedding = vec![0.88, 0.0];
+        let mut a2_jump = mk_atom("a2_jump", "srcB", "scene_9", 0, 3000, ShotSize::MS, &[]);
+        a2_jump.embedding = vec![0.92, 0.0]; // slightly higher raw score, but breaks VisualBlock!
+
+        let pen_stay = transition_penalty(Some(&b1), &b2, &a1, &a2_same, &cart);
+        let pen_jump = transition_penalty(Some(&b1), &b2, &a1, &a2_jump, &cart);
+        assert!(pen_stay < 0.0);
+        assert!(pen_jump > 3.0);
+
+        // 3. min_match_floor sets needs_refill = true when SigLIP < 0.085
+        let mut low_atom = mk_atom("low", "srcL", "scL", 0, 3000, ShotSize::WS, &[]);
+        low_atom.embedding = vec![0.02, 0.99];
+        let vault = VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![low_atom], ..Default::default() };
+        let bp = DirectorBlueprint { project_name: "p".into(), nodes: vec![b1], ..Default::default() };
+        let solved = solve_sequence(&bp, &vault, &cart, Some(&[vec![1.0, 0.0]]), 2).unwrap();
+        assert!(solved.nodes[0].needs_refill);
+        assert!(solved.nodes[0].refill_reason.contains("below_match_floor"));
+    }
+
+    #[test]
+    fn solver_blocks_overlapping_source_ranges_and_short_rewinds() {
+        let mut cart = mk_cartridge();
+        cart.semantic_weight = 20.0;
+
+        // Beat 1 plays 0..4500ms -> if atom a1 starts at 10_000ms (dur 1500ms), Beat 1 plays 10_000..14_500ms!
+        let mut b1 = mk_node(1, None, &[]);
+        b1.start_ms = 0;
+        b1.end_ms = 4500;
+        let mut b2 = mk_node(2, None, &[]);
+        b2.start_ms = 4500;
+        b2.end_ms = 7500;
+
+        let mut a1 = mk_atom("a1", "film_01", "sc1", 10_000, 14_500, ShotSize::WS, &[]);
+        a1.embedding = vec![1.0, 0.0];
+        a1.phash = "1111111111111111".into();
+
+        // Overlapping candidate at 12_000ms (even with higher SigLIP, must be blocked!)
+        let mut a_overlap = mk_atom("a_overlap", "film_01", "sc1", 12_000, 15_000, ShotSize::MS, &[]);
+        a_overlap.embedding = vec![0.99, 0.0];
+        a_overlap.phash = "2222222222222222".into();
+
+        // Clean forward non-overlapping candidate at 20_000ms
+        let mut a_clean_fwd = mk_atom("a_clean_fwd", "film_01", "sc1", 20_000, 23_500, ShotSize::MS, &[]);
+        a_clean_fwd.embedding = vec![0.90, 0.0];
+        a_clean_fwd.phash = "ffffffffffffffff".into();
+
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![a1, a_overlap, a_clean_fwd],
+            ..Default::default()
+        };
+        let bp = DirectorBlueprint {
+            project_name: "p".into(),
+            nodes: vec![b1, b2],
+            ..Default::default()
+        };
+        let embs = vec![vec![1.0, 0.0], vec![1.0, 0.0]];
+        let solved = solve_sequence(&bp, &vault, &cart, Some(&embs), 4).unwrap();
+        assert_eq!(solved.nodes[0].chosen_atom_id.as_deref(), Some("a1"));
+        assert_eq!(solved.nodes[1].chosen_atom_id.as_deref(), Some("a_clean_fwd"));
+    }
+
+    #[test]
+    fn visual_mismatch_gate_blocks_bonus_drowning_on_unrelated_clip() {
+        use cinecore_ir::SceneCard;
+        let cart = mk_cartridge();
+        let mut node = mk_node(1, None, &[]);
+        node.mood = Mood::Tense;
+        node.intent = DirectorIntent::DramaticAction;
+        node.visual_cue = "travelers walking airport terminal overseas flight departure".into();
+        node.preferred_scene_ids = vec!["sc_wrong".into()];
+
+        // Candidate A: visual mismatch (sim=0.01) stuffed with preferred_scene + auto_inferred + caption overlap
+        let mut wrong_bonus_hog = mk_atom("wrong_hog", "film_01", "sc_wrong", 0, 3000, ShotSize::MS, &[]);
+        wrong_bonus_hog.embedding = vec![0.01, 0.9999];
+        wrong_bonus_hog.action_caption = "travelers walking airport terminal overseas flight departure".into();
+        wrong_bonus_hog.scene_card = Some(SceneCard {
+            vibes: vec!["tense".into()],
+            aesthetic_score: 9.5,
+            best_for_intents: vec![DirectorIntent::DramaticAction],
+            footage_type: "cinematic_film".into(),
+            auto_inferred: true,
+            ..Default::default()
+        });
+
+        // Candidate B: strong visual match (sim=0.16), zero scene lock, no IntentMatch, empty caption
+        let mut true_visual_match = mk_atom("true_match", "film_02", "sc_real", 0, 3000, ShotSize::WS, &[]);
+        true_visual_match.embedding = vec![0.16, 0.987];
+        true_visual_match.scene_card = Some(SceneCard {
+            aesthetic_score: 6.0,
+            auto_inferred: true,
+            ..Default::default()
+        });
+
+        let node_emb = [1.0f32, 0.0f32];
+        let (s_wrong, _) = score_unary(&node, Some(&node_emb), &wrong_bonus_hog, &cart).unwrap();
+        let (s_true, _) = score_unary(&node, Some(&node_emb), &true_visual_match, &cart).unwrap();
+        assert!(
+            s_true > s_wrong + 15.0,
+            "true_visual_match ({s_true:.2}) must decisively beat bonus hog ({s_wrong:.2})"
+        );
+    }
+
+    #[test]
+    fn llm_pinned_atom_is_respected_and_prevents_neighbor_duplicates() {
+        let cart = mk_cartridge();
+        let mut b1 = mk_node(1, None, &[]);
+        b1.pinned_atom_id = Some("a_pick".into());
+        let b2 = mk_node(2, None, &[]);
+
+        let mut a_pick = mk_atom("a_pick", "film_01", "sc1", 0, 3000, ShotSize::MS, &[]);
+        a_pick.embedding = vec![1.0, 0.0];
+        a_pick.phash = "1111111111111111".into();
+
+        let mut a_other = mk_atom("a_other", "film_02", "sc2", 5000, 8000, ShotSize::WS, &[]);
+        a_other.embedding = vec![0.95, 0.0];
+        a_other.phash = "ffffffffffffffff".into();
+
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![a_pick, a_other],
+            ..Default::default()
+        };
+        let bp = DirectorBlueprint {
+            project_name: "p".into(),
+            nodes: vec![b1, b2],
+            ..Default::default()
+        };
+        let embs = vec![vec![1.0, 0.0], vec![1.0, 0.0]];
+        let solved = solve_sequence(&bp, &vault, &cart, Some(&embs), 4).unwrap();
+        assert_eq!(solved.nodes[0].chosen_atom_id.as_deref(), Some("a_pick"));
+        assert!(!solved.nodes[0].needs_refill);
+        assert_eq!(solved.nodes[0].refill_reason, "llm_pinned");
+        assert_eq!(solved.nodes[1].chosen_atom_id.as_deref(), Some("a_other"));
+    }
+
+    #[test]
+    fn three_vector_temporal_and_story_embeddings_disambiguate_identical_visual_frames() {
+        let mut cart = mk_cartridge();
+        cart.semantic_weight = 92.0; // match top15_docu production weight
+        let node = mk_node(1, None, &[]);
+        // Query embedding aligns with axis 0 for visual and matches story_good
+        let mut node_emb = vec![0.0f32; 4];
+        node_emb[0] = 1.0;
+
+        // Same visual embedding on both atoms (sim = 0.14 on axis 0)
+        let vis = vec![0.14, 0.9901, 0.0, 0.0];
+
+        let mut a_context_fit = mk_atom("a_fit", "film", "sc1", 0, 4000, ShotSize::MS, &[]);
+        a_context_fit.embedding = vis.clone();
+        a_context_fit.temporal_embedding = vec![0.24, 0.9708, 0.0, 0.0]; // strong neighbor alignment
+        a_context_fit.story_embedding = vec![0.88, 0.475, 0.0, 0.0];     // strong story alignment
+
+        let mut a_context_mismatch = mk_atom("a_mis", "film", "sc2", 20000, 24000, ShotSize::MS, &[]);
+        a_context_mismatch.embedding = vis;
+        a_context_mismatch.temporal_embedding = vec![0.04, 0.9992, 0.0, 0.0];
+        a_context_mismatch.story_embedding = vec![0.40, 0.9165, 0.0, 0.0];
+
+        let (s_fit, _) = score_unary(&node, Some(&node_emb), &a_context_fit, &cart).unwrap();
+        let (s_mis, _) = score_unary(&node, Some(&node_emb), &a_context_mismatch, &cart).unwrap();
+        assert!(
+            s_fit > s_mis + 8.0,
+            "context-aligned 3-vector atom ({s_fit:.2}) must beat mismatched atom ({s_mis:.2})"
+        );
     }
 }

@@ -3,11 +3,15 @@
 /hunted_media/
 /global_cache/
 /story_cache/
+/.venv/
 .env
 *.mp4
 *.mkv
 *.mov
 *.wav
 *.mp3
+*.log
+*.tmp
 __pycache__/
 *.pyc
+

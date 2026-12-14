@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -44,12 +45,80 @@ pub enum Mood {
     Action,
     Warm,
     Neutral,
+    Funny,
+    Curious,
+    Sad,
+    Upbeat,
 }
 
 impl Default for Mood {
     fn default() -> Self {
         Self::Neutral
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectorIntent {
+    StandardBroll,
+    HookCuriosity,
+    ComedyPunchline,
+    UpbeatFun,
+    EmotionalBreathe,
+    DramaticAction,
+    ExplainerStory,
+}
+
+impl Default for DirectorIntent {
+    fn default() -> Self {
+        Self::StandardBroll
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentBucket {
+    Auto,
+    CinematicBroll,
+    RealEventSniper,
+    ComedyReaction,
+    ExplainerGfx,
+    ArchivalPhoto,
+    LocalVault,
+}
+
+impl Default for ContentBucket {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SceneCard {
+    #[serde(default)]
+    pub literal_action: String,
+    #[serde(default)]
+    pub vibes: Vec<String>,
+    #[serde(default)]
+    pub camera_movement: String,
+    #[serde(default)]
+    pub color_mood: String,
+    #[serde(default)]
+    pub aesthetic_score: f32,
+    #[serde(default)]
+    pub vlm_verified_clean: bool,
+    #[serde(default)]
+    pub best_for_intents: Vec<DirectorIntent>,
+    #[serde(default)]
+    pub composition: String,
+    #[serde(default)]
+    pub footage_type: String,
+    #[serde(default)]
+    pub lighting_mood: String,
+    #[serde(default)]
+    pub focal_balance: String,
+    #[serde(default)]
+    pub auto_inferred: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +136,7 @@ impl Default for ShotSize {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoryNode {
     pub id: usize,
     pub start_ms: u64,
@@ -111,6 +180,30 @@ pub struct StoryNode {
     pub dense_2fps_action: bool,
     #[serde(default)]
     pub narrative_arc: Option<String>,
+    #[serde(default)]
+    pub intent: DirectorIntent,
+    #[serde(default)]
+    pub preferred_bucket: ContentBucket,
+    #[serde(default)]
+    pub j_cut_ms: u64,
+    #[serde(default)]
+    pub comedy_silence_ms: u64,
+    #[serde(default)]
+    pub target_color_mood: String,
+    #[serde(default)]
+    pub camera_focus: Option<[f32; 2]>,
+    #[serde(default)]
+    pub gfx_html_path: String,
+    #[serde(default)]
+    pub speed: f32,
+    #[serde(default)]
+    pub visual_block_id: Option<String>,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub search_queries: Vec<String>,
+    #[serde(default)]
+    pub pinned_atom_id: Option<String>,
 }
 
 impl StoryNode {
@@ -127,7 +220,7 @@ impl StoryNode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DirectorBlueprint {
     pub project_name: String,
     pub video_title: String,
@@ -139,6 +232,10 @@ pub struct DirectorBlueprint {
     pub srt_path: String,
     #[serde(default)]
     pub bgm_path: String,
+    #[serde(default)]
+    pub bgm_by_mood: HashMap<String, String>,
+    #[serde(default)]
+    pub language: String,
     pub nodes: Vec<StoryNode>,
 }
 
@@ -163,7 +260,7 @@ impl DirectorBlueprint {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaAtom {
     pub atom_id: String,
     pub source_id: String,
@@ -215,11 +312,34 @@ pub struct MediaAtom {
     pub dense_labels: Vec<String>,
     #[serde(default)]
     pub virtual_url: Option<String>,
+    #[serde(default)]
+    pub scene_card: Option<SceneCard>,
+    #[serde(default)]
+    pub filmstrip_path: String,
+    #[serde(default = "default_neg60")]
+    pub audio_db: f32,
+    #[serde(default = "default_half")]
+    pub focal_x: f32,
+    #[serde(default = "default_half")]
+    pub focal_y: f32,
+    #[serde(default)]
+    pub prev_atom_id: Option<String>,
+    #[serde(default)]
+    pub next_atom_id: Option<String>,
+    #[serde(default)]
+    pub event_arc_id: String,
+    #[serde(default)]
+    pub context_text: String,
+    #[serde(default)]
+    pub temporal_embedding: Vec<f32>,
+    #[serde(default)]
+    pub story_embedding: Vec<f32>,
 }
 
 fn default_half() -> f32 { 0.5 }
 fn default_one() -> f32 { 1.0 }
 fn default_true() -> bool { true }
+fn default_neg60() -> f32 { -60.0 }
 
 impl MediaAtom {
     pub fn duration_ms(&self) -> u64 {
@@ -231,11 +351,42 @@ impl MediaAtom {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VideoDigest {
+    pub source_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub duration_s: f64,
+    #[serde(default)]
+    pub summary_transcript: String,
+    #[serde(default)]
+    pub is_remote: bool,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub dominant_emotion: String,
+    #[serde(default)]
+    pub dominant_color_mood: String,
+    #[serde(default)]
+    pub footage_type: String,
+    #[serde(default)]
+    pub scene_count: usize,
+    #[serde(default)]
+    pub atom_count: usize,
+    #[serde(default)]
+    pub key_topics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VaultStore {
     pub topic: String,
     pub model_id: String,
     pub atoms: Vec<MediaAtom>,
+    #[serde(default)]
+    pub video_digests: HashMap<String, VideoDigest>,
 }
 
 impl VaultStore {
@@ -255,7 +406,7 @@ impl VaultStore {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceEntry {
     pub id: String,
     pub title: String,
@@ -264,6 +415,10 @@ pub struct SourceEntry {
     pub phase: String, // "then" | "now" | "interview"
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub context_text: String,
+    #[serde(default)]
+    pub source_url: String,
 }
 
 fn default_then() -> String { "then".to_string() }
@@ -298,15 +453,19 @@ pub struct CandidatePick {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SolvedNode {
     pub node: StoryNode,
     pub chosen_atom_id: Option<String>,
     #[serde(default)]
     pub top_candidates: Vec<CandidatePick>,
+    #[serde(default)]
+    pub needs_refill: bool,
+    #[serde(default)]
+    pub refill_reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SolvedTimeline {
     pub project_name: String,
     pub video_title: String,
@@ -317,6 +476,8 @@ pub struct SolvedTimeline {
     pub srt_path: String,
     #[serde(default)]
     pub bgm_path: String,
+    #[serde(default)]
+    pub bgm_by_mood: HashMap<String, String>,
     #[serde(default = "default_watermark")]
     pub watermark_label: String,
     pub nodes: Vec<SolvedNode>,
@@ -427,7 +588,7 @@ pub struct QuoteHighlight {
     pub speaker: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FilmScene {
     pub scene_id: String,
     pub source_id: String,
@@ -449,9 +610,15 @@ pub struct FilmScene {
     pub atom_ids: Vec<String>,
     #[serde(default)]
     pub keyframe_sheet_path: String,
+    #[serde(default)]
+    pub color_mood: String,
+    #[serde(default)]
+    pub composition_summary: String,
+    #[serde(default)]
+    pub footage_type: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FilmStoryBible {
     pub film_title: String,
     #[serde(default)]
@@ -464,6 +631,8 @@ pub struct FilmStoryBible {
     pub character_map: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub scenes: Vec<FilmScene>,
+    #[serde(default)]
+    pub video_digests: std::collections::HashMap<String, VideoDigest>,
 }
 
 impl FilmStoryBible {
@@ -660,7 +829,9 @@ default_story_lock = true
                 quote_highlights: vec![],
                 atom_ids: vec!["nmb_part01_s001".into()],
                 keyframe_sheet_path: String::new(),
+                ..Default::default()
             }],
+            ..Default::default()
         };
         bible.save(&bible_path).unwrap();
         let loaded = FilmStoryBible::load(&bible_path).unwrap();

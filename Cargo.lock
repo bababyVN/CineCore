@@ -196,6 +196,7 @@ name = "cinecore-vault"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cinecore-hunter",
  "cinecore-ir",
  "regex",
  "serde_json",

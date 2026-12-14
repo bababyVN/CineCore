@@ -669,6 +669,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                             project_name: old.project_name, video_title: old.video_title, watermark_label: old.watermark_label,
                             voice_path: old.voice_path, srt_path: old.srt_path, bgm_path: old.bgm_path,
                             nodes: old.nodes.into_iter().map(|s| s.node).collect(),
+                            ..Default::default()
                         }
                     }
                 } else {
@@ -677,6 +678,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                         project_name: old.project_name, video_title: old.video_title, watermark_label: old.watermark_label,
                         voice_path: old.voice_path, srt_path: old.srt_path, bgm_path: old.bgm_path,
                         nodes: old.nodes.into_iter().map(|s| s.node).collect(),
+                        ..Default::default()
                     }
                 };
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
@@ -724,6 +726,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     project_name: old_tl.project_name, video_title: old_tl.video_title, watermark_label: old_tl.watermark_label,
                     voice_path: old_tl.voice_path, srt_path: old_tl.srt_path, bgm_path: old_tl.bgm_path,
                     nodes: old_tl.nodes.into_iter().map(|s| s.node).collect(),
+                    ..Default::default()
                 };
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &new_vs.model_id)?;
@@ -766,6 +769,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     project_name: old_tl.project_name, video_title: old_tl.video_title, watermark_label: old_tl.watermark_label,
                     voice_path: old_tl.voice_path, srt_path: old_tl.srt_path, bgm_path: old_tl.bgm_path,
                     nodes: old_tl.nodes.into_iter().map(|s| s.node).collect(),
+                    ..Default::default()
                 };
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &new_vs.model_id)?;
@@ -816,6 +820,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     project_name: old_tl.project_name, video_title: old_tl.video_title, watermark_label: old_tl.watermark_label,
                     voice_path: old_tl.voice_path, srt_path: old_tl.srt_path, bgm_path: old_tl.bgm_path,
                     nodes: old_tl.nodes.into_iter().map(|s| s.node).collect(),
+                    ..Default::default()
                 };
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &new_vs.model_id)?;

@@ -311,6 +311,7 @@ pub fn virtual_materialize(
                 path: dest.to_string_lossy().to_string(),
                 phase: pk.phase.clone(),
                 tags,
+                ..Default::default()
             });
             existing_ids.insert(sid);
             added += 1;
@@ -365,6 +366,7 @@ pub fn virtual_materialize(
             path: dest.to_string_lossy().to_string(),
             phase: pk.phase.clone(),
             tags,
+            ..Default::default()
         });
         existing_ids.insert(sid);
         added += 1;

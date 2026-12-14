@@ -86,31 +86,131 @@ fn strip_inline_tags(text: &str) -> (String, Option<String>, Option<String>) {
     (cleaned, visual_override, hero_override)
 }
 
+fn detect_script_language_hint(text: &str) -> String {
+    let mut ja = 0usize;
+    let mut ko = 0usize;
+    let mut zh = 0usize;
+    let mut vi = 0usize;
+    let mut cyr = 0usize;
+    let mut th = 0usize;
+    let mut ar = 0usize;
+    let mut latin = 0usize;
+    let vi_chars = "ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ";
+    for ch in text.chars() {
+        let u = ch as u32;
+        if (0x3040..=0x30FF).contains(&u) {
+            ja += 1;
+        } else if (0xAC00..=0xD7AF).contains(&u) {
+            ko += 1;
+        } else if (0x4E00..=0x9FFF).contains(&u) {
+            zh += 1;
+        } else if (0x0400..=0x04FF).contains(&u) {
+            cyr += 1;
+        } else if (0x0E00..=0x0E7F).contains(&u) {
+            th += 1;
+        } else if (0x0600..=0x06FF).contains(&u) {
+            ar += 1;
+        } else if vi_chars.contains(ch) {
+            vi += 1;
+        } else if ch.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    if ja >= 3 {
+        "ja".to_string()
+    } else if ko >= 3 {
+        "ko".to_string()
+    } else if zh >= 4 {
+        "zh".to_string()
+    } else if cyr >= 4 {
+        "ru".to_string()
+    } else if th >= 4 {
+        "th".to_string()
+    } else if ar >= 4 {
+        "ar".to_string()
+    } else if vi >= 2 {
+        "vi".to_string()
+    } else if latin >= 6 {
+        "en".to_string()
+    } else {
+        "auto".to_string()
+    }
+}
+
 fn infer_mood(text: &str) -> Mood {
-    let low = text.to_ascii_lowercase();
-    if ["scream", "chaos", "rushing", "panic", "crash", "chase", "run", "shout", "explosion", "fight"]
-        .iter()
-        .any(|k| low.contains(k))
+    let low = text.to_lowercase();
+    if [
+        // EN
+        "scream", "chaos", "rushing", "panic", "crash", "chase", "run", "shout", "explosion", "fight",
+        // VI
+        "hét", "hoảng loạn", "bỏ chạy", "truy đuổi", "va chạm", "nổ", "đánh nhau", "hỗn loạn", "tấn công", "đột kích",
+        // ES / FR / CJK / RU
+        "gritó", "caos", "fuite", "explosion", "尖叫", "混乱", "追逐", "逃跑", "悲鳴", "パニック", "паника", "погоня",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
     {
         Mood::Action
-    } else if ["worried", "danger", "risk", "threat", "storm", "nervous", "fear", "shocked", "froze"]
-        .iter()
-        .any(|k| low.contains(k))
+    } else if [
+        "worried", "danger", "risk", "threat", "storm", "nervous", "fear", "shocked", "froze",
+        "nguy hiểm", "đe dọa", "rủi ro", "lo lắng", "sợ hãi", "bàng hoàng", "đáng sợ", "căng thẳng", "lừa đảo", "cạm bẫy",
+        "peligro", "menace", "peut", "危险", "恐惧", "恐怖", "詐欺", "危険", "угроза", "страх",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
     {
         Mood::Tense
-    } else if ["remember", "classic", "nineties", "1990", "childhood", "decades", "nostalgia", "legendary", "memory"]
-        .iter()
-        .any(|k| low.contains(k))
+    } else if [
+        "tragic", "cry", "tears", "died", "victim", "grief", "lonely", "heartbreak", "suicide",
+        "nạn nhân", "khóc", "nước mắt", "bi kịch", "đau đớn", "tuyệt vọng", "tự tử", "mất tích", "cô độc",
+        "悲剧", "受害者", "眼泪", "被害者", "涙", "víctima", "tragedia", "жертва", "трагедия",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        Mood::Sad
+    } else if [
+        "laugh", "funny", "joke", "hilarious", "ridiculous", "comedy", "meme", "absurd",
+        "hài hước", "buồn cười", "bật cười", "trò đùa", "lố bịch", "搞笑", "笑死", "爆笑", "笑い", "смешно",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        Mood::Funny
+    } else if [
+        "why ", "how ", "secret", "mystery", "hidden", "truth", "question", "discover",
+        "bí mật", "bí ẩn", "sự thật", "tại sao", "làm sao", "điều tra", "bật mí", "ẩn số",
+        "秘密", "真相", "为什么", "謎", "真相", "секрет", "тайна",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+    {
+        Mood::Curious
+    } else if [
+        "remember", "classic", "nineties", "1990", "childhood", "decades", "nostalgia", "legendary", "memory",
+        "ký ức", "hồi ức", "thập niên", "tuổi thơ", "kinh điển", "huyền thoại", "ngày xưa", "hoài niệm",
+        "回忆", "童年", "经典", "懐かしい", "思い出", "recuerdo", "souvenir", "воспоминания",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
     {
         Mood::Nostalgic
-    } else if ["today", "years later", "still", "reunion", "quiet", "tribute", "legacy", "journey"]
-        .iter()
-        .any(|k| low.contains(k))
+    } else if [
+        "today", "years later", "still", "reunion", "quiet", "tribute", "legacy", "journey",
+        "hiện tại", "sau nhiều năm", "hành trình", "di sản", "tĩnh lặng", "suy ngẫm", "bài học",
+        "如今", "后来", "人生", "その後", "振り返る", "legado", "сегодня",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
     {
         Mood::Reflective
-    } else if ["warm", "bond", "family", "smile", "christmas", "heart", "love", "hug"]
-        .iter()
-        .any(|k| low.contains(k))
+    } else if [
+        "warm", "bond", "family", "smile", "christmas", "heart", "love", "hug",
+        "gia đình", "nụ cười", "ấm áp", "yêu thương", "ôm", "tình thân", "hy vọng",
+        "温暖", "家人", "微笑", "愛", "温もり", "familia", "amour", "семья",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
     {
         Mood::Warm
     } else {
@@ -119,44 +219,78 @@ fn infer_mood(text: &str) -> Mood {
 }
 
 fn detect_section(text: &str) -> Option<(u32, String)> {
-    let re = Regex::new(r"(?i)^(?:number|part|chapter|#)\s*(\d{1,2})\b[:.\-\s]*(.*)$").unwrap();
-    let caps = re.captures(text.trim())?;
-    let num: u32 = caps[1].parse().ok()?;
-    let rest = caps[2].trim();
-    let title = rest
-        .split(['.', '!', '?'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .chars()
-        .take(48)
-        .collect::<String>();
-    Some((num, title))
+    let trimmed = text.trim();
+    let re = Regex::new(
+        r"(?i)^(?:number|part|chapter|section|top|phần|chương|mục|bước|capítulo|partie|teil|часть|глава|#)\s*(\d{1,2})\b[:.\-\s]*(.*)$",
+    )
+    .unwrap();
+    if let Some(caps) = re.captures(trimmed) {
+        let num: u32 = caps[1].parse().ok()?;
+        let rest = caps[2].trim();
+        let title = rest
+            .split(['.', '!', '?', '。', '！', '？'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(48)
+            .collect::<String>();
+        return Some((num, title));
+    }
+    let cjk_re = Regex::new(r"^第\s*(\d{1,2})\s*[章回部分集幕节][:：.\-\s]*(.*)$").unwrap();
+    if let Some(caps) = cjk_re.captures(trimmed) {
+        let num: u32 = caps[1].parse().ok()?;
+        let rest = caps[2].trim();
+        let title = rest
+            .split(['.', '!', '?', '。', '！', '？'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(48)
+            .collect::<String>();
+        return Some((num, title));
+    }
+    None
 }
 
 fn is_now_segment(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
-    ["today", "nowadays", "years later", "reunion", "walk of fame", "recently", "2024", "2025", "2026", "in present", "currently"]
+    let low = text.to_lowercase();
+    [
+        "today", "nowadays", "years later", "reunion", "walk of fame", "recently", "in present", "currently",
+        "hiện tại", "ngày nay", "hôm nay", "sau nhiều năm", "gần đây", "bây giờ",
+        "hoy", "actualmente", "aujourd'hui", "heute", "сегодня", "сейчас",
+        "今天", "如今", "现在", "现在", "最近", "現在", "今日", "오늘",
+        "2024", "2025", "2026", "2027", "2028",
+    ]
+    .iter()
+    .any(|k| low.contains(k))
+}
+
+fn is_quote_segment(text: &str) -> bool {
+    let low = text.to_lowercase();
+    ['"', '“', '”', '«', '»', '「', '」', '『', '』']
+        .iter()
+        .any(|q| text.contains(*q))
+        || [
+            "said", "screamed", "improvised", "famous line", "quoted", "shouted", "told",
+            "nói", "hét lên", "tuyên bố", "trích dẫn", "kể lại", "thú nhận",
+            "dijo", "gritó", "dit", "说", "喊", "表示", "言った", "語った", "말했다", "сказал",
+        ]
         .iter()
         .any(|k| low.contains(k))
 }
 
-fn is_quote_segment(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
-    text.contains('"')
-        || text.contains('“')
-        || ["said", "screamed", "improvised", "famous line", "quoted", "shouted", "told"]
-            .iter()
-            .any(|k| low.contains(k))
-}
-
 fn extract_quote_keywords(text: &str) -> Vec<String> {
-    let q_re = Regex::new(r#"[A-Za-z0-9']{4,}"#).unwrap();
-    let stop = ["that", "this", "with", "from", "they", "were", "have", "been", "when", "into", "about", "there", "their", "what", "which"];
+    let stop = [
+        "that", "this", "with", "from", "they", "were", "have", "been", "when", "into", "about", "there", "their", "what", "which",
+        "của", "những", "trong", "được", "không", "rằng", "người", "này", "đó", "như", "với", "cho",
+    ];
     let mut kws = Vec::new();
-    for m in q_re.find_iter(text) {
-        let w = m.as_str().trim_matches('\'').to_ascii_lowercase();
-        if !stop.contains(&w.as_str()) && !kws.contains(&w) {
+    for raw in text.split(|c: char| !c.is_alphanumeric() && c != '\'') {
+        let w = raw.trim_matches('\'').to_lowercase();
+        let min_len = if w.is_ascii() { 4 } else { 2 };
+        if w.chars().count() >= min_len && !stop.contains(&w.as_str()) && !kws.contains(&w) {
             kws.push(w);
         }
         if kws.len() >= 6 {
@@ -171,7 +305,7 @@ fn split_sentences(text: &str, max_chunks: usize) -> Vec<String> {
         return vec![text.to_string()];
     }
     let parts: Vec<String> = text
-        .split_inclusive(['.', '!', '?', ';', ','])
+        .split_inclusive(['.', '!', '?', ';', ',', '。', '！', '？', '；', '，', '、'])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
@@ -188,14 +322,22 @@ fn split_sentences(text: &str, max_chunks: usize) -> Vec<String> {
         return grouped.into_iter().filter(|g| !g.is_empty()).collect();
     }
     let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() < max_chunks * 2 {
-        return vec![text.to_string()];
+    if words.len() >= max_chunks * 2 {
+        let chunk_words = (words.len() + max_chunks - 1) / max_chunks;
+        return words
+            .chunks(chunk_words.max(1))
+            .map(|c| c.join(" "))
+            .collect();
     }
-    let chunk_words = (words.len() + max_chunks - 1) / max_chunks;
-    words
-        .chunks(chunk_words.max(1))
-        .map(|c| c.join(" "))
-        .collect()
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() >= max_chunks * 4 {
+        let chunk_chars = (chars.len() + max_chunks - 1) / max_chunks;
+        return chars
+            .chunks(chunk_chars.max(1))
+            .map(|c| c.iter().collect::<String>())
+            .collect();
+    }
+    vec![text.to_string()]
 }
 
 pub fn compile_blueprint_from_srt(
@@ -275,9 +417,20 @@ pub fn compile_blueprint_from_srt(
     }
 
     let mut seen_section = false;
+    let mut blk_idx = 0usize;
+    let mut blk_start_ms = 0u64;
+    let mut blk_count = 0usize;
+    let mut prev_was_now = false;
+    let mut all_narration = String::new();
+
     let mut nodes = Vec::with_capacity(raw_nodes.len());
     for (i, (s_ms, e_ms, orig_text)) in raw_nodes.into_iter().enumerate() {
         let (clean_txt, vis_ov, hero_ov) = strip_inline_tags(&orig_text);
+        if !all_narration.is_empty() {
+            all_narration.push(' ');
+        }
+        all_narration.push_str(&clean_txt);
+
         let sec = detect_section(&clean_txt);
         if sec.is_some() {
             seen_section = true;
@@ -298,6 +451,23 @@ pub fn compile_blueprint_from_srt(
         } else {
             MediaMode::Film
         };
+
+        let new_block = i == 0
+            || sec.is_some()
+            || hero_ov.is_some()
+            || is_now != prev_was_now
+            || tier == BeatTier::Quote
+            || blk_count >= 4
+            || s_ms.saturating_sub(blk_start_ms) >= 15_000;
+        if new_block {
+            blk_idx += 1;
+            blk_start_ms = s_ms;
+            blk_count = 1;
+        } else {
+            blk_count += 1;
+        }
+        prev_was_now = is_now;
+        let visual_block_id = Some(format!("blk_{blk_idx:03}"));
 
         let (section_number, section_title, is_section_start, lower_third_label) = match sec {
             Some((n, t)) => {
@@ -347,8 +517,12 @@ pub fn compile_blueprint_from_srt(
             required_characters: Vec::new(),
             dense_2fps_action: false,
             narrative_arc: None,
+            visual_block_id,
+            ..Default::default()
         });
     }
+
+    let language = detect_script_language_hint(&all_narration);
 
     Ok(DirectorBlueprint {
         project_name: project_name.to_string(),
@@ -357,6 +531,72 @@ pub fn compile_blueprint_from_srt(
         voice_path: voice_path.to_string(),
         srt_path: srt_path.to_string_lossy().to_string(),
         bgm_path: bgm_path.to_string(),
+        language,
         nodes,
+        ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn multilingual_srt_planner_handles_vi_cjk_and_visual_blocks() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let vi_srt = std::env::temp_dir().join(format!("cinecore_vi_{uniq}.srt"));
+        fs::write(
+            &vi_srt,
+            "\
+1
+00:00:00,000 --> 00:00:04,000
+Phần 1: Đường dây lừa đảo xuyên quốc gia.
+
+2
+00:00:04,200 --> 00:00:08,500
+Nạn nhân hoảng loạn bỏ chạy trong hỗn loạn.
+
+3
+00:00:08,700 --> 00:00:13,000
+Họ nói: \"Chúng tôi bị giam giữ sau hàng rào dây thép gai\".
+
+4
+00:00:13,200 --> 00:00:17,000
+Hôm nay trong năm 2026 nhiều khu phức hợp vẫn bị phong tỏa.
+",
+        )
+        .unwrap();
+        let spec: CartridgeSpec = toml::from_str("name = \"docu\"\n").unwrap();
+        let bp_vi = compile_blueprint_from_srt("ViDemo", "ViTitle", &vi_srt, "", "", &spec).unwrap();
+        let _ = fs::remove_file(&vi_srt);
+        assert_eq!(bp_vi.language, "vi");
+        assert_eq!(bp_vi.nodes.len(), 4);
+        assert_eq!(bp_vi.nodes[0].section_number, Some(1));
+        assert_eq!(bp_vi.nodes[1].mood, Mood::Action);
+        assert_eq!(bp_vi.nodes[2].tier, BeatTier::Quote);
+        assert!(bp_vi.nodes[2].quote_keywords.contains(&"chúng".to_string()));
+        assert_eq!(bp_vi.nodes[3].media_mode, MediaMode::Photo);
+        assert!(bp_vi.nodes.iter().all(|n| n.visual_block_id.is_some()));
+
+        let ja_srt = std::env::temp_dir().join(format!("cinecore_ja_{uniq}.srt"));
+        fs::write(
+            &ja_srt,
+            "\
+1
+00:00:00,000 --> 00:00:04,000
+第1章 詐欺拠点の秘密。
+
+2
+00:00:04,200 --> 00:00:08,500
+被害者は「危険な場所だ」と語った。
+",
+        )
+        .unwrap();
+        let bp_ja = compile_blueprint_from_srt("JaDemo", "JaTitle", &ja_srt, "", "", &spec).unwrap();
+        let _ = fs::remove_file(&ja_srt);
+        assert_eq!(bp_ja.language, "ja");
+        assert_eq!(bp_ja.nodes[0].section_number, Some(1));
+        assert_eq!(bp_ja.nodes[1].tier, BeatTier::Quote);
+    }
 }

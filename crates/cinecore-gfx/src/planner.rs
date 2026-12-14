@@ -65,6 +65,18 @@ pub struct NewspaperCardCue {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HtmlGfxCue {
+    pub beat_id: usize,
+    pub start_ms: u64,
+    pub duration_ms: u64,
+    pub html_path: String,
+    #[serde(default)]
+    pub transparent: bool,
+    #[serde(default)]
+    pub rendered_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GfxStats {
     pub total_punch_ins: usize,
     pub total_kinetic_callouts: usize,
@@ -84,6 +96,8 @@ pub struct MotionGfxPlan {
     pub split_screens: Vec<SplitScreenCue>,
     #[serde(default)]
     pub newspaper_cards: Vec<NewspaperCardCue>,
+    #[serde(default)]
+    pub html_overlays: Vec<HtmlGfxCue>,
     pub stats: GfxStats,
 }
 
@@ -105,7 +119,8 @@ impl MotionGfxPlan {
         let total = self.punch_ins.len()
             + self.kinetic_callouts.len()
             + self.split_screens.len()
-            + self.newspaper_cards.len();
+            + self.newspaper_cards.len()
+            + self.html_overlays.len();
         let mins = (total_duration_ms as f64 / 60_000.0).max(0.01);
         self.stats = GfxStats {
             total_punch_ins: self.punch_ins.len(),
@@ -361,14 +376,18 @@ pub fn build_motion_gfx_plan(
             }
         }
 
-        // 4. Voice-Emphasis / Hero-Tense Punch-In Keyframes on V1 (>= 8.0s spacing)
-        if !beat_has_overlay_card && dur_ms >= 1600 {
-            let punch_cd_ok = last_punch_ms.map(|t| n.start_ms >= t + 8_000).unwrap_or(true);
-            let is_hero_tense = n.tier == BeatTier::Hero && matches!(n.mood, Mood::Tense | Mood::Action);
+        // 4. Subtle Hero Slow-Push Keyframes on V1 (>= 45.0s spacing, Hero beats only, skipped for GFX)
+        if !beat_has_overlay_card
+            && !n.channel.eq_ignore_ascii_case("gfx")
+            && n.tier == BeatTier::Hero
+            && dur_ms >= 2000
+        {
+            let punch_cd_ok = last_punch_ms.map(|t| n.start_ms >= t + 45_000).unwrap_or(true);
+            let is_hero_tense = matches!(n.mood, Mood::Tense | Mood::Action);
             let prosody_peak = prosody
                 .map(|pr| {
                     pr.emphasis_peaks.iter().any(|pk| {
-                        pk.delta_db >= 6.0 && pk.time_ms >= n.start_ms && pk.time_ms < n.end_ms
+                        pk.delta_db >= 7.5 && pk.time_ms >= n.start_ms && pk.time_ms < n.end_ms
                     })
                 })
                 .unwrap_or(false);
@@ -378,12 +397,12 @@ pub fn build_motion_gfx_plan(
                     beat_id: n.id,
                     start_ms: n.start_ms,
                     duration_ms: dur_ms,
-                    peak_scale: if is_hero_tense { 1.11 } else { 1.08 },
+                    peak_scale: 1.05,
                     hold_ms: 900.min(dur_ms / 2),
                     reason: if is_hero_tense {
-                        "hero_tense_punch".into()
+                        "hero_tense_slow_push".into()
                     } else {
-                        "voice_emphasis_peak".into()
+                        "voice_emphasis_slow_push".into()
                     },
                 });
                 last_punch_ms = Some(n.start_ms);
@@ -397,6 +416,7 @@ pub fn build_motion_gfx_plan(
         kinetic_callouts,
         split_screens,
         newspaper_cards,
+        html_overlays: Vec::new(),
         stats: GfxStats {
             total_punch_ins: 0,
             total_kinetic_callouts: 0,

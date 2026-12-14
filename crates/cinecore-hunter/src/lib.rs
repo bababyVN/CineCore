@@ -3,6 +3,7 @@ pub mod firewall;
 pub mod net;
 pub mod providers;
 pub mod sniffer;
+pub mod sniper;
 
 use anyhow::Result;
 use cinecore_ir::{DirectorBlueprint, SolvedTimeline, SourceEntry, SourceManifest};
@@ -14,13 +15,23 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-pub use entities::plan_queries_from_blueprint;
+pub use entities::{
+    append_safe_negatives, build_query_bundle_for_node, build_query_bundle_from_raw,
+    norm_query_key, plan_queries_from_blueprint, plan_queries_from_blueprint_with_history,
+};
 pub use firewall::{
     is_blocked_page_domain, is_clean_media_url, is_direct_video_url, score_candidate,
     verify_downloaded_media,
 };
 pub use net::{load_env_map, run_command_with_timeout, stable_id};
 pub use sniffer::{parse_html_evidence, sniff_webpage};
+pub use sniper::{
+    append_ytdlp_auth_args, build_virtual_internet_atoms, build_virtual_remote_video_atoms,
+    build_virtual_youtube_atoms, download_youtube_source_native, encode_stream5_spec,
+    encode_stream_spec, inspect_clip_filmstrip, is_youtube_query_or_url, plan_remote_sample_windows,
+    resolve_remote_stream_for_scdet, scout_youtube_storyboard, sniper_download_clip,
+    trim_local_clip_fast, InspectClipReport, StoryboardScoutResult, TranscriptLine,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaCandidate {
@@ -73,7 +84,7 @@ pub struct ArticleEvidence {
     pub video_urls: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EntityQuery {
     pub query: String,
     #[serde(default)]
@@ -84,6 +95,58 @@ pub struct EntityQuery {
     pub desired_kind: String, // "photo" | "video" | "any"
     #[serde(default)]
     pub beat_ids: Vec<usize>,
+    #[serde(default)]
+    pub entity_query: String,
+    #[serde(default)]
+    pub visual_query: String,
+    #[serde(default)]
+    pub atmosphere_query: String,
+    #[serde(default)]
+    pub news_query: String,
+    #[serde(default)]
+    pub native_query: String,
+    #[serde(default)]
+    pub angle: String,
+    #[serde(default)]
+    pub allow_memes: bool,
+}
+
+impl EntityQuery {
+    pub fn effective_entity_query(&self) -> &str {
+        if !self.entity_query.trim().is_empty() {
+            self.entity_query.trim()
+        } else {
+            self.query.trim()
+        }
+    }
+
+    pub fn effective_visual_query(&self) -> &str {
+        if !self.visual_query.trim().is_empty() {
+            self.visual_query.trim()
+        } else {
+            self.query.trim()
+        }
+    }
+
+    pub fn effective_stock_query(&self) -> &str {
+        if !self.atmosphere_query.trim().is_empty() {
+            self.atmosphere_query.trim()
+        } else {
+            self.effective_visual_query()
+        }
+    }
+
+    pub fn effective_news_query(&self) -> &str {
+        if !self.news_query.trim().is_empty() {
+            self.news_query.trim()
+        } else {
+            self.query.trim()
+        }
+    }
+
+    pub fn effective_youtube_query(&self) -> String {
+        append_safe_negatives(self.effective_visual_query(), true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,15 +202,22 @@ pub struct MaterializeReport {
     pub skipped_duplicates: usize,
 }
 
-/// Fan out all Zero-Key + Optional-Key providers in parallel threads and score cleanly.
-pub fn hunt_universal(
-    query: &str,
-    scope: &str,
-    phase: &str,
-    cfg: &HunterConfig,
-) -> Result<UniversalHuntIndex> {
+/// Fan out all Zero-Key + Optional-Key providers in parallel threads with Provider-Aware Query Routing.
+pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<UniversalHuntIndex> {
     let env_map = load_env_map();
     let lim = cfg.limit_per_provider.clamp(1, 10);
+
+    let scope = eq.scope.as_str();
+    let phase = eq.phase.as_str();
+    let q_entity = eq.effective_entity_query();
+    let q_visual = eq.effective_visual_query();
+    let q_stock = eq.effective_stock_query();
+    let q_news = eq.effective_news_query();
+    let q_yt = eq.effective_youtube_query();
+    let q_native = eq.native_query.trim();
+    let run_native_wave = !q_native.is_empty()
+        && !q_native.eq_ignore_ascii_case(q_news)
+        && !q_native.eq_ignore_ascii_case(q_visual);
 
     let mut active = vec![
         "wikipedia".to_string(),
@@ -157,18 +227,29 @@ pub fn hunt_universal(
         "archive_org".to_string(),
         "ddg_lite".to_string(),
         "bing_news_rss".to_string(),
+        "nasa_media".to_string(),
+        "wikimedia_video".to_string(),
+        "mixkit_video".to_string(),
     ];
     if cfg.enable_youtube_meta {
         active.push("youtube_meta".to_string());
     }
+    if run_native_wave {
+        active.push("bilingual_native_wave".to_string());
+    }
+
     let tmdb_key = env_map.get("TMDB_API_KEY").cloned();
     let pexels_key = env_map.get("PEXELS_API_KEY").cloned();
+    let pixabay_key = env_map.get("PIXABAY_API_KEY").cloned();
+    let tenor_key = env_map.get("TENOR_API_KEY").cloned();
     let brave_key = env_map.get("BRAVE_API_KEY").cloned();
     let searx_url = env_map.get("SEARXNG_URL").cloned();
     let yt_key = env_map.get("YOUTUBE_API_KEY").cloned();
 
     let has_optional = tmdb_key.is_some()
         || pexels_key.is_some()
+        || pixabay_key.is_some()
+        || (eq.allow_memes && tenor_key.is_some())
         || brave_key.is_some()
         || searx_url.is_some()
         || yt_key.is_some();
@@ -178,6 +259,12 @@ pub fn hunt_universal(
     }
     if pexels_key.is_some() {
         active.push("pexels".into());
+    }
+    if pixabay_key.is_some() {
+        active.push("pixabay_video".into());
+    }
+    if eq.allow_memes && tenor_key.is_some() {
+        active.push("tenor_meme".into());
     }
     if brave_key.is_some() {
         active.push("brave_images".into());
@@ -190,24 +277,75 @@ pub fn hunt_universal(
     }
 
     let (evs, raw_cands) = thread::scope(|s| {
-        let h_wp = s.spawn(|| providers::query_wikipedia(query, scope, phase, lim));
-        let h_wm = s.spawn(|| providers::query_wikimedia(query, scope, phase, lim));
-        let h_ov = s.spawn(|| providers::query_openverse(query, scope, phase, lim));
-        let h_tv = s.spawn(|| providers::query_tvmaze(query, scope, phase, lim));
-        let h_ia = s.spawn(|| providers::query_archive_org(query, scope, phase, 3));
-        let h_ddg = s.spawn(|| providers::query_ddg_lite_and_sniff(query, scope, phase, 4, cfg.enable_sniff));
-        let h_rss = s.spawn(|| providers::query_bing_news_rss_and_sniff(query, scope, phase, 4, cfg.enable_sniff));
+        // Entity/Encyclopedia providers -> crisp canonical entity (NO negative operators)
+        let h_wp = s.spawn(|| providers::query_wikipedia(q_entity, scope, phase, lim));
+        let h_wm = s.spawn(|| providers::query_wikimedia(q_entity, scope, phase, lim));
+        let h_tv = s.spawn(|| providers::query_tvmaze(q_entity, scope, phase, lim));
+        let h_tmdb = tmdb_key
+            .as_deref()
+            .map(|k| s.spawn(move || providers::query_tmdb(q_entity, scope, phase, k, lim)));
+
+        // Stock/Atmosphere providers -> clean descriptive B-roll/atmosphere (NO proper nouns, NO `-`)
+        let h_ov = s.spawn(|| providers::query_openverse(q_stock, scope, phase, lim));
+        let h_px = pexels_key
+            .as_deref()
+            .map(|k| s.spawn(move || providers::query_pexels(q_stock, scope, phase, k, lim)));
+        let h_pxb = pixabay_key
+            .as_deref()
+            .map(|k| s.spawn(move || providers::query_pixabay_videos(q_stock, scope, phase, k, lim)));
+
+        // Documentary archives -> visual action query (NO `-`)
+        let h_ia = s.spawn(|| providers::query_archive_org(q_visual, scope, phase, 3));
+        let h_nasa = s.spawn(|| providers::query_nasa_media(q_visual, scope, phase, 3));
+        let h_wmv = s.spawn(|| providers::query_wikimedia_videos(q_visual, scope, phase, 3));
+        let h_mx = s.spawn(|| providers::query_mixkit_videos(q_stock, scope, phase, 4));
+
+        // Web/News discovery -> entity/event query WITH safe negative operators
+        let h_ddg = s.spawn(|| providers::query_ddg_lite_and_sniff(q_news, scope, phase, 4, cfg.enable_sniff));
+        let h_rss = s.spawn(|| providers::query_bing_news_rss_and_sniff(q_news, scope, phase, 4, cfg.enable_sniff));
+        let h_br = brave_key
+            .as_deref()
+            .map(|k| s.spawn(move || providers::query_brave(q_news, scope, phase, k, lim)));
+        let h_sx = searx_url
+            .as_deref()
+            .map(|u| s.spawn(move || providers::query_searxng(q_news, scope, phase, u, lim)));
+
+        // YouTube video discovery -> visual query WITH YouTube safe negative operators
+        let q_yt_ref = q_yt.as_str();
         let h_ytm = if cfg.enable_youtube_meta {
-            Some(s.spawn(|| providers::query_youtube_meta(query, scope, phase, 4)))
+            Some(s.spawn(move || providers::query_youtube_meta(q_yt_ref, scope, phase, 4)))
+        } else {
+            None
+        };
+        let h_yta = yt_key
+            .as_deref()
+            .map(|k| s.spawn(move || providers::query_youtube_api(q_yt_ref, scope, phase, k, 4)));
+
+        // Memes/Reaction strictly gated by DirectorIntent
+        let h_tnr = if eq.allow_memes {
+            tenor_key
+                .as_deref()
+                .map(|k| s.spawn(move || providers::query_tenor_memes(q_visual, scope, phase, k, lim)))
         } else {
             None
         };
 
-        let h_tmdb = tmdb_key.as_deref().map(|k| s.spawn(move || providers::query_tmdb(query, scope, phase, k, lim)));
-        let h_px = pexels_key.as_deref().map(|k| s.spawn(move || providers::query_pexels(query, scope, phase, k, lim)));
-        let h_br = brave_key.as_deref().map(|k| s.spawn(move || providers::query_brave(query, scope, phase, k, lim)));
-        let h_sx = searx_url.as_deref().map(|u| s.spawn(move || providers::query_searxng(query, scope, phase, u, lim)));
-        let h_yta = yt_key.as_deref().map(|k| s.spawn(move || providers::query_youtube_api(query, scope, phase, k, 4)));
+        // Bilingual Cross-Language Native Wave
+        let h_nat_rss = if run_native_wave {
+            Some(s.spawn(|| providers::query_bing_news_rss_and_sniff(q_native, scope, phase, 3, cfg.enable_sniff)))
+        } else {
+            None
+        };
+        let h_nat_ddg = if run_native_wave {
+            Some(s.spawn(|| providers::query_ddg_lite_and_sniff(q_native, scope, phase, 3, cfg.enable_sniff)))
+        } else {
+            None
+        };
+        let h_nat_ytm = if run_native_wave && cfg.enable_youtube_meta {
+            Some(s.spawn(|| providers::query_youtube_meta(q_native, scope, phase, 3)))
+        } else {
+            None
+        };
 
         let mut all_cands = Vec::new();
         let mut all_evs = Vec::new();
@@ -217,6 +355,9 @@ pub fn hunt_universal(
         if let Ok(v) = h_ov.join() { all_cands.extend(v); }
         if let Ok(v) = h_tv.join() { all_cands.extend(v); }
         if let Ok(v) = h_ia.join() { all_cands.extend(v); }
+        if let Ok(v) = h_nasa.join() { all_cands.extend(v); }
+        if let Ok(v) = h_wmv.join() { all_cands.extend(v); }
+        if let Ok(v) = h_mx.join() { all_cands.extend(v); }
         if let Ok((e, c)) = h_ddg.join() {
             all_evs.extend(e);
             all_cands.extend(c);
@@ -234,6 +375,12 @@ pub fn hunt_universal(
         if let Some(h) = h_px {
             if let Ok(v) = h.join() { all_cands.extend(v); }
         }
+        if let Some(h) = h_pxb {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_tnr {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
         if let Some(h) = h_br {
             if let Ok(v) = h.join() { all_cands.extend(v); }
         }
@@ -241,6 +388,21 @@ pub fn hunt_universal(
             if let Ok(v) = h.join() { all_cands.extend(v); }
         }
         if let Some(h) = h_yta {
+            if let Ok(v) = h.join() { all_cands.extend(v); }
+        }
+        if let Some(h) = h_nat_rss {
+            if let Ok((e, c)) = h.join() {
+                all_evs.extend(e);
+                all_cands.extend(c);
+            }
+        }
+        if let Some(h) = h_nat_ddg {
+            if let Ok((e, c)) = h.join() {
+                all_evs.extend(e);
+                all_cands.extend(c);
+            }
+        }
+        if let Some(h) = h_nat_ytm {
             if let Ok(v) = h.join() { all_cands.extend(v); }
         }
 
@@ -267,27 +429,40 @@ pub fn hunt_universal(
             "zero_key".into()
         },
         active_providers: active,
-        queries: vec![EntityQuery {
-            query: query.to_string(),
-            scope: scope.to_string(),
-            phase: phase.to_string(),
-            desired_kind: "any".into(),
-            beat_ids: vec![],
-        }],
+        queries: vec![eq.clone()],
         evidences: dedup_evs,
         candidates: cands,
     })
 }
 
-/// Multi-beat hunt across an entire DirectorBlueprint (optionally focusing ONLY on weak SolvedTimeline beats).
-pub fn hunt_blueprint(
+/// Fan out all Zero-Key + Optional-Key providers in parallel threads from a single raw query.
+pub fn hunt_universal(
+    query: &str,
+    scope: &str,
+    phase: &str,
+    cfg: &HunterConfig,
+) -> Result<UniversalHuntIndex> {
+    let eq = entities::build_query_bundle_from_raw(query, scope, phase);
+    hunt_entity_query(&eq, cfg)
+}
+
+/// Multi-beat hunt across an entire DirectorBlueprint (optionally skipping previously tried refill queries).
+pub fn hunt_blueprint_with_history(
     blueprint: &DirectorBlueprint,
     solved: Option<&SolvedTimeline>,
     siglip_threshold: f64,
     max_queries: usize,
     cfg: &HunterConfig,
+    tried: Option<&HashSet<String>>,
 ) -> Result<UniversalHuntIndex> {
-    let queries = plan_queries_from_blueprint(blueprint, solved, siglip_threshold, max_queries);
+    let empty_tried = HashSet::new();
+    let queries = plan_queries_from_blueprint_with_history(
+        blueprint,
+        solved,
+        siglip_threshold,
+        max_queries,
+        tried.unwrap_or(&empty_tried),
+    );
     let mut all_evs = Vec::new();
     let mut all_cands = Vec::new();
     let mut mode = "zero_key".to_string();
@@ -295,15 +470,17 @@ pub fn hunt_blueprint(
 
     for (idx, q) in queries.iter().enumerate() {
         println!(
-            "Mắt Thần v3 [{}/{}]: query=\"{}\" scope=\"{}\" phase=\"{}\" beats={:?}",
+            "Mắt Thần v6 [{}/{}] angle=\"{}\": query=\"{}\" | entity=\"{}\" | visual=\"{}\" | native=\"{}\" | beats={:?}",
             idx + 1,
             queries.len(),
+            q.angle,
             q.query,
-            q.scope,
-            q.phase,
+            q.entity_query,
+            q.visual_query,
+            q.native_query,
             q.beat_ids
         );
-        if let Ok(sub) = hunt_universal(&q.query, &q.scope, &q.phase, cfg) {
+        if let Ok(sub) = hunt_entity_query(q, cfg) {
             if sub.mode == "hybrid_with_optional_keys" {
                 mode = sub.mode;
             }
@@ -337,6 +514,17 @@ pub fn hunt_blueprint(
     })
 }
 
+/// Multi-beat hunt across an entire DirectorBlueprint (optionally focusing ONLY on weak SolvedTimeline beats).
+pub fn hunt_blueprint(
+    blueprint: &DirectorBlueprint,
+    solved: Option<&SolvedTimeline>,
+    siglip_threshold: f64,
+    max_queries: usize,
+    cfg: &HunterConfig,
+) -> Result<UniversalHuntIndex> {
+    hunt_blueprint_with_history(blueprint, solved, siglip_threshold, max_queries, cfg, None)
+}
+
 fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path) -> Result<bool> {
     let sid = stable_id("hv3v", &cand.media_url);
     let cache_file = cache_dir.join(format!("{sid}.mp4"));
@@ -349,6 +537,7 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
                 "yt-dlp"
             };
             let mut yt_cmd = Command::new(yt_exe);
+            append_ytdlp_auth_args(&mut yt_cmd, true);
             yt_cmd.args([
                 "--no-warnings",
                 "-f",
@@ -373,6 +562,14 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
             return Ok(false);
         };
 
+        let (ss_arg, dur_arg) = if cand.provider == "mixkit_video"
+            || cand.media_url.contains("assets.mixkit.co")
+        {
+            ("0.3", "10.0")
+        } else {
+            ("2.0", "12.0")
+        };
+
         let mut ff_cmd = Command::new("ffmpeg");
         ff_cmd
             .args([
@@ -385,9 +582,9 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
                 "-rw_timeout",
                 "10000000",
                 "-ss",
-                "2.0",
+                ss_arg,
                 "-t",
-                "12.0",
+                dur_arg,
                 "-i",
                 &stream_url,
                 "-c:v",
@@ -516,6 +713,18 @@ pub fn materialize_index(
             if !cand.scope.is_empty() && !tags.contains(&cand.scope) {
                 tags.insert(0, cand.scope.clone());
             }
+            let context_text: String = format!("{} | {} | {}", cand.title, cand.snippet, cand.domain)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(360)
+                .collect();
+            let source_url = if cand.page_url.trim().is_empty() {
+                cand.media_url.clone()
+            } else {
+                cand.page_url.clone()
+            };
             mf.sources.push(SourceEntry {
                 id: sid.clone(),
                 title: cand.title.clone(),
@@ -526,6 +735,8 @@ pub fn materialize_index(
                     cand.phase.clone()
                 },
                 tags,
+                context_text,
+                source_url,
             });
             existing_ids.insert(sid);
             *photo_counts.entry(q_key).or_insert(0) += 1;
@@ -557,6 +768,18 @@ pub fn materialize_index(
             if !cand.scope.is_empty() && !tags.contains(&cand.scope) {
                 tags.insert(0, cand.scope.clone());
             }
+            let context_text: String = format!("{} | {} | {}", cand.title, cand.snippet, cand.domain)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(360)
+                .collect();
+            let source_url = if cand.page_url.trim().is_empty() {
+                cand.media_url.clone()
+            } else {
+                cand.page_url.clone()
+            };
             mf.sources.push(SourceEntry {
                 id: sid.clone(),
                 title: cand.title.clone(),
@@ -567,6 +790,8 @@ pub fn materialize_index(
                     cand.phase.clone()
                 },
                 tags,
+                context_text,
+                source_url,
             });
             existing_ids.insert(sid);
             *video_counts.entry(q_key).or_insert(0) += 1;
@@ -700,7 +925,7 @@ mod tests {
                     lower_third_label: "".into(), required_source_id: None,
                     required_scope: Some("char_01".into()), required_phase: Some("then".into()),
                     quote_keywords: vec![], required_scene_id: None, preferred_scene_ids: vec![],
-                    required_characters: vec![], dense_2fps_action: false, narrative_arc: None,
+                    required_characters: vec![], dense_2fps_action: false, narrative_arc: None, ..Default::default()
                 },
                 StoryNode {
                     id: 2, start_ms: 3000, end_ms: 7000,
@@ -711,9 +936,10 @@ mod tests {
                     lower_third_label: "".into(), required_source_id: None,
                     required_scope: Some("char_34".into()), required_phase: Some("now".into()),
                     quote_keywords: vec![], required_scene_id: None, preferred_scene_ids: vec![],
-                    required_characters: vec![], dense_2fps_action: false, narrative_arc: None,
+                    required_characters: vec![], dense_2fps_action: false, narrative_arc: None, ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         let solved = SolvedTimeline {
             project_name: "p".into(), video_title: "t".into(), cartridge_name: "top15_docu".into(),
@@ -723,13 +949,16 @@ mod tests {
                     node: bp.nodes[0].clone(),
                     chosen_atom_id: Some("a1".into()),
                     top_candidates: vec![cinecore_ir::CandidatePick { atom_id: "a1".into(), score: 10.0, reason: "SigLIP=0.1450".into() }],
+                    ..Default::default()
                 },
                 cinecore_ir::SolvedNode {
                     node: bp.nodes[1].clone(),
                     chosen_atom_id: Some("a2".into()),
                     top_candidates: vec![cinecore_ir::CandidatePick { atom_id: "a2".into(), score: 5.0, reason: "SigLIP=0.0610".into() }],
+                    ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         let qs = plan_queries_from_blueprint(&bp, Some(&solved), 0.088, 10);
         assert_eq!(qs.len(), 1);

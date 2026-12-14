@@ -317,17 +317,26 @@ pub fn verify_downloaded_media(
 }
 
 pub fn tokenize_terms(text: &str) -> HashSet<String> {
-    text.to_ascii_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| t.len() >= 2)
-        .filter(|t| {
-            !matches!(
-                *t,
+    let mut out = HashSet::new();
+    for raw in text.split_whitespace() {
+        if raw.starts_with('-') {
+            continue;
+        }
+        let low = raw.to_lowercase();
+        for piece in low.split(|c: char| !c.is_alphanumeric()) {
+            if piece.chars().count() < 2 {
+                continue;
+            }
+            if matches!(
+                piece,
                 "the" | "and" | "for" | "with" | "from" | "that" | "this" | "into" | "about" | "in" | "of" | "on" | "to"
-            )
-        })
-        .map(|s| s.to_string())
-        .collect()
+            ) {
+                continue;
+            }
+            out.insert(piece.to_string());
+        }
+    }
+    out
 }
 
 pub fn score_candidate(
@@ -354,12 +363,14 @@ pub fn score_candidate(
     let authority = match provider {
         "tmdb" => 26.0,
         "wikipedia" => 24.0,
+        "mixkit_video" => 22.0,
         "tvmaze" => 22.0,
+        "pexels_video" | "pixabay_video" => 21.0,
         "wikimedia" => 20.0,
         "pexels" => 19.0,
-        "brave_images" => 18.0,
+        "nasa_media" | "brave_images" => 18.0,
         "searxng" => 17.0,
-        "openverse" => 16.0,
+        "openverse" | "wikimedia_video" => 16.0,
         "bing_news_rss" | "web_sniffer" => 15.0,
         "archive_org" => 14.0,
         "youtube_api" | "youtube_meta" => 12.0,
@@ -385,4 +396,21 @@ pub fn score_candidate(
     }
 
     score.clamp(0.0, 100.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenize_terms_ignores_negative_operators_and_keeps_unicode() {
+        let terms = tokenize_terms("Sihanoukville raid lừa đảo 孤注一掷 -watermark -gameplay");
+        assert!(terms.contains("sihanoukville"));
+        assert!(terms.contains("raid"));
+        assert!(terms.contains("lừa"));
+        assert!(terms.contains("đảo"));
+        assert!(terms.contains("孤注一掷"));
+        assert!(!terms.contains("watermark"));
+        assert!(!terms.contains("gameplay"));
+    }
 }

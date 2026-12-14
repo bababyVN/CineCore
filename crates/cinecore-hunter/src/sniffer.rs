@@ -4,8 +4,124 @@ use crate::{ArticleEvidence, MediaCandidate};
 use anyhow::{bail, Result};
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn trunc_unicode(s: &str, max_chars: usize) -> String {
+    let norm: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if norm.chars().count() <= max_chars {
+        norm
+    } else {
+        norm.chars().take(max_chars).collect()
+    }
+}
+
+fn extract_image_context_map(html: &str, base_url: &str) -> HashMap<String, String> {
+    static FIG_RE: OnceLock<Regex> = OnceLock::new();
+    static FIGCAP_RE: OnceLock<Regex> = OnceLock::new();
+    static IMG_RE: OnceLock<Regex> = OnceLock::new();
+    static P_RE: OnceLock<Regex> = OnceLock::new();
+
+    let fig_re = FIG_RE.get_or_init(|| Regex::new(r"(?is)<figure\b[^>]*>.*?</figure>").unwrap());
+    let figcap_re = FIGCAP_RE.get_or_init(|| Regex::new(r"(?is)<figcaption[^>]*>(.*?)</figcaption>").unwrap());
+    let img_re = IMG_RE.get_or_init(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
+    let p_re = P_RE.get_or_init(|| Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").unwrap());
+
+    let mut map: HashMap<String, String> = HashMap::new();
+
+    let mut push_ctx = |url: String, extra: &str| {
+        let e = trunc_unicode(extra, 180);
+        if e.chars().count() < 6 {
+            return;
+        }
+        map.entry(url)
+            .and_modify(|cur| {
+                if !cur.to_lowercase().contains(&e.to_lowercase()) && cur.chars().count() < 260 {
+                    cur.push_str(" | ");
+                    cur.push_str(&e);
+                }
+            })
+            .or_insert(e);
+    };
+
+    for fm in fig_re.find_iter(html).take(30) {
+        let block = fm.as_str();
+        let cap_txt = figcap_re
+            .captures(block)
+            .and_then(|c| c.get(1))
+            .map(|m| strip_html(m.as_str()))
+            .unwrap_or_default();
+        if cap_txt.trim().is_empty() {
+            continue;
+        }
+        for im in img_re.find_iter(block) {
+            let tag = im.as_str();
+            for attr in ["data-src", "data-lazy-src", "data-original", "src"] {
+                if let Some(src) = extract_attr(tag, attr) {
+                    if let Some(u) = resolve_url(base_url, &src) {
+                        push_ctx(u, &cap_txt);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    for im in img_re.find_iter(html).take(40) {
+        let tag = im.as_str();
+        let mut resolved = None;
+        for attr in ["data-src", "data-lazy-src", "data-original", "src"] {
+            if let Some(src) = extract_attr(tag, attr) {
+                if let Some(u) = resolve_url(base_url, &src) {
+                    resolved = Some(u);
+                    break;
+                }
+            }
+        }
+        let Some(url) = resolved else {
+            continue;
+        };
+
+        if let Some(alt) = extract_attr(tag, "alt").or_else(|| extract_attr(tag, "title")) {
+            push_ctx(url.clone(), &alt);
+        }
+
+        let s_idx = floor_char_boundary(html, im.start().saturating_sub(600));
+        let e_idx = ceil_char_boundary(html, im.end().saturating_add(600));
+        let window = &html[s_idx..e_idx];
+        let mut best_p = String::new();
+        for pm in p_re.captures_iter(window) {
+            if let Some(m) = pm.get(1) {
+                let p_txt = strip_html(m.as_str());
+                if p_txt.chars().count() >= 25 {
+                    best_p = p_txt;
+                    break;
+                }
+            }
+        }
+        if !best_p.is_empty() {
+            push_ctx(url, &best_p);
+        }
+    }
+
+    map
+}
 
 fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
     let pat = format!(r#"(?i)\b{attr_name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#);
@@ -225,6 +341,7 @@ pub fn parse_html_evidence(
     } else {
         query
     };
+    let img_ctx_map = extract_image_context_map(html, page_url);
 
     let mut candidates = Vec::new();
     for img_url in clean_images.into_iter().take(max_candidates) {
@@ -233,7 +350,25 @@ pub fn parse_html_evidence(
         } else {
             headline.chars().take(120).collect()
         };
-        let sc = score_candidate(eff_query, &title_str, &snippet, &img_url, "web_sniffer", 0, 0, phase);
+
+        let mut parts: Vec<String> = Vec::new();
+        if !published_date.trim().is_empty() {
+            parts.push(trunc_unicode(&published_date, 32));
+        }
+        if let Some(per_img) = img_ctx_map.get(&img_url) {
+            if !per_img.trim().is_empty() {
+                parts.push(per_img.clone());
+            }
+        }
+        if !snippet.trim().is_empty() {
+            let meta_s = trunc_unicode(&snippet, 160);
+            if !parts.iter().any(|p| p.to_lowercase().contains(&meta_s.to_lowercase())) {
+                parts.push(meta_s);
+            }
+        }
+        let rich_snippet = trunc_unicode(&parts.join(" | "), 360);
+
+        let sc = score_candidate(eff_query, &title_str, &rich_snippet, &img_url, "web_sniffer", 0, 0, phase);
         candidates.push(MediaCandidate {
             candidate_id: stable_id("ws", &img_url),
             query: eff_query.to_string(),
@@ -246,7 +381,7 @@ pub fn parse_html_evidence(
             media_url: img_url.clone(),
             page_url: page_url.to_string(),
             thumb_url: img_url,
-            snippet: snippet.chars().take(240).collect(),
+            snippet: rich_snippet,
             width: 0,
             height: 0,
             duration_s: 0.0,
@@ -287,4 +422,40 @@ pub fn sniff_webpage(
         Some(1_500_000),
     )?;
     Ok(parse_html_evidence(url, &html, query, scope, phase, max_candidates))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniffer_extracts_figure_caption_alt_and_surrounding_paragraph() {
+        let html = r#"
+        <html><head>
+            <title>Phnom Penh Raid Report</title>
+            <meta property="article:published_time" content="2025-02-14">
+            <meta name="description" content="Cambodia authorities shut down cyber scam compound.">
+        </head><body>
+            <figure>
+                <img src="https://example.com/raid_desks.jpg" alt="Police raid desks">
+                <figcaption>Armed officers inspect scam desks in Phnom Penh</figcaption>
+            </figure>
+            <p>Authorities rescued 200 foreign workers from the fortified compound during the morning raid.</p>
+        </body></html>"#;
+
+        let (ev, cands) = parse_html_evidence(
+            "https://news.example.com/raid",
+            html,
+            "Phnom Penh police raid",
+            "doc",
+            "now",
+            5,
+        );
+        assert_eq!(ev.published_date, "2025-02-14");
+        assert_eq!(cands.len(), 1);
+        let snip = &cands[0].snippet;
+        assert!(snip.contains("2025-02-14"));
+        assert!(snip.contains("Armed officers inspect scam desks in Phnom Penh"));
+        assert!(snip.contains("Authorities rescued 200 foreign workers"));
+    }
 }

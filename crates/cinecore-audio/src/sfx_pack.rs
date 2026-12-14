@@ -18,10 +18,13 @@ pub enum SfxKind {
     PaperSlide,
     PopTick,
     AmbienceCinemaBed,
+    ComedyPop,
+    RecordScratch,
+    CuriosityDing,
 }
 
 impl SfxKind {
-    pub const ALL: [SfxKind; 8] = [
+    pub const ALL: [SfxKind; 11] = [
         SfxKind::WhooshFast,
         SfxKind::WhooshDeep,
         SfxKind::RiserTension,
@@ -30,6 +33,9 @@ impl SfxKind {
         SfxKind::PaperSlide,
         SfxKind::PopTick,
         SfxKind::AmbienceCinemaBed,
+        SfxKind::ComedyPop,
+        SfxKind::RecordScratch,
+        SfxKind::CuriosityDing,
     ];
 
     pub fn file_stem(self) -> &'static str {
@@ -42,6 +48,9 @@ impl SfxKind {
             SfxKind::PaperSlide => "paper_slide",
             SfxKind::PopTick => "pop_tick",
             SfxKind::AmbienceCinemaBed => "ambience_cinema_bed",
+            SfxKind::ComedyPop => "comedy_pop",
+            SfxKind::RecordScratch => "record_scratch",
+            SfxKind::CuriosityDing => "curiosity_ding",
         }
     }
 
@@ -55,6 +64,9 @@ impl SfxKind {
             SfxKind::PaperSlide => 340,
             SfxKind::PopTick => 120,
             SfxKind::AmbienceCinemaBed => 12_000,
+            SfxKind::ComedyPop => 160,
+            SfxKind::RecordScratch => 320,
+            SfxKind::CuriosityDing => 480,
         }
     }
 }
@@ -275,6 +287,60 @@ fn synth_ambience_cinema_bed(duration_s: f64) -> Vec<f64> {
     raw
 }
 
+fn synth_comedy_pop(duration_s: f64) -> Vec<f64> {
+    let n = (duration_s * SAMPLE_RATE as f64) as usize;
+    let mut phase = 0.0f64;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let sec = i as f64 / SAMPLE_RATE as f64;
+        let t = i as f64 / (n.saturating_sub(1).max(1)) as f64;
+        let freq = 260.0 + 720.0 * (1.0 - (-sec * 38.0).exp());
+        phase += 2.0 * PI * freq / SAMPLE_RATE as f64;
+        let env = (sec / 0.004).min(1.0) * (-sec * 24.0).exp() * if t > 0.88 { (1.0 - t) / 0.12 } else { 1.0 };
+        out.push((phase.sin() + 0.18 * (phase * 2.0).sin()) * env * 0.75);
+    }
+    out
+}
+
+fn synth_record_scratch(duration_s: f64) -> Vec<f64> {
+    let n = (duration_s * SAMPLE_RATE as f64) as usize;
+    let mut rng = XorShift64(0x5C4A_7C40);
+    let mut phase = 0.0f64;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f64 / (n.saturating_sub(1).max(1)) as f64;
+        let freq = if t < 0.35 {
+            720.0 - 520.0 * (t / 0.35)
+        } else if t < 0.70 {
+            200.0 + 440.0 * ((t - 0.35) / 0.35)
+        } else {
+            640.0 - 510.0 * ((t - 0.70) / 0.30)
+        };
+        phase += 2.0 * PI * freq / SAMPLE_RATE as f64;
+        let saw_approx = phase.sin() + 0.45 * (phase * 2.0).sin() + 0.25 * (phase * 3.0).sin();
+        let needle_grit = rng.next_bipolar() * 0.18;
+        let env = (t / 0.04).min(1.0) * (1.0 - t).powf(0.65);
+        out.push((saw_approx * 0.48 + needle_grit) * env * 0.85);
+    }
+    out
+}
+
+fn synth_curiosity_ding(duration_s: f64) -> Vec<f64> {
+    let n = (duration_s * SAMPLE_RATE as f64) as usize;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let sec = i as f64 / SAMPLE_RATE as f64;
+        let t = i as f64 / (n.saturating_sub(1).max(1)) as f64;
+        let f1 = (2.0 * PI * 880.0 * sec).sin() * (-sec * 7.5).exp();
+        let f2 = 0.45 * (2.0 * PI * 1318.5 * sec).sin() * (-sec * 10.0).exp();
+        let f3 = 0.22 * (2.0 * PI * 1760.0 * sec).sin() * (-sec * 14.0).exp();
+        let attack = (sec / 0.004).min(1.0);
+        let tail = if t > 0.90 { (1.0 - t) / 0.10 } else { 1.0 };
+        out.push((f1 + f2 + f3) * attack * tail * 0.65);
+    }
+    out
+}
+
 fn synthesize_sfx_samples(kind: SfxKind) -> Vec<f64> {
     let dur_s = kind.default_duration_ms() as f64 / 1000.0;
     match kind {
@@ -286,6 +352,9 @@ fn synthesize_sfx_samples(kind: SfxKind) -> Vec<f64> {
         SfxKind::PaperSlide => synth_paper_slide(dur_s),
         SfxKind::PopTick => synth_pop_tick(dur_s),
         SfxKind::AmbienceCinemaBed => synth_ambience_cinema_bed(dur_s),
+        SfxKind::ComedyPop => synth_comedy_pop(dur_s),
+        SfxKind::RecordScratch => synth_record_scratch(dur_s),
+        SfxKind::CuriosityDing => synth_curiosity_ding(dur_s),
     }
 }
 

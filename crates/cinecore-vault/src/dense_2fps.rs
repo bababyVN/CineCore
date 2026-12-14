@@ -187,6 +187,8 @@ pub fn dense_slice_scene_2fps(
             characters: sc_chars.clone(),
             dense_labels: labels_with_cue,
             virtual_url: None,
+            scene_card: None,
+            ..Default::default()
         };
 
         vault.atoms.retain(|x| x.atom_id != aid);

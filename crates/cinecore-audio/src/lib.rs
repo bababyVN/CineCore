@@ -36,7 +36,7 @@ mod tests {
         fs::write(&custom_whoosh, &custom_bytes).unwrap();
 
         let pack = ensure_sfx_pack(&dir).unwrap();
-        assert_eq!(pack.files.len(), 8);
+        assert_eq!(pack.files.len(), 11);
         assert_eq!(pack.path_for(SfxKind::WhooshFast).unwrap(), custom_whoosh.as_path());
         assert_eq!(fs::read(&custom_whoosh).unwrap(), custom_bytes);
 
@@ -101,7 +101,7 @@ mod tests {
                     is_section_start: false, lower_third_label: "".into(), required_source_id: None,
                     required_scope: None, required_phase: None, quote_keywords: vec![],
                     required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
-                    dense_2fps_action: false, narrative_arc: None,
+                    dense_2fps_action: false, narrative_arc: None, ..Default::default()
                 },
                 StoryNode {
                     id: 2, start_ms: 3000, end_ms: 6000, narration: "Two".into(), visual_cue: "".into(),
@@ -110,9 +110,10 @@ mod tests {
                     is_section_start: false, lower_third_label: "".into(), required_source_id: None,
                     required_scope: None, required_phase: None, quote_keywords: vec![],
                     required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
-                    dense_2fps_action: false, narrative_arc: None,
+                    dense_2fps_action: false, narrative_arc: None, ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         let prof = VoiceProsodyProfile {
             voice_path: "v.wav".into(),
@@ -147,7 +148,7 @@ mod tests {
             lower_third_label: "".into(), required_source_id: None, required_scope: None,
             required_phase: None, quote_keywords: vec![], required_scene_id: None,
             preferred_scene_ids: vec![], required_characters: vec![], dense_2fps_action: false,
-            narrative_arc: None,
+            narrative_arc: None, ..Default::default()
         };
         let mk_atom = |id: &str, kind: &str, phase: &str| MediaAtom {
             atom_id: id.into(), source_id: id.into(), source_title: id.into(), uri: "x".into(),
@@ -156,7 +157,7 @@ mod tests {
             transcript: "".into(), action_caption: "".into(), phash: "0".into(), clean: true,
             tags: vec![], embedding: vec![1.0], thumb_path: "".into(), crop_zoom: 1.0,
             has_corner_bug: false, letterbox_ratio: 0.0, scene_id: "".into(), characters: vec![],
-            dense_labels: vec![], virtual_url: None,
+            dense_labels: vec![], virtual_url: None, scene_card: None, ..Default::default()
         };
 
         let vault = VaultStore {
@@ -168,16 +169,18 @@ mod tests {
                 mk_atom("a3", "video", "then"),
                 mk_atom("a4", "photo", "now"),
             ],
+            ..Default::default()
         };
         let tl = SolvedTimeline {
             project_name: "p".into(), video_title: "t".into(), cartridge_name: "docu".into(),
             voice_path: "".into(), srt_path: "".into(), bgm_path: "".into(), watermark_label: "CC".into(),
             nodes: vec![
-                SolvedNode { node: mk_node(1, 0, 3500, "Intro film story", BeatTier::Broll, Mood::Nostalgic, false), chosen_atom_id: Some("a1".into()), top_candidates: vec![] },
-                SolvedNode { node: mk_node(2, 3500, 7000, "However the truth was shocking.", BeatTier::Hero, Mood::Tense, false), chosen_atom_id: Some("a2".into()), top_candidates: vec![] },
-                SolvedNode { node: mk_node(3, 7000, 10500, "Everything fell quiet again.", BeatTier::Broll, Mood::Reflective, false), chosen_atom_id: Some("a3".into()), top_candidates: vec![] },
-                SolvedNode { node: mk_node(4, 10500, 14000, "Today in 2026 look at this.", BeatTier::Broll, Mood::Neutral, false), chosen_atom_id: Some("a4".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(1, 0, 3500, "Intro film story", BeatTier::Broll, Mood::Nostalgic, false), chosen_atom_id: Some("a1".into()), top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: mk_node(2, 3500, 7000, "However the truth was shocking.", BeatTier::Hero, Mood::Tense, false), chosen_atom_id: Some("a2".into()), top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: mk_node(3, 7000, 10500, "Everything fell quiet again.", BeatTier::Broll, Mood::Reflective, false), chosen_atom_id: Some("a3".into()), top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: mk_node(4, 10500, 14000, "Today in 2026 look at this.", BeatTier::Broll, Mood::Neutral, false), chosen_atom_id: Some("a4".into()), top_candidates: vec![], ..Default::default() },
             ],
+            ..Default::default()
         };
         let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu","bgm_volume":0.20,"show_section_titles":true}"#).unwrap();
         let plan = build_sound_design_plan(&tl, &vault, &spec, None);
@@ -188,5 +191,70 @@ mod tests {
         assert!(plan.sfx_cues.iter().any(|c| c.kind == SfxKind::RiserTension));
         assert!(plan.sfx_cues.iter().any(|c| c.kind == SfxKind::SubBoom && c.start_ms == 3500));
         assert!(plan.sfx_cues.iter().any(|c| c.kind == SfxKind::CameraShutter && c.beat_id == 4));
+    }
+
+    #[test]
+    fn comedy_punchline_triggers_silence_and_scratch_while_breathe_stays_quiet() {
+        use cinecore_ir::DirectorIntent;
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![],
+            ..Default::default()
+        };
+        let mut n1 = StoryNode {
+            id: 1,
+            start_ms: 0,
+            end_ms: 3000,
+            narration: "Calm setup".into(),
+            mood: Mood::Neutral,
+            ..Default::default()
+        };
+        n1.intent = DirectorIntent::HookCuriosity;
+        let mut n2 = StoryNode {
+            id: 2,
+            start_ms: 3000,
+            end_ms: 6000,
+            narration: "And then the cow stared right back!".into(),
+            mood: Mood::Funny,
+            ..Default::default()
+        };
+        n2.intent = DirectorIntent::ComedyPunchline;
+        n2.comedy_silence_ms = 550;
+
+        let mut n3 = StoryNode {
+            id: 3,
+            start_ms: 6000,
+            end_ms: 11000,
+            narration: "Quiet reflection.".into(),
+            mood: Mood::Sad,
+            tier: BeatTier::Hero,
+            is_section_start: true,
+            ..Default::default()
+        };
+        n3.intent = DirectorIntent::EmotionalBreathe;
+
+        let tl = SolvedTimeline {
+            project_name: "p".into(),
+            video_title: "v".into(),
+            cartridge_name: "c".into(),
+            voice_path: "".into(),
+            srt_path: "".into(),
+            bgm_path: "".into(),
+            watermark_label: "W".into(),
+            nodes: vec![
+                SolvedNode { node: n1, chosen_atom_id: None, top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: n2, chosen_atom_id: None, top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: n3, chosen_atom_id: None, top_candidates: vec![], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let cart: CartridgeSpec = serde_json::from_str(r#"{"name":"c","show_section_titles":true}"#).unwrap();
+        let plan = build_sound_design_plan(&tl, &vault, &cart, None);
+
+        assert!(plan.music_drops.iter().any(|d| d.target_beat_id == 2 && d.trigger_reason == "comedy_punchline_silence"));
+        assert!(plan.sfx_cues.iter().any(|s| s.beat_id == 1 && s.kind == SfxKind::CuriosityDing));
+        assert!(plan.sfx_cues.iter().any(|s| s.beat_id == 2 && s.kind == SfxKind::RecordScratch));
+        assert!(plan.sfx_cues.iter().all(|s| s.beat_id != 3));
     }
 }

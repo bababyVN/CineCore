@@ -704,6 +704,7 @@ pub fn query_youtube_meta(query: &str, scope: &str, phase: &str, limit: usize) -
         "yt-dlp"
     };
     let mut cmd = Command::new(yt_exe);
+    crate::sniper::append_ytdlp_auth_args(&mut cmd, false);
     cmd.args([
         "--no-warnings",
         "--skip-download",
@@ -1035,4 +1036,426 @@ pub fn query_youtube_api(query: &str, scope: &str, phase: &str, api_key: &str, l
         }
     }
     out
+}
+
+/// Zero-Key Provider 8: NASA Image & Video Library HD Assets
+pub fn query_nasa_media(query: &str, scope: &str, phase: &str, limit: usize) -> Vec<MediaCandidate> {
+    let url = format!(
+        "https://images-api.nasa.gov/search?q={}&media_type=image,video&page_size={}",
+        percent_encode(query),
+        limit.clamp(1, 8)
+    );
+    let Ok(v) = http_get_json(&url, &[], 10) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let Some(items) = v.pointer("/collection/items").and_then(|x| x.as_array()) else {
+        return out;
+    };
+    for it in items {
+        let Some(data) = it.pointer("/data/0") else {
+            continue;
+        };
+        let media_type = data.get("media_type").and_then(|m| m.as_str()).unwrap_or("image");
+        let title = data.get("title").and_then(|t| t.as_str()).unwrap_or(query);
+        let desc = data.get("description").and_then(|d| d.as_str()).unwrap_or("");
+        let thumb = it
+            .get("links")
+            .and_then(|l| l.as_array())
+            .and_then(|arr| arr.iter().find(|x| x.get("render").and_then(|r| r.as_str()) == Some("image")))
+            .and_then(|x| x.get("href").and_then(|h| h.as_str()))
+            .unwrap_or("");
+
+        let mut media_url = thumb.to_string();
+        let mut kind = "photo";
+        if media_type == "video" {
+            if let Some(manifest_url) = it.get("href").and_then(|h| h.as_str()) {
+                if let Ok(Value::Array(urls)) = http_get_json(manifest_url, &[], 6) {
+                    if let Some(mp4) = urls
+                        .iter()
+                        .filter_map(|u| u.as_str())
+                        .find(|u| u.ends_with("~medium.mp4") || u.ends_with("~orig.mp4") || u.ends_with(".mp4"))
+                    {
+                        media_url = mp4.replace("http://", "https://");
+                        kind = "video";
+                    }
+                }
+            }
+        }
+        if media_url.is_empty() {
+            continue;
+        }
+        if let Some(c) = mk_candidate(
+            "nasa",
+            query,
+            scope,
+            phase,
+            "nasa_media",
+            kind,
+            title,
+            &media_url,
+            &media_url,
+            thumb,
+            desc,
+            1280,
+            720,
+            0.0,
+            &["nasa", "public_domain"],
+        ) {
+            out.push(c);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Zero-Key Provider 9: Wikimedia Commons Motion Videos (.webm/.mp4 <= 45MB)
+pub fn query_wikimedia_videos(query: &str, scope: &str, phase: &str, limit: usize) -> Vec<MediaCandidate> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut attempts: Vec<String> = vec![query.to_string()];
+    if words.len() > 2 {
+        attempts.push(words[..2].join(" "));
+    }
+    if words.len() > 1 {
+        attempts.push(words[0].to_string());
+    }
+
+    let mut out = Vec::new();
+    for term in &attempts {
+        let url = format!(
+            "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrsearch={}filetype%3Avideo&gsrlimit={}&prop=imageinfo&iiprop=url|size|mime",
+            percent_encode(&format!("{term} ")),
+            (limit * 2).clamp(2, 10)
+        );
+        let Ok(v) = http_get_json(&url, &[], 10) else {
+            continue;
+        };
+        let Some(pages) = v.pointer("/query/pages").and_then(|p| p.as_object()) else {
+            continue;
+        };
+        for pg in pages.values() {
+            let Some(info) = pg.pointer("/imageinfo/0") else {
+                continue;
+            };
+            let mime = info.get("mime").and_then(|m| m.as_str()).unwrap_or("");
+            if !mime.starts_with("video/") {
+                continue;
+            }
+            let sz = info.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+            if sz > 45_000_000 {
+                continue;
+            }
+            let w = info.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let h = info.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let vid_url = info
+                .get("url")
+                .and_then(|u| u.as_str())
+                .unwrap_or("")
+                .split('?')
+                .next()
+                .unwrap_or("");
+            let title = pg
+                .get("title")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .trim_start_matches("File:");
+            if let Some(c) = mk_candidate(
+                "wmv",
+                query,
+                scope,
+                phase,
+                "wikimedia_video",
+                "video",
+                title,
+                vid_url,
+                vid_url,
+                vid_url,
+                title,
+                w,
+                h,
+                0.0,
+                &["wikimedia", "motion_broll"],
+            ) {
+                out.push(c);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// Optional Bucket Provider: Pixabay HD Stock Videos (requires PIXABAY_API_KEY)
+pub fn query_pixabay_videos(query: &str, scope: &str, phase: &str, api_key: &str, limit: usize) -> Vec<MediaCandidate> {
+    let url = format!(
+        "https://pixabay.com/api/videos/?key={}&q={}&per_page={}",
+        percent_encode(api_key),
+        percent_encode(query),
+        limit.clamp(1, 10)
+    );
+    let Ok(v) = http_get_json(&url, &[], 10) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let Some(hits) = v.get("hits").and_then(|h| h.as_array()) else {
+        return out;
+    };
+    for h in hits {
+        let vid = h.pointer("/videos/medium").or_else(|| h.pointer("/videos/small"));
+        let Some(obj) = vid else {
+            continue;
+        };
+        let mp4 = obj.get("url").and_then(|u| u.as_str()).unwrap_or("");
+        let w = obj.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let ht = obj.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        let dur = h.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let page = h.get("pageURL").and_then(|u| u.as_str()).unwrap_or("");
+        let tags_str = h.get("tags").and_then(|t| t.as_str()).unwrap_or(query);
+        if let Some(c) = mk_candidate(
+            "pxb",
+            query,
+            scope,
+            phase,
+            "pixabay_video",
+            "video",
+            tags_str,
+            mp4,
+            page,
+            "",
+            tags_str,
+            w,
+            ht,
+            dur,
+            &["pixabay", "stock"],
+        ) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Optional Bucket Provider: Tenor Comedy / Reaction MP4s (requires TENOR_API_KEY)
+pub fn query_tenor_memes(query: &str, scope: &str, phase: &str, api_key: &str, limit: usize) -> Vec<MediaCandidate> {
+    let url = format!(
+        "https://tenor.googleapis.com/v2/search?q={}&key={}&limit={}&media_filter=mp4",
+        percent_encode(query),
+        percent_encode(api_key),
+        limit.clamp(1, 8)
+    );
+    let Ok(v) = http_get_json(&url, &[], 8) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let Some(results) = v.get("results").and_then(|r| r.as_array()) else {
+        return out;
+    };
+    for r in results {
+        let mp4 = r.pointer("/media_formats/mp4/url").and_then(|u| u.as_str()).unwrap_or("");
+        if mp4.is_empty() {
+            continue;
+        }
+        let dims = r.pointer("/media_formats/mp4/dims").and_then(|d| d.as_array());
+        let w = dims.and_then(|a| a.first()).and_then(|x| x.as_u64()).unwrap_or(640) as u32;
+        let h = dims.and_then(|a| a.get(1)).and_then(|x| x.as_u64()).unwrap_or(360) as u32;
+        let desc = r.get("content_description").and_then(|d| d.as_str()).unwrap_or(query);
+        let page = r.get("itemurl").and_then(|u| u.as_str()).unwrap_or("");
+        if let Some(c) = mk_candidate(
+            "tnr",
+            query,
+            scope,
+            phase,
+            "tenor_meme",
+            "video",
+            desc,
+            mp4,
+            page,
+            "",
+            desc,
+            w,
+            h,
+            2.5,
+            &["comedy_reaction", "meme"],
+        ) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_mixkit_discover_html(
+    html: &str,
+    query: &str,
+    scope: &str,
+    phase: &str,
+    limit: usize,
+) -> Vec<MediaCandidate> {
+    static VIDEO_RE: OnceLock<Regex> = OnceLock::new();
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    let vid_re = VIDEO_RE.get_or_init(|| {
+        Regex::new(r"https://assets\.mixkit\.co/videos/(\d+)/(\d+)-(?:360|720|1080)\.mp4").unwrap()
+    });
+    let ttl_re = TITLE_RE.get_or_init(|| {
+        Regex::new(r#"item-grid-card__title[^>]*>([\s\S]{0,300}?)</h2>"#).unwrap()
+    });
+
+    let titles: Vec<(usize, String)> = ttl_re
+        .captures_iter(html)
+        .filter_map(|cap| {
+            let full = cap.get(0)?;
+            let raw = cap.get(1)?.as_str();
+            let clean = strip_html(raw).split_whitespace().collect::<Vec<_>>().join(" ");
+            if clean.is_empty() {
+                None
+            } else {
+                Some((full.start(), clean))
+            }
+        })
+        .collect();
+
+    let mut seen_ids = HashSet::new();
+    let mut out = Vec::new();
+    for cap in vid_re.captures_iter(html) {
+        let Some(m_full) = cap.get(0) else { continue };
+        let Some(m_id) = cap.get(1) else { continue };
+        let Some(m_id2) = cap.get(2) else { continue };
+        if m_id.as_str() != m_id2.as_str() {
+            continue;
+        }
+        let vid_id = m_id.as_str();
+        if !seen_ids.insert(vid_id.to_string()) {
+            continue;
+        }
+        let pos = m_full.start();
+        let title = titles
+            .iter()
+            .filter(|(tp, _)| *tp >= pos.saturating_sub(400) && *tp <= pos + 2500)
+            .min_by_key(|(tp, _)| tp.abs_diff(pos))
+            .map(|(_, t)| t.as_str())
+            .unwrap_or(query);
+
+        let mp4_720 = format!("https://assets.mixkit.co/videos/{vid_id}/{vid_id}-720.mp4");
+        let thumb = format!("https://assets.mixkit.co/videos/{vid_id}/{vid_id}-thumb-360-0.jpg");
+        let page = format!("https://mixkit.co/free-stock-video/");
+        let snip = format!("{title} | Mixkit royalty-free HD stock video");
+
+        if let Some(c) = mk_candidate(
+            "mxv",
+            query,
+            scope,
+            phase,
+            "mixkit_video",
+            "video",
+            title,
+            &mp4_720,
+            &page,
+            &thumb,
+            &snip,
+            1280,
+            720,
+            10.0,
+            &["stock", "motion", "broll"],
+        ) {
+            out.push(c);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Zero-Key Provider 10: Mixkit Royalty-Free HD Stock Video (direct 720p MP4, zero watermark)
+pub fn query_mixkit_videos(query: &str, scope: &str, phase: &str, limit: usize) -> Vec<MediaCandidate> {
+    let stopwords = [
+        "the", "a", "an", "of", "in", "at", "on", "to", "for", "with", "and", "or", "by", "from",
+        "into", "near", "over", "under", "across", "during", "real", "hd", "4k", "video", "footage",
+        "clip", "stock",
+    ];
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .filter(|w| !w.starts_with('-'))
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
+                .to_ascii_lowercase()
+        })
+        .filter(|w| w.len() >= 2 && !stopwords.contains(&w.as_str()))
+        .collect();
+
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    let mut slugs: Vec<String> = Vec::new();
+    if tokens.len() >= 3 {
+        slugs.push(tokens[..3].join("-"));
+    }
+    if tokens.len() >= 2 {
+        let s2 = tokens[..2].join("-");
+        if !slugs.contains(&s2) {
+            slugs.push(s2);
+        }
+    }
+    let s1 = tokens[0].clone();
+    if !slugs.contains(&s1) {
+        slugs.push(s1);
+    }
+
+    let lim = limit.clamp(1, 8);
+    let mut seen_urls = HashSet::new();
+    let mut out = Vec::new();
+    for slug in slugs {
+        let url = format!("https://mixkit.co/free-stock-video/discover/{slug}/");
+        let Ok(html) = http_get_text(&url, &[], 8, Some(450_000)) else {
+            continue;
+        };
+        let parsed = parse_mixkit_discover_html(&html, query, scope, phase, lim);
+        for c in parsed {
+            if seen_urls.insert(c.media_url.clone()) {
+                out.push(c);
+                if out.len() >= lim {
+                    return out;
+                }
+            }
+        }
+        if !out.is_empty() && out.len() >= 2 {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mixkit_discover_html_into_hd_mp4_candidates() {
+        let html = r#"
+        <div class="item-grid__item">
+          <video src="https://assets.mixkit.co/videos/31652/31652-360.mp4"></video>
+          <h2 class="item-grid-card__title">
+            Taking off into the night
+          </h2>
+        </div>
+        <div class="item-grid__item">
+          <video src="https://assets.mixkit.co/videos/22436/22436-360.mp4"></video>
+          <h2 class="item-grid-card__title">Rough stormy dark ocean waves</h2>
+        </div>
+        "#;
+        let out = parse_mixkit_discover_html(html, "airplane night", "", "", 4);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].media_url, "https://assets.mixkit.co/videos/31652/31652-720.mp4");
+        assert_eq!(out[0].title, "Taking off into the night");
+        assert_eq!(out[0].provider, "mixkit_video");
+        assert_eq!(out[0].kind, "video");
+        assert_eq!(out[1].media_url, "https://assets.mixkit.co/videos/22436/22436-720.mp4");
+    }
 }

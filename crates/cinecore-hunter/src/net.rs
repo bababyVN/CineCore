@@ -55,6 +55,14 @@ pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<
                 break st;
             }
             if start.elapsed() >= timeout {
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &child.id().to_string()])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = out_handle.join();

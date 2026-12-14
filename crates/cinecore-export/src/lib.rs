@@ -2,7 +2,10 @@
 
 use anyhow::{bail, Result};
 use cinecore_audio::{build_sound_design_plan, ensure_sfx_pack, SfxKind, SoundDesignPlan};
-use cinecore_gfx::{make_punch_in_keyframes, MotionGfxPlan, PunchInCue};
+use cinecore_gfx::{
+    detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
+    MotionGfxPlan, PunchInCue,
+};
 use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, SolvedTimeline, VaultStore};
 use cinecore_vault::probe_media;
 use serde_json::{json, Value};
@@ -292,7 +295,10 @@ fn make_dissolve_transition(duration_us: u64) -> Value {
     })
 }
 
-fn make_speed() -> Value { json!({ "id": new_id(), "type": "speed", "mode": 0, "speed": 1.0, "curve_speed": null }) }
+fn make_speed_with(speed: f64) -> Value {
+    json!({ "id": new_id(), "type": "speed", "mode": 0, "speed": speed, "curve_speed": null })
+}
+fn make_speed() -> Value { make_speed_with(1.0) }
 fn make_scm() -> Value { json!({ "id": new_id(), "type": "", "audio_channel_mapping": 0, "is_config_open": false }) }
 fn make_vocal() -> Value { json!({ "id": new_id(), "type": "vocal_separation", "choice": 0, "production_path": "", "time_range": null }) }
 fn make_color() -> Value { json!({ "id": new_id(), "type": "material_color", "gradient_angle": 90.0, "gradient_colors": [], "gradient_percents": [], "gradient_type": "", "is_color_gradient": false, "solid_color": "" }) }
@@ -301,29 +307,6 @@ fn make_canvas(blur: Option<f64>) -> Value {
         Some(b) => json!({ "id": new_id(), "type": "canvas_blur", "blur": b, "color": "", "image": "", "image_name": "", "source_platform": 0 }),
         None => json!({ "id": new_id(), "type": "canvas_color", "blur": 0.0, "color": "#00000000", "image": "", "image_name": "", "source_platform": 0 }),
     }
-}
-
-fn make_ken_burns_keyframes(dur_us: u64, zoom_in: bool, base_scale: f64) -> Vec<Value> {
-    let s0 = if zoom_in { 1.02 * base_scale } else { 1.11 * base_scale };
-    let s1 = if zoom_in { 1.11 * base_scale } else { 1.02 * base_scale };
-    vec![
-        json!({
-            "id": new_id(),
-            "property_type": "KFTypeScaleX",
-            "keyframe_list": [
-                { "id": new_id(), "time_offset": 0, "values": [s0], "curveType": "Line", "left_control": { "x": 0.0, "y": 0.0 }, "right_control": { "x": 0.0, "y": 0.0 }, "string_value": "" },
-                { "id": new_id(), "time_offset": dur_us, "values": [s1], "curveType": "Line", "left_control": { "x": 0.0, "y": 0.0 }, "right_control": { "x": 0.0, "y": 0.0 }, "string_value": "" }
-            ]
-        }),
-        json!({
-            "id": new_id(),
-            "property_type": "KFTypeScaleY",
-            "keyframe_list": [
-                { "id": new_id(), "time_offset": 0, "values": [s0], "curveType": "Line", "left_control": { "x": 0.0, "y": 0.0 }, "right_control": { "x": 0.0, "y": 0.0 }, "string_value": "" },
-                { "id": new_id(), "time_offset": dur_us, "values": [s1], "curveType": "Line", "left_control": { "x": 0.0, "y": 0.0 }, "right_control": { "x": 0.0, "y": 0.0 }, "string_value": "" }
-            ]
-        }),
-    ]
 }
 
 fn make_video_segment(
@@ -338,6 +321,17 @@ fn make_video_segment(
     common_keyframes: Vec<Value>,
     refs: Vec<String>,
 ) -> Value {
+    let has_scale_kf = common_keyframes.iter().any(|k| {
+        k.get("property_type")
+            .and_then(|v| v.as_str())
+            .map(|s| s.starts_with("KFTypeScale"))
+            .unwrap_or(false)
+    });
+    let uniform_scale = if has_scale_kf {
+        json!({ "on": false, "value": 1.0 })
+    } else {
+        json!({ "on": true, "value": scale })
+    };
     json!({
         "id": new_id(), "material_id": mat_id,
         "source_timerange": { "start": ss, "duration": sd },
@@ -346,7 +340,7 @@ fn make_video_segment(
         "desc": "", "state": 0, "speed": 1.0, "is_loop": false, "is_tone_modify": false, "reverse": false,
         "intensifies_audio": false, "cartoon": false, "volume": vol, "last_nonzero_volume": 1.0,
         "clip": { "scale": { "x": scale, "y": scale }, "rotation": 0.0, "transform": { "x": 0.0, "y": 0.0 }, "flip": { "vertical": false, "horizontal": false }, "alpha": alpha },
-        "uniform_scale": { "on": true, "value": scale }, "extra_material_refs": refs, "render_index": 0,
+        "uniform_scale": uniform_scale, "extra_material_refs": refs, "render_index": 0,
         "keyframe_refs": [], "enable_lut": true, "enable_adjust": true, "enable_hsl": true, "visible": true,
         "group_id": "", "track_render_index": 0, "track_attribute": 0, "is_placeholder": false,
         "template_id": "", "template_scene": "default", "common_keyframes": common_keyframes, "source": "segmentsourcenormal"
@@ -512,8 +506,8 @@ pub fn export_capcut_v9_full(
         Ok(rec)
     };
 
-    let mut attach_visual_refs = |blur: Option<f64>| -> Vec<String> {
-        let sp = make_speed();
+    let mut attach_visual_refs_with_speed = |blur: Option<f64>, spd: f64| -> Vec<String> {
+        let sp = make_speed_with(spd);
         let cm = make_canvas(blur);
         let sc = make_scm();
         let mc = make_color();
@@ -556,6 +550,7 @@ pub fn export_capcut_v9_full(
     let mut prev_seg_dur = 0u64;
     let mut photo_idx = 0usize;
     let mut applied_punch_ins = 0usize;
+    let mut used_file_ranges: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
 
     for sn in &tl.nodes {
         let n = &sn.node;
@@ -571,7 +566,15 @@ pub fn export_capcut_v9_full(
         let (mat_id, mat_dur_us, w, h, _) = get_or_add_visual(Path::new(&atom.uri), is_photo)?;
 
         let aspect = if h > 0 { w as f64 / h as f64 } else { 1.77 };
-        let refs = attach_visual_refs(if aspect < 1.65 { Some(0.62) } else { None });
+        let clip_speed = if !is_photo && n.speed > 0.05 {
+            (n.speed as f64).clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
+        let refs = attach_visual_refs_with_speed(
+            if aspect < 1.65 { Some(0.62) } else { None },
+            clip_speed,
+        );
 
         if let Some(prev) = v1_segs.last_mut() {
             let needs_dissolve = cartridge.dissolve_all
@@ -587,26 +590,70 @@ pub fn export_capcut_v9_full(
             }
         }
 
-        let src_start = if is_photo {
+        let needed_src_dur = ((dur_us as f64) * clip_speed).round() as u64;
+        let mut src_start = if is_photo {
             0
         } else {
-            (atom.start_ms * MS_TO_US).min(mat_dur_us.saturating_sub(dur_us.min(mat_dur_us)))
+            (atom.start_ms * MS_TO_US).min(mat_dur_us.saturating_sub(needed_src_dur.min(mat_dur_us)))
         };
-        let src_dur = if is_photo { dur_us } else { dur_us.min(mat_dur_us.saturating_sub(src_start)).max(500_000) };
+        let mut src_dur = if is_photo {
+            dur_us
+        } else {
+            needed_src_dur.min(mat_dur_us.saturating_sub(src_start)).max(500_000)
+        };
+        if !is_photo {
+            let file_key = fs::canonicalize(Path::new(&atom.uri))
+                .unwrap_or_else(|_| PathBuf::from(&atom.uri))
+                .to_string_lossy()
+                .to_string();
+            let ranges = used_file_ranges.entry(file_key).or_default();
+            let orig_start = src_start;
+            for _ in 0..5 {
+                let end_pos = src_start.saturating_add(src_dur);
+                let max_hit_end = ranges
+                    .iter()
+                    .filter(|(u0, u1)| src_start < *u1 && *u0 < end_pos)
+                    .map(|(_, u1)| *u1)
+                    .max();
+                let Some(hit_end) = max_hit_end else { break };
+                let shifted = hit_end.saturating_add(100_000);
+                if shifted <= orig_start.saturating_add(4_000_000)
+                    && shifted.saturating_add(500_000) <= mat_dur_us
+                {
+                    src_start = shifted;
+                    src_dur = needed_src_dur.min(mat_dur_us.saturating_sub(src_start)).max(500_000);
+                } else {
+                    break;
+                }
+            }
+            ranges.push((src_start, src_start.saturating_add(src_dur)));
+        }
         let vol = compute_v1_segment_volume(n.tier, is_photo, cartridge);
         let base_scale = (atom.crop_zoom as f64).clamp(1.0, 1.34);
-        let keyframes = if let Some(pc) = punch_by_beat.get(&n.id) {
-            applied_punch_ins += 1;
-            make_punch_in_keyframes(dur_us, base_scale, pc.peak_scale, pc.hold_ms * MS_TO_US)
-        } else if is_photo {
-            let kf = make_ken_burns_keyframes(dur_us, photo_idx % 2 == 0, base_scale);
+        let keyframes = if is_photo {
+            let (fx, fy) = if let Some([cx, cy]) = n.camera_focus {
+                (cx as f64, cy as f64)
+            } else if (atom.focal_x - 0.5).abs() > 0.02 || (atom.focal_y - 0.5).abs() > 0.02 {
+                (atom.focal_x as f64, atom.focal_y as f64)
+            } else {
+                let fp = detect_image_focal_point(Path::new(&atom.uri)).unwrap_or_default();
+                (fp.x as f64, fp.y as f64)
+            };
+            let kf = make_smart_ken_burns_keyframes(dur_us, photo_idx % 2 == 0, base_scale, fx, fy);
             photo_idx += 1;
             kf
+        } else if let Some(pc) = punch_by_beat.get(&n.id) {
+            applied_punch_ins += 1;
+            make_punch_in_keyframes(dur_us, base_scale, pc.peak_scale, pc.hold_ms * MS_TO_US)
         } else {
             Vec::new()
         };
 
-        v1_segs.push(make_video_segment(&mat_id, start_us, dur_us, src_start, src_dur, vol, 1.0, base_scale, keyframes, refs));
+        let mut seg = make_video_segment(&mat_id, start_us, dur_us, src_start, src_dur, vol, 1.0, base_scale, keyframes, refs);
+        if (clip_speed - 1.0).abs() > 0.01 {
+            seg["speed"] = json!(clip_speed);
+        }
+        v1_segs.push(seg);
         prev_was_photo = is_photo;
         prev_seg_dur = dur_us;
 
@@ -645,45 +692,73 @@ pub fn export_capcut_v9_full(
         let mut cursor = 0u64;
         while cursor < total_end_us {
             let chunk = gdur.min(total_end_us - cursor).max(1);
-            let refs = attach_visual_refs(None);
+            let refs = attach_visual_refs_with_speed(None, 1.0);
             v2_grain_segs.push(make_video_segment(&gid, cursor, chunk, 0, chunk, 0.0, cartridge.grain_opacity, 1.0, Vec::new(), refs));
             cursor += chunk;
         }
     }
     if total_end_us > 0 && cartridge.vignette_opacity > 0.01 {
         let (vid, _, _, _, _) = get_or_add_visual(&overlays["vignette"], true)?;
-        let refs = attach_visual_refs(None);
+        let refs = attach_visual_refs_with_speed(None, 1.0);
         v3_vig_segs.push(make_video_segment(&vid, 0, total_end_us, 0, total_end_us, 0.0, cartridge.vignette_opacity, 1.0, Vec::new(), refs));
     }
     if total_end_us > 0 && cartridge.watermark_opacity > 0.01 {
         let (wid, _, _, _, _) = get_or_add_visual(&overlays["watermark"], true)?;
-        let refs = attach_visual_refs(None);
+        let refs = attach_visual_refs_with_speed(None, 1.0);
         v4_wm_segs.push(make_video_segment(&wid, 0, total_end_us, 0, total_end_us, 0.0, cartridge.watermark_opacity, 1.0, Vec::new(), refs));
     }
 
     if let Some(gp) = gfx_plan {
+        let html_beats: HashSet<usize> = gp.html_overlays.iter().map(|ho| ho.beat_id).collect();
+        let html_ranges: Vec<(u64, u64)> = gp
+            .html_overlays
+            .iter()
+            .filter(|ho| !ho.rendered_path.is_empty() && Path::new(&ho.rendered_path).is_file())
+            .map(|ho| (ho.start_ms, ho.start_ms.saturating_add(ho.duration_ms)))
+            .collect();
+        let overlaps_html = |beat_id: usize, st: u64, du: u64| -> bool {
+            if html_beats.contains(&beat_id) {
+                return true;
+            }
+            let en = st.saturating_add(du);
+            html_ranges.iter().any(|(hs, he)| st < *he && *hs < en)
+        };
+
         let mut gfx_overlay_items: Vec<(u64, u64, &str)> = Vec::new();
         for sp in &gp.split_screens {
-            if !sp.rendered_path.is_empty() && Path::new(&sp.rendered_path).is_file() {
+            if !sp.rendered_path.is_empty()
+                && Path::new(&sp.rendered_path).is_file()
+                && !overlaps_html(sp.beat_id, sp.start_ms, sp.duration_ms)
+            {
                 gfx_overlay_items.push((sp.start_ms, sp.duration_ms, &sp.rendered_path));
             }
         }
         for nc in &gp.newspaper_cards {
-            if !nc.rendered_path.is_empty() && Path::new(&nc.rendered_path).is_file() {
+            if !nc.rendered_path.is_empty()
+                && Path::new(&nc.rendered_path).is_file()
+                && !overlaps_html(nc.beat_id, nc.start_ms, nc.duration_ms)
+            {
                 gfx_overlay_items.push((nc.start_ms, nc.duration_ms, &nc.rendered_path));
+            }
+        }
+        for ho in &gp.html_overlays {
+            if !ho.rendered_path.is_empty() && Path::new(&ho.rendered_path).is_file() {
+                gfx_overlay_items.push((ho.start_ms, ho.duration_ms, &ho.rendered_path));
             }
         }
         gfx_overlay_items.sort_by_key(|x| x.0);
 
+        let mut prev_v5_end_us = 0u64;
         for (st_ms, du_ms, path_str) in gfx_overlay_items {
             let st_us = st_ms * MS_TO_US;
-            if st_us >= total_end_us {
+            if st_us >= total_end_us || st_us < prev_v5_end_us {
                 continue;
             }
             let (gid, gdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
             let td = (du_ms * MS_TO_US).min(gdur_us).min(total_end_us - st_us).max(300_000);
-            let refs = attach_visual_refs(None);
+            let refs = attach_visual_refs_with_speed(None, 1.0);
             v5_gfx_segs.push(make_video_segment(&gid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
+            prev_v5_end_us = st_us + td;
         }
 
         for kc in &gp.kinetic_callouts {
@@ -724,12 +799,24 @@ pub fn export_capcut_v9_full(
         a1_segs.push(make_audio_segment(&aid, 0, vdur, 0, 1.0, refs));
         total_end_us = total_end_us.max(vdur);
     }
-    if total_end_us > 0 && !tl.bgm_path.is_empty() && Path::new(&tl.bgm_path).is_file() {
-        let bp = Path::new(&tl.bgm_path);
-        let bdur = probe_media(bp)?.duration_ms.max(1000) * MS_TO_US;
-        let amat = make_audio_material(bp, bdur);
-        let aid = amat["id"].as_str().unwrap().to_string();
-        audio_mats.push(amat);
+    if total_end_us > 0 {
+        let mut bgm_mat_cache: HashMap<String, (String, u64)> = HashMap::new();
+        let mut get_or_add_bgm = |path_str: &str| -> Option<(String, u64)> {
+            if path_str.is_empty() || !Path::new(path_str).is_file() {
+                return None;
+            }
+            if let Some(c) = bgm_mat_cache.get(path_str) {
+                return Some(c.clone());
+            }
+            let bp = Path::new(path_str);
+            let bdur = probe_media(bp).ok()?.duration_ms.max(1000) * MS_TO_US;
+            let amat = make_audio_material(bp, bdur);
+            let aid = amat["id"].as_str().unwrap().to_string();
+            audio_mats.push(amat);
+            let rec = (aid, bdur);
+            bgm_mat_cache.insert(path_str.to_string(), rec.clone());
+            Some(rec)
+        };
 
         let mut cursor = 0u64;
         for bc in &active_plan.bgm_segments {
@@ -738,6 +825,18 @@ pub fn export_capcut_v9_full(
             if be <= bs {
                 continue;
             }
+            let resolved_bgm_path = tl
+                .bgm_by_mood
+                .get(&bc.mood_key)
+                .filter(|p| !p.is_empty() && Path::new(p.as_str()).is_file())
+                .map(String::as_str)
+                .unwrap_or(tl.bgm_path.as_str());
+
+            let Some((aid, bdur)) = get_or_add_bgm(resolved_bgm_path) else {
+                cursor = cursor.max(be);
+                continue;
+            };
+
             if bs > cursor {
                 let mut g = cursor;
                 while g < bs {
@@ -758,12 +857,16 @@ pub fn export_capcut_v9_full(
             }
             cursor = cursor.max(be);
         }
-        while cursor < total_end_us {
-            let src_s = cursor % bdur;
-            let chunk = (total_end_us - cursor).min(bdur - src_s);
-            let refs = attach_audio_refs();
-            a2_segs.push(make_audio_segment(&aid, cursor, chunk, src_s, (cartridge.bgm_volume * 1.35).min(0.32), refs));
-            cursor += chunk;
+        if cursor < total_end_us {
+            if let Some((aid, bdur)) = get_or_add_bgm(&tl.bgm_path) {
+                while cursor < total_end_us {
+                    let src_s = cursor % bdur;
+                    let chunk = (total_end_us - cursor).min(bdur - src_s);
+                    let refs = attach_audio_refs();
+                    a2_segs.push(make_audio_segment(&aid, cursor, chunk, src_s, (cartridge.bgm_volume * 1.35).min(0.32), refs));
+                    cursor += chunk;
+                }
+            }
         }
     }
 
@@ -817,6 +920,54 @@ pub fn export_capcut_v9_full(
             let refs = attach_audio_refs();
             a5_segs.push(make_audio_segment(&aid, cursor, chunk, 0, active_plan.ambience_volume, refs));
             cursor += chunk;
+        }
+    }
+
+    // CineCore 4.0 J-Cut Pre-Roll Audio Extraction on A3_TransitionSFX
+    let jcuts_dir = overlays_dir.join("jcuts");
+    for sn in &tl.nodes {
+        let n = &sn.node;
+        if n.j_cut_ms == 0 || n.start_ms < 250 {
+            continue;
+        }
+        let Some(aid) = &sn.chosen_atom_id else {
+            continue;
+        };
+        let Some(atom) = atom_map.get(aid.as_str()).copied() else {
+            continue;
+        };
+        if atom.is_photo() || atom.uri.is_empty() || !Path::new(&atom.uri).is_file() {
+            continue;
+        }
+        let jcut_ms = n.j_cut_ms.min(n.start_ms).min(2500);
+        if jcut_ms < 200 {
+            continue;
+        }
+        let _ = fs::create_dir_all(&jcuts_dir);
+        let jwav = jcuts_dir.join(format!("jcut_beat_{}.wav", n.id));
+        let src_start_ms = atom.start_ms;
+        let pre_start_s = src_start_ms.saturating_sub(jcut_ms) as f64 / 1000.0;
+        let jdur_s = jcut_ms as f64 / 1000.0;
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-ss"])
+            .arg(format!("{pre_start_s:.3}"))
+            .arg("-t")
+            .arg(format!("{jdur_s:.3}"))
+            .arg("-i")
+            .arg(&atom.uri)
+            .args(["-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le"])
+            .arg(&jwav)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok && jwav.is_file() {
+            let j_us = jcut_ms * MS_TO_US;
+            let start_us = (n.start_ms * MS_TO_US).saturating_sub(j_us);
+            let amat = make_audio_material(&jwav, j_us);
+            let mat_id = amat["id"].as_str().unwrap().to_string();
+            audio_mats.push(amat);
+            let refs = attach_audio_refs();
+            a3_segs.push(make_audio_segment(&mat_id, start_us, j_us, 0, 0.48, refs));
         }
     }
 
@@ -1042,7 +1193,7 @@ mod tests {
             shot_size: ShotSize::MS, has_lip_flap: false, transcript: "".into(), action_caption: "".into(),
             phash: format!("{:016x}", id.len()), clean: true, tags: vec![], embedding: vec![1.0],
             thumb_path: "".into(), crop_zoom: 1.0, has_corner_bug: false, letterbox_ratio: 0.0,
-            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None,
+            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None, scene_card: None, ..Default::default()
         };
         let mk_node = |id, start_ms, end_ms, narr: &str, tier, mood| StoryNode {
             id, start_ms, end_ms, narration: narr.into(), visual_cue: "".into(),
@@ -1051,7 +1202,7 @@ mod tests {
             is_section_start: false, lower_third_label: "".into(), required_source_id: None,
             required_scope: None, required_phase: None, quote_keywords: vec![],
             required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
-            dense_2fps_action: false, narrative_arc: None,
+            dense_2fps_action: false, narrative_arc: None, ..Default::default()
         };
 
         let vault = VaultStore {
@@ -1062,16 +1213,18 @@ mod tests {
                 mk_atom("p2", "photo", "now"),
                 mk_atom("p3", "photo", "now"),
             ],
+            ..Default::default()
         };
         let tl = SolvedTimeline {
             project_name: "AudioV3Test".into(), video_title: "AudioV3Test".into(),
             cartridge_name: "top15_docu".into(), voice_path: "".into(), srt_path: "".into(),
             bgm_path: bgm.to_string_lossy().to_string(), watermark_label: "CC".into(),
             nodes: vec![
-                SolvedNode { node: mk_node(1, 0, 3500, "Calm opening years.", BeatTier::Broll, Mood::Nostalgic), chosen_atom_id: Some("v1".into()), top_candidates: vec![] },
-                SolvedNode { node: mk_node(2, 3500, 7500, "However the shocking truth changed everything.", BeatTier::Hero, Mood::Tense), chosen_atom_id: Some("p2".into()), top_candidates: vec![] },
-                SolvedNode { node: mk_node(3, 7500, 11000, "Today in 2026 look at this portrait.", BeatTier::Broll, Mood::Neutral), chosen_atom_id: Some("p3".into()), top_candidates: vec![] },
+                SolvedNode { node: mk_node(1, 0, 3500, "Calm opening years.", BeatTier::Broll, Mood::Nostalgic), chosen_atom_id: Some("v1".into()), top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: mk_node(2, 3500, 7500, "However the shocking truth changed everything.", BeatTier::Hero, Mood::Tense), chosen_atom_id: Some("p2".into()), top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: mk_node(3, 7500, 11000, "Today in 2026 look at this portrait.", BeatTier::Broll, Mood::Neutral), chosen_atom_id: Some("p3".into()), top_candidates: vec![], ..Default::default() },
             ],
+            ..Default::default()
         };
         let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu","bgm_volume":0.18}"#).unwrap();
         let res = export_capcut_v9(&tl, &vault, &spec, &base.join("overlays"), Some(&base.join("drafts")), Some("AudioDraft"), false, true).unwrap();
@@ -1118,7 +1271,7 @@ mod tests {
             shot_size: ShotSize::MS, has_lip_flap: false, transcript: "".into(), action_caption: "".into(),
             phash: "0".into(), clean: true, tags: vec![], embedding: vec![1.0],
             thumb_path: "".into(), crop_zoom: 1.0, has_corner_bug: false, letterbox_ratio: 0.0,
-            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None,
+            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None, scene_card: None, ..Default::default()
         };
         let tl = SolvedTimeline {
             project_name: "GfxExport".into(), video_title: "GfxExport".into(),
@@ -1132,11 +1285,13 @@ mod tests {
                     is_section_start: false, lower_third_label: "".into(), required_source_id: None,
                     required_scope: None, required_phase: None, quote_keywords: vec![],
                     required_scene_id: None, preferred_scene_ids: vec![], required_characters: vec![],
-                    dense_2fps_action: false, narrative_arc: None,
+                    dense_2fps_action: false, narrative_arc: None, ..Default::default()
                 },
                 chosen_atom_id: Some("v1".into()),
                 top_candidates: vec![],
+                ..Default::default()
             }],
+            ..Default::default()
         };
         let gfx = MotionGfxPlan {
             project_name: "GfxExport".into(),
@@ -1144,12 +1299,13 @@ mod tests {
             kinetic_callouts: vec![KineticCallout { beat_id: 1, start_ms: 200, duration_ms: 2000, text: "$40 MILLION".into(), style: "big_number".into(), color_rgb: [1.0, 0.85, 0.2], font_size: 11.5, pos_x: 0.4, pos_y: 0.55 }],
             split_screens: vec![],
             newspaper_cards: vec![NewspaperCardCue { beat_id: 1, start_ms: 500, duration_ms: 1800, domain: "bbc.co.uk".into(), headline: "Test".into(), published_date: "".into(), snippet: "".into(), highlight_phrase: "".into(), rendered_path: overlay.to_string_lossy().to_string() }],
+            html_overlays: vec![],
             stats: GfxStats { total_punch_ins: 1, total_kinetic_callouts: 1, total_split_screens: 0, total_newspaper_cards: 1, visual_interrupts_per_min: 10.0 },
         };
         let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu"}"#).unwrap();
         let res = export_capcut_v9_full(
             &tl,
-            &VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![atom] },
+            &VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![atom], ..Default::default() },
             &spec,
             &base.join("overlays"),
             Some(&base.join("drafts")),
@@ -1168,6 +1324,157 @@ mod tests {
         assert_eq!(tracks[0]["segments"][0]["common_keyframes"].as_array().unwrap().len(), 2);
         assert_eq!(tracks[11]["segments"].as_array().unwrap().len(), 1);
         assert_eq!(tracks[12]["segments"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_supports_multimood_bgm_and_jcut_preroll() {
+        let base = std::env::temp_dir().join("cinecore_export_multimood_jcut_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let vid = base.join("clip_with_audio.mp4");
+        let bgm_funny = base.join("bgm_funny.wav");
+        let bgm_tense = base.join("bgm_tense.wav");
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=green:s=320x180:r=24:d=4",
+                "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=44100:duration=4",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+            ])
+            .arg(&vid).status().unwrap().success());
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100:duration=5", "-c:a", "pcm_s16le"])
+            .arg(&bgm_funny).status().unwrap().success());
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=180:sample_rate=44100:duration=5", "-c:a", "pcm_s16le"])
+            .arg(&bgm_tense).status().unwrap().success());
+
+        let mk_a = |id: &str| MediaAtom {
+            atom_id: id.into(), source_id: id.into(), source_title: id.into(),
+            uri: vid.to_string_lossy().to_string(), kind: "video".into(), phase: "now".into(),
+            start_ms: 1000, end_ms: 4000, width: 1280, height: 720, luma: 0.5, motion_energy: 0.2,
+            shot_size: ShotSize::MS, has_lip_flap: false, transcript: "".into(), action_caption: "".into(),
+            phash: format!("{:016x}", id.len()), clean: true, tags: vec![], embedding: vec![1.0],
+            thumb_path: "".into(), crop_zoom: 1.0, has_corner_bug: false, letterbox_ratio: 0.0,
+            scene_id: "".into(), characters: vec![], dense_labels: vec![], virtual_url: None, scene_card: None,
+            ..Default::default()
+        };
+        let mut n1 = StoryNode {
+            id: 1, start_ms: 0, end_ms: 3000, narration: "Haha joke setup.".into(),
+            tier: BeatTier::Broll, media_mode: MediaMode::Film, mood: Mood::Funny,
+            ..Default::default()
+        };
+        n1.intent = cinecore_ir::DirectorIntent::UpbeatFun;
+        let mut n2 = StoryNode {
+            id: 2, start_ms: 3000, end_ms: 6000, narration: "Then the storm hit.".into(),
+            tier: BeatTier::Hero, media_mode: MediaMode::Film, mood: Mood::Tense,
+            ..Default::default()
+        };
+        n2.j_cut_ms = 1000;
+
+        let mut bgm_map = HashMap::new();
+        bgm_map.insert("funny".to_string(), bgm_funny.to_string_lossy().to_string());
+        bgm_map.insert("tense".to_string(), bgm_tense.to_string_lossy().to_string());
+
+        let tl = SolvedTimeline {
+            project_name: "MultiMoodJCut".into(),
+            video_title: "Test".into(),
+            cartridge_name: "top15_docu".into(),
+            bgm_path: bgm_funny.to_string_lossy().to_string(),
+            bgm_by_mood: bgm_map,
+            nodes: vec![
+                SolvedNode { node: n1, chosen_atom_id: Some("a1".into()), top_candidates: vec![], ..Default::default() },
+                SolvedNode { node: n2, chosen_atom_id: Some("a2".into()), top_candidates: vec![], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let vault = VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![mk_a("a1"), mk_a("a2")], ..Default::default() };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu","bgm_volume":0.16}"#).unwrap();
+        let res = export_capcut_v9(&tl, &vault, &spec, &base.join("overlays"), Some(&base.join("drafts")), Some("MultiMoodDraft"), false, true).unwrap();
+
+        let dc: Value = serde_json::from_str(&fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        let tracks = dc["tracks"].as_array().unwrap();
+        let a2_segs = tracks[7]["segments"].as_array().unwrap();
+        let distinct_bgm_mats: std::collections::HashSet<&str> = a2_segs
+            .iter()
+            .filter_map(|s| s["material_id"].as_str())
+            .collect();
+        assert_eq!(distinct_bgm_mats.len(), 2, "Multi-mood BGM should emit 2 distinct audio materials!");
+
+        let a3_segs = tracks[8]["segments"].as_array().unwrap();
+        assert!(
+            a3_segs.iter().any(|s| s["target_timerange"]["start"].as_u64() == Some(2_000_000)),
+            "Expected J-Cut pre-roll starting at 2.0s (1.0s before 3.0s cut)"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn v5_skips_newspaper_card_when_html_overlay_covers_same_beat() {
+        use cinecore_gfx::{GfxStats, HtmlGfxCue, NewspaperCardCue};
+
+        let base = std::env::temp_dir().join("cinecore_export_v5_dedup_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let img = base.join("frame.jpg");
+        assert!(Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=navy:s=320x180:d=1", "-frames:v", "1"])
+            .arg(&img)
+            .status()
+            .unwrap()
+            .success());
+        let ov_card = base.join("news_card.mp4");
+        let ov_html = base.join("html_gfx.mp4");
+        for ov in [&ov_card, &ov_html] {
+            assert!(Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=24:d=3", "-c:v", "libx264", "-preset", "ultrafast"])
+                .arg(ov)
+                .status()
+                .unwrap()
+                .success());
+        }
+
+        let atom = MediaAtom {
+            atom_id: "p1".into(), source_id: "p1".into(), source_title: "P1".into(),
+            uri: img.to_string_lossy().to_string(), kind: "photo".into(), phase: "now".into(),
+            start_ms: 0, end_ms: 4000, width: 1920, height: 1080, luma: 0.4, motion_energy: 0.0,
+            shot_size: ShotSize::MS, clean: true, ..Default::default()
+        };
+        let n1 = StoryNode { id: 1, start_ms: 0, end_ms: 4000, narration: "Evidence.".into(), tier: BeatTier::Hero, ..Default::default() };
+        let tl = SolvedTimeline {
+            project_name: "V5Dedup".into(), video_title: "V5Dedup".into(), cartridge_name: "top15_docu".into(),
+            nodes: vec![SolvedNode { node: n1, chosen_atom_id: Some("p1".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let vault = VaultStore { topic: "t".into(), model_id: "m".into(), atoms: vec![atom], ..Default::default() };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu"}"#).unwrap();
+        let gfx = MotionGfxPlan {
+            project_name: "V5Dedup".into(),
+            punch_ins: vec![],
+            kinetic_callouts: vec![],
+            split_screens: vec![],
+            newspaper_cards: vec![NewspaperCardCue {
+                beat_id: 1, start_ms: 0, duration_ms: 3000, domain: "bbc.com".into(), headline: "Test".into(),
+                published_date: "".into(), snippet: "".into(), highlight_phrase: "".into(),
+                rendered_path: ov_card.to_string_lossy().to_string(),
+            }],
+            html_overlays: vec![HtmlGfxCue {
+                beat_id: 1, start_ms: 0, duration_ms: 3000, html_path: "".into(),
+                transparent: false, rendered_path: ov_html.to_string_lossy().to_string(),
+            }],
+            stats: GfxStats { total_punch_ins: 0, total_kinetic_callouts: 0, total_split_screens: 0, total_newspaper_cards: 1, visual_interrupts_per_min: 15.0 },
+        };
+        let res = export_capcut_v9_full(
+            &tl, &vault, &spec, &base.join("overlays"), Some(&base.join("drafts")), Some("V5DedupDraft"),
+            false, true, None, Some(&gfx),
+        ).unwrap();
+        assert_eq!(res.gfx_overlays, 1);
+        let dc: Value = serde_json::from_str(&fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        let v5_segs = dc["tracks"].as_array().unwrap()[11]["segments"].as_array().unwrap();
+        assert_eq!(v5_segs.len(), 1);
         let _ = fs::remove_dir_all(&base);
     }
 }
