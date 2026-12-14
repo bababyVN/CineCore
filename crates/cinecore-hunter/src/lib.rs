@@ -1,3 +1,4 @@
+pub mod cdp_sniffer;
 pub mod entities;
 pub mod firewall;
 pub mod net;
@@ -16,6 +17,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+pub use cdp_sniffer::{cdp_sniff_page_media, is_ephemeral_signed_url, CdpMediaHit};
 pub use entities::{
     append_safe_negatives, build_query_bundle_for_node, build_query_bundle_from_raw,
     norm_query_key, plan_concept_packs_from_blueprint, plan_queries_from_blueprint,
@@ -26,8 +28,9 @@ pub use firewall::{
     verify_downloaded_media,
 };
 pub use net::{
-    load_env_map, query_cache_get, query_cache_put, run_command_with_timeout, stable_id,
-    DEFAULT_QUERY_CACHE_TTL_SECS,
+    cookie_jar_get, cookie_jar_put, load_env_map, query_cache_get, query_cache_put,
+    run_command_with_timeout, stable_id, url_cache_get, url_cache_put, DEFAULT_QUERY_CACHE_TTL_SECS,
+    DEFAULT_URL_CACHE_TTL_SECS,
 };
 pub use ram_probe::{
     compute_resolution_penalty, filter_ram_frames_with_gpu, parse_m3u8_manifest,
@@ -73,6 +76,10 @@ pub struct MediaCandidate {
     pub relevance_score: f64,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub origin_packs: Vec<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,12 +421,84 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
         });
         evs.extend(t3_evs);
         raw_cands.extend(t3_cands);
+
+        // Tier 3b: Chrome CDP Network Interception fallback when gap-fill needs video/JS assets
+        let clean_videos = raw_cands
+            .iter()
+            .filter(|c| c.kind == "video" && is_clean_media_url(&c.media_url))
+            .count();
+        if cfg.gap_fill_mode && cfg.enable_sniff && clean_videos < 2 && !evs.is_empty() {
+            active.push("cdp_network_sniffer".to_string());
+            let mut sniffed_pages = 0usize;
+            for ev in &evs {
+                if sniffed_pages >= 2 || ev.url.is_empty() {
+                    continue;
+                }
+                if net::url_cache_get(&ev.url, DEFAULT_URL_CACHE_TTL_SECS).is_some() {
+                    continue;
+                }
+                sniffed_pages += 1;
+                if let Ok(hits) = cdp_sniff_page_media(&ev.url, 8) {
+                    let _ = net::url_cache_put(&ev.url, &hits.len().to_string());
+                    for hit in hits.into_iter().take(4) {
+                        let sc = score_candidate(
+                            &eq.query,
+                            &ev.headline,
+                            &ev.snippet,
+                            &hit.media_url,
+                            "cdp_sniffer",
+                            0,
+                            0,
+                            &eq.phase,
+                        );
+                        raw_cands.push(MediaCandidate {
+                            candidate_id: stable_id("cdp", &hit.media_url),
+                            query: eq.query.clone(),
+                            scope: eq.scope.clone(),
+                            phase: eq.phase.clone(),
+                            provider: "cdp_sniffer".to_string(),
+                            domain: net::extract_domain(&hit.page_url),
+                            kind: hit.kind,
+                            title: ev.headline.clone(),
+                            media_url: hit.media_url.clone(),
+                            page_url: hit.page_url,
+                            thumb_url: hit.media_url,
+                            snippet: ev.snippet.clone(),
+                            width: 0,
+                            height: 0,
+                            duration_s: 0.0,
+                            relevance_score: sc,
+                            tags: vec!["cdp_sniffer".into()],
+                            origin_packs: Vec::new(),
+                            ephemeral: hit.ephemeral,
+                        });
+                    }
+                }
+            }
+        }
     }
+
+    let pack_tag = if !eq.scope.trim().is_empty() {
+        format!("pack_{}", eq.scope.trim().to_ascii_lowercase())
+    } else if !eq.angle.trim().is_empty() {
+        format!("pack_{}", eq.angle.trim().to_ascii_lowercase())
+    } else {
+        String::new()
+    };
 
     let mut seen_urls = HashSet::new();
     let mut cands: Vec<MediaCandidate> = raw_cands
         .into_iter()
         .filter(|c| is_clean_media_url(&c.media_url) && seen_urls.insert(c.media_url.clone()))
+        .map(|mut c| {
+            if !pack_tag.is_empty() && !c.origin_packs.iter().any(|p| p == &pack_tag) {
+                c.origin_packs.push(pack_tag.clone());
+            }
+            if !c.ephemeral {
+                c.ephemeral = is_ephemeral_signed_url(&c.media_url);
+            }
+            c
+        })
         .collect();
     cands.sort_by(|a, b| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -733,6 +812,9 @@ pub fn materialize_index(
                 tags,
                 context_text,
                 source_url,
+                origin_packs: cand.origin_packs.clone(),
+                ephemeral: cand.ephemeral,
+                page_url: cand.page_url.clone(),
             });
             existing_ids.insert(sid);
             *photo_counts.entry(q_key).or_insert(0) += 1;
@@ -788,6 +870,9 @@ pub fn materialize_index(
                 tags,
                 context_text,
                 source_url,
+                origin_packs: cand.origin_packs.clone(),
+                ephemeral: cand.ephemeral,
+                page_url: cand.page_url.clone(),
             });
             existing_ids.insert(sid);
             *video_counts.entry(q_key).or_insert(0) += 1;

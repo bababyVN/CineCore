@@ -387,6 +387,8 @@ pub fn parse_html_evidence(
             duration_s: 0.0,
             relevance_score: sc,
             tags: vec!["web_sniffer".into(), domain.clone()],
+            origin_packs: Vec::new(),
+            ephemeral: false,
         });
     }
 

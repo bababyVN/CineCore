@@ -221,6 +221,16 @@ pub struct StoryNode {
     pub visual_strategy: VisualStrategy,
     #[serde(default)]
     pub visual_mood: Option<Mood>,
+    #[serde(default)]
+    pub pack_id: Option<String>,
+    #[serde(default)]
+    pub overlay_track_target: Option<String>,
+    #[serde(default)]
+    pub overlay_track_label: Option<String>,
+    #[serde(default)]
+    pub overlay_track_mode: String,
+    #[serde(default)]
+    pub text_behind_subject: Option<String>,
 }
 
 impl StoryNode {
@@ -275,6 +285,15 @@ impl DirectorBlueprint {
         fs::write(path, serde_json::to_string_pretty(self)?)?;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DetectedObject {
+    pub label: String,
+    #[serde(default)]
+    pub score: f32,
+    #[serde(default)]
+    pub bbox: [f32; 4], // normalized [x1, y1, x2, y2] in 0..1
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -371,6 +390,10 @@ pub struct MediaAtom {
     pub gaze_dir: f32,
     #[serde(default)]
     pub action_curve: Vec<f32>,
+    #[serde(default)]
+    pub detected_objects: Vec<DetectedObject>,
+    #[serde(default)]
+    pub origin_packs: Vec<String>,
 }
 
 fn default_half() -> f32 { 0.5 }
@@ -457,6 +480,12 @@ pub struct SourceEntry {
     pub context_text: String,
     #[serde(default)]
     pub source_url: String,
+    #[serde(default)]
+    pub origin_packs: Vec<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub page_url: String,
 }
 
 fn default_then() -> String { "then".to_string() }

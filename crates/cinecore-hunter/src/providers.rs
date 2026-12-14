@@ -76,6 +76,8 @@ fn mk_candidate(
         duration_s,
         relevance_score: score,
         tags,
+        origin_packs: Vec::new(),
+        ephemeral: false,
     })
 }
 
@@ -948,7 +950,7 @@ pub fn query_brave(query: &str, scope: &str, phase: &str, api_key: &str, limit: 
 pub fn query_searxng(query: &str, scope: &str, phase: &str, base_url: &str, limit: usize) -> Vec<MediaCandidate> {
     let base = base_url.trim_end_matches('/');
     let url = format!(
-        "{base}/search?q={}&format=json&categories=images",
+        "{base}/search?q={}&format=json&categories=videos,images,general",
         percent_encode(query)
     );
     let Ok(v) = http_get_json(&url, &[], 10) else {
@@ -958,26 +960,40 @@ pub fn query_searxng(query: &str, scope: &str, phase: &str, base_url: &str, limi
     let Some(results) = v.get("results").and_then(|r| r.as_array()) else {
         return out;
     };
-    for r in results.iter().take(limit.clamp(1, 10)) {
+    for r in results.iter().take(limit.clamp(1, 14)) {
+        let raw_url = r.get("url").and_then(|x| x.as_str()).unwrap_or("");
         let img_url = r.get("img_src").and_then(|x| x.as_str()).unwrap_or("");
-        if img_url.is_empty() {
+        let thumb = r.get("thumbnail_src").and_then(|x| x.as_str()).unwrap_or(img_url);
+        let iframe = r.get("iframe_src").and_then(|x| x.as_str()).unwrap_or("");
+        let category = r.get("category").and_then(|x| x.as_str()).unwrap_or("");
+        let low_u = raw_url.to_ascii_lowercase();
+        let (kind, media_url) = if low_u.contains(".mp4") || low_u.contains(".m3u8") || low_u.contains(".webm") {
+            ("video", raw_url)
+        } else if !iframe.is_empty() && (iframe.contains("youtube.com") || iframe.contains("vimeo.com") || category == "videos") {
+            ("video", raw_url)
+        } else if !img_url.is_empty() {
+            ("photo", img_url)
+        } else {
+            continue;
+        };
+        if media_url.is_empty() {
             continue;
         }
-        let page_url = r.get("url").and_then(|x| x.as_str()).unwrap_or(img_url);
+        let page_url = if raw_url.is_empty() { media_url } else { raw_url };
         let title = r.get("title").and_then(|x| x.as_str()).unwrap_or(query);
-        let thumb = r.get("thumbnail_src").and_then(|x| x.as_str()).unwrap_or(img_url);
+        let snippet = r.get("content").and_then(|x| x.as_str()).unwrap_or(title);
         if let Some(c) = mk_candidate(
             "sx",
             query,
             scope,
             phase,
             "searxng",
-            "photo",
+            kind,
             title,
-            img_url,
+            media_url,
             page_url,
             thumb,
-            title,
+            snippet,
             0,
             0,
             0.0,

@@ -719,9 +719,12 @@ pub fn export_capcut_v9_studio(
     let py_exe = python_gpu_exe();
     let cm_script = workers_dir.join("color_match.py");
     let dp_script = workers_dir.join("depth_parallax.py");
+    let sam2_script = workers_dir.join("sam2_track.py");
     let studio_dir = overlays_dir.join("studio_visuals");
+    let sam2_dir = overlays_dir.join("sam2_tracks");
     let mut color_cache: HashMap<String, String> = HashMap::new();
     let mut studio_renders_used = 0usize;
+    let mut pending_sam2_overlays: Vec<(u64, u64, String)> = Vec::new();
 
     let mut v1_segs: Vec<Value> = Vec::new();
     let mut v2_grain_segs: Vec<Value> = Vec::new();
@@ -885,8 +888,135 @@ pub fn export_capcut_v9_studio(
             }
         }
 
+        let mut sam2_video_replaced = false;
+        if !effective_is_photo
+            && sam2_script.is_file()
+            && (n.overlay_track_target.is_some() || n.text_behind_subject.is_some())
+            && Path::new(&effective_uri).is_file()
+        {
+            let _ = fs::create_dir_all(&sam2_dir);
+            let mode_fx = if n.text_behind_subject.is_some()
+                || n.overlay_track_mode.eq_ignore_ascii_case("text_behind")
+            {
+                "text_behind"
+            } else if n.overlay_track_mode.eq_ignore_ascii_case("spotlight") {
+                "spotlight"
+            } else {
+                "callout"
+            };
+            let target_prompt = n.overlay_track_target.as_deref().unwrap_or("person");
+            let track_label = n.overlay_track_label.as_deref().unwrap_or("");
+            let text_behind = n.text_behind_subject.as_deref().unwrap_or("");
+            let sam2_key = stable_hash_str(&format!(
+                "{}:{}:{}:{}:{}:{}",
+                effective_uri, n.id, mode_fx, target_prompt, track_label, text_behind
+            ));
+            let track_json = sam2_dir.join(format!("track_b{:03}_{:016x}.json", n.id, sam2_key));
+            let track_start_ms = atom.start_ms.saturating_add(sn.best_in_offset_ms);
+            let track_dur_ms = n.duration_ms().max(800);
+
+            if mode_fx == "callout" {
+                if !track_json.is_file() {
+                    let _ = Command::new(&py_exe)
+                        .arg(&sam2_script)
+                        .args(["--mode", "track", "--video"])
+                        .arg(&effective_uri)
+                        .args([
+                            "--start-ms",
+                            &track_start_ms.to_string(),
+                            "--duration-ms",
+                            &track_dur_ms.to_string(),
+                            "--target",
+                            target_prompt,
+                            "--mode-fx",
+                            "callout",
+                            "--label",
+                            track_label,
+                            "--fps",
+                            "15",
+                            "--out-json",
+                        ])
+                        .arg(&track_json)
+                        .status();
+                }
+                if track_json.is_file() {
+                    let webm_out = sam2_dir.join(format!("callout_b{:03}_{:016x}.webm", n.id, sam2_key));
+                    if !webm_out.is_file() {
+                        let lbl_use = if track_label.is_empty() {
+                            target_prompt.to_uppercase()
+                        } else {
+                            track_label.to_string()
+                        };
+                        let data = json!({
+                            "track_boxes_path": track_json.to_string_lossy().to_string(),
+                            "label": lbl_use,
+                            "sublabel": "SAM2 TRACKING",
+                            "accent": "#38bdf8"
+                        });
+                        if let Ok(html) = render_template_html("tracked_callout", &data, true) {
+                            let html_p = sam2_dir.join(format!("callout_b{:03}_{:016x}.html", n.id, sam2_key));
+                            if fs::write(&html_p, html).is_ok() {
+                                let _ = render_html_to_video(
+                                    &html_p,
+                                    &webm_out,
+                                    &HtmlRenderOptions {
+                                        width: 1920,
+                                        height: 1080,
+                                        fps: 30,
+                                        duration_s: (track_dur_ms as f64 / 1000.0).max(1.0),
+                                        transparent: true,
+                                        word_events: Vec::new(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    if webm_out.is_file() {
+                        pending_sam2_overlays.push((
+                            n.start_ms,
+                            track_dur_ms,
+                            webm_out.to_string_lossy().to_string(),
+                        ));
+                    }
+                }
+            } else {
+                let sam2_mp4 = sam2_dir.join(format!("sam2_b{:03}_{:016x}.mp4", n.id, sam2_key));
+                if !sam2_mp4.is_file() {
+                    let _ = Command::new(&py_exe)
+                        .arg(&sam2_script)
+                        .args(["--mode", "track", "--video"])
+                        .arg(&effective_uri)
+                        .args([
+                            "--start-ms",
+                            &track_start_ms.to_string(),
+                            "--duration-ms",
+                            &track_dur_ms.to_string(),
+                            "--target",
+                            target_prompt,
+                            "--mode-fx",
+                            mode_fx,
+                            "--label",
+                            track_label,
+                            "--text-behind",
+                            text_behind,
+                            "--fps",
+                            "24",
+                            "--out-json",
+                        ])
+                        .arg(&track_json)
+                        .arg("--out-video")
+                        .arg(&sam2_mp4)
+                        .status();
+                }
+                if sam2_mp4.is_file() {
+                    effective_uri = sam2_mp4.to_string_lossy().to_string();
+                    sam2_video_replaced = true;
+                }
+            }
+        }
+
         let is_photo = effective_is_photo;
-        let studio_video_replaced = !is_photo && atom.is_photo();
+        let studio_video_replaced = sam2_video_replaced || (!is_photo && atom.is_photo());
         let (mat_id, mat_dur_us, w, h, _) = get_or_add_visual(Path::new(&effective_uri), is_photo)?;
 
         let aspect = if h > 0 { w as f64 / h as f64 } else { 1.77 };
@@ -1062,6 +1192,13 @@ pub fn export_capcut_v9_studio(
         v4_wm_segs.push(make_video_segment(&wid, 0, total_end_us, 0, total_end_us, 0.0, cartridge.watermark_opacity, 1.0, Vec::new(), refs));
     }
 
+    let mut gfx_overlay_items: Vec<(u64, u64, &str)> = Vec::new();
+    for (st_ms, du_ms, path_str) in &pending_sam2_overlays {
+        if !path_str.is_empty() && Path::new(path_str).is_file() {
+            gfx_overlay_items.push((*st_ms, *du_ms, path_str.as_str()));
+        }
+    }
+
     if let Some(gp) = gfx_plan {
         let html_beats: HashSet<usize> = gp.html_overlays.iter().map(|ho| ho.beat_id).collect();
         let html_ranges: Vec<(u64, u64)> = gp
@@ -1078,7 +1215,6 @@ pub fn export_capcut_v9_studio(
             html_ranges.iter().any(|(hs, he)| st < *he && *hs < en)
         };
 
-        let mut gfx_overlay_items: Vec<(u64, u64, &str)> = Vec::new();
         for sp in &gp.split_screens {
             if !sp.rendered_path.is_empty()
                 && Path::new(&sp.rendered_path).is_file()
@@ -1100,20 +1236,6 @@ pub fn export_capcut_v9_studio(
                 gfx_overlay_items.push((ho.start_ms, ho.duration_ms, &ho.rendered_path));
             }
         }
-        gfx_overlay_items.sort_by_key(|x| x.0);
-
-        let mut prev_v5_end_us = 0u64;
-        for (st_ms, du_ms, path_str) in gfx_overlay_items {
-            let st_us = st_ms * MS_TO_US;
-            if st_us >= total_end_us || st_us < prev_v5_end_us {
-                continue;
-            }
-            let (gid, gdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
-            let td = (du_ms * MS_TO_US).min(gdur_us).min(total_end_us - st_us).max(300_000);
-            let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
-            v5_gfx_segs.push(make_video_segment(&gid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
-            prev_v5_end_us = st_us + td;
-        }
 
         for kc in &gp.kinetic_callouts {
             let st_us = kc.start_ms * MS_TO_US;
@@ -1126,6 +1248,20 @@ pub fn export_capcut_v9_studio(
             text_mats.push(tmat);
             t3_kinetic_segs.push(make_text_segment(&tid, st_us, td, kc.pos_x, kc.pos_y));
         }
+    }
+
+    gfx_overlay_items.sort_by_key(|x| x.0);
+    let mut prev_v5_end_us = 0u64;
+    for (st_ms, du_ms, path_str) in gfx_overlay_items {
+        let st_us = st_ms * MS_TO_US;
+        if st_us >= total_end_us || st_us < prev_v5_end_us {
+            continue;
+        }
+        let (gid, gdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
+        let td = (du_ms * MS_TO_US).min(gdur_us).min(total_end_us - st_us).max(300_000);
+        let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
+        v5_gfx_segs.push(make_video_segment(&gid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
+        prev_v5_end_us = st_us + td;
     }
 
     let mut attach_audio_refs = || -> Vec<String> {

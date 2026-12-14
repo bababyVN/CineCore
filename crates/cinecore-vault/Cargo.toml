@@ -8,4 +8,5 @@ anyhow = { workspace = true }
 cinecore-hunter = { path = "../cinecore-hunter" }
 cinecore-ir = { path = "../cinecore-ir" }
 regex = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }

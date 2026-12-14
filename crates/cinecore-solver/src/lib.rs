@@ -278,6 +278,40 @@ pub fn score_unary_with_digest(
     let meta_overlap = (cue_words.intersection(&meta_words).count() as f64).min(2.0);
     score += meta_overlap * (cartridge.transcript_weight * 0.25);
 
+    // 2c. Pool-then-Bind PackAffinityBonus (+1.5) & Object-Level Vision Match (GroundingDINO detected_objects)
+    let mut pack_obj_tag = String::new();
+    if let Some(pid) = &node.pack_id {
+        if !pid.trim().is_empty()
+            && atom
+                .origin_packs
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(pid))
+        {
+            score += 1.5;
+            pack_obj_tag.push_str(" | PackFit");
+        }
+    }
+    if visually_grounded && !atom.detected_objects.is_empty() && !cue_words.is_empty() {
+        let mut matched_labels: HashSet<String> = HashSet::new();
+        for obj in &atom.detected_objects {
+            if obj.score < 0.25 {
+                continue;
+            }
+            let lbl_low = obj.label.trim().to_ascii_lowercase();
+            if lbl_low.is_empty() {
+                continue;
+            }
+            if word_set(&lbl_low).intersection(&cue_words).next().is_some() {
+                matched_labels.insert(lbl_low);
+            }
+        }
+        if !matched_labels.is_empty() {
+            let bonus = (matched_labels.len() as f64 * 1.5).min(3.0);
+            score += bonus;
+            pack_obj_tag.push_str(" | ObjMatch");
+        }
+    }
+
     // 3. Motion energy vs Mood alignment (respect visual_mood override for Metaphor / IronicContrast)
     let eff_mood = if node.visual_strategy != VisualStrategy::Literal {
         node.visual_mood.unwrap_or(node.mood)
@@ -461,7 +495,7 @@ pub fn score_unary_with_digest(
         artifact_tag.push_str(" | PIP!");
     }
     let reason = format!(
-        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}{}{}",
+        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}{}{}{}",
         sim,
         atom.shot_size,
         atom.motion_energy,
@@ -469,6 +503,7 @@ pub fn score_unary_with_digest(
         atom.source_id,
         scene_tag,
         intent_tag,
+        pack_obj_tag,
         artifact_tag
     );
     Some((score, reason))
@@ -1801,6 +1836,46 @@ mod tests {
         assert!(
             resolution > climax + 1200,
             "Resolution target ({resolution}ms) must relax noticeably vs climax ({climax}ms)"
+        );
+    }
+
+    #[test]
+    fn test_pack_affinity_and_detected_object_match_bonuses() {
+        let cart = mk_cartridge();
+        let mut node = mk_node(1, None, &[]);
+        node.visual_cue = "cockpit radar screen glowing".into();
+        node.pack_id = Some("mh370_cockpit".into());
+        node.overlay_track_target = Some("radar screen".into());
+        let node_emb = [1.0f32, 0.0f32];
+
+        let mut a_match = mk_atom("a_pack_obj", "s1", "sc1", 0, 4000, ShotSize::MS, &[]);
+        a_match.embedding = vec![0.5, 0.866];
+        a_match.origin_packs = vec!["mh370_cockpit".into()];
+        a_match.detected_objects = vec![
+            cinecore_ir::DetectedObject {
+                label: "radar screen".into(),
+                score: 0.91,
+                bbox: [0.1, 0.2, 0.4, 0.3],
+            },
+            cinecore_ir::DetectedObject {
+                label: "cockpit".into(),
+                score: 0.88,
+                bbox: [0.0, 0.0, 0.9, 0.9],
+            },
+        ];
+
+        let mut a_plain = mk_atom("a_plain", "s2", "sc2", 0, 4000, ShotSize::MS, &[]);
+        a_plain.embedding = vec![0.5, 0.866];
+
+        let (sc_m, reason_m) = score_unary(&node, Some(&node_emb), &a_match, &cart).unwrap();
+        let (sc_p, _) = score_unary(&node, Some(&node_emb), &a_plain, &cart).unwrap();
+        assert!(
+            reason_m.contains("PackFit") && reason_m.contains("ObjMatch"),
+            "Expected PackFit & ObjMatch in reason: {reason_m}"
+        );
+        assert!(
+            sc_m > sc_p + 4.0,
+            "Pack + Object bonus ({sc_m:.2}) must beat plain atom ({sc_p:.2})"
         );
     }
 }

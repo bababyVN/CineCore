@@ -106,6 +106,20 @@ fn build_context_text_for_atom(
             .join(" ");
         push_unique_part(&mut parts, &tag_str, 65);
     }
+    if !atom.detected_objects.is_empty() {
+        let mut obj_labels: Vec<String> = Vec::new();
+        for o in &atom.detected_objects {
+            if o.score >= 0.30 && !o.label.trim().is_empty() {
+                let lbl = o.label.trim().to_string();
+                if !obj_labels.iter().any(|x| x == &lbl) {
+                    obj_labels.push(lbl);
+                }
+            }
+        }
+        if !obj_labels.is_empty() {
+            push_unique_part(&mut parts, &format!("OBJ: {}", obj_labels.join(", ")), 70);
+        }
+    }
 
     if parts.len() <= 2 {
         if let Some(dg) = digest {

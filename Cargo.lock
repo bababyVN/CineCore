@@ -199,6 +199,7 @@ dependencies = [
  "cinecore-hunter",
  "cinecore-ir",
  "regex",
+ "serde",
  "serde_json",
 ]
 

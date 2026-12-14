@@ -11,11 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod dense_2fps;
+pub mod global_vault;
 pub mod graph;
 pub mod inventory;
 pub mod story_bible;
 pub mod virtual_media;
 
+pub use global_vault::{
+    default_global_vault_dir, import_offline_catalog, load_global_atoms, query_global_vault,
+    query_offline_catalog, sync_project_to_global_vault, CatalogEntry, GlobalSyncStats,
+};
 pub use graph::{build_temporal_context_graph, populate_story_embeddings, GraphBuildStats};
 pub use inventory::{generate_vault_inventory_md, InventoryStats};
 
@@ -952,6 +957,7 @@ pub fn build_deep_vault(
                 crop_zoom: 1.0,
                 has_corner_bug: false,
                 letterbox_ratio: 0.0,
+                origin_packs: src.origin_packs.clone(),
                 scene_id: String::new(),
                 characters: Vec::new(),
                 dense_labels: Vec::new(),
@@ -1056,6 +1062,7 @@ pub fn build_deep_vault(
                 crop_zoom: 1.0,
                 has_corner_bug: false,
                 letterbox_ratio: 0.0,
+                origin_packs: src.origin_packs.clone(),
                 scene_id: String::new(),
                 characters: Vec::new(),
                 dense_labels: Vec::new(),
@@ -1074,6 +1081,11 @@ pub fn build_deep_vault(
                     c.source_title = src.title.clone();
                     c.phase = src.phase.clone();
                     c.tags = src.tags.clone();
+                    for p in &src.origin_packs {
+                        if !c.origin_packs.contains(p) {
+                            c.origin_packs.push(p.clone());
+                        }
+                    }
                     cached_atoms.push(c);
                 }
                 continue;
@@ -1099,6 +1111,11 @@ pub fn build_deep_vault(
                 c.source_title = src.title.clone();
                 c.phase = src.phase.clone();
                 c.tags = src.tags.clone();
+                for p in &src.origin_packs {
+                    if !c.origin_packs.contains(p) {
+                        c.origin_packs.push(p.clone());
+                    }
+                }
                 if !srt_cues.is_empty() && c.transcript.is_empty() {
                     let (tr, lf) = map_srt_to_window(&srt_cues, s_ms, e_ms);
                     c.transcript = tr;
@@ -1133,6 +1150,7 @@ pub fn build_deep_vault(
                 crop_zoom: 1.0,
                 has_corner_bug: false,
                 letterbox_ratio: 0.0,
+                origin_packs: src.origin_packs.clone(),
                 scene_id: String::new(),
                 characters: Vec::new(),
                 dense_labels: Vec::new(),
@@ -1509,5 +1527,81 @@ mod tests {
 
         let picked = select_top_internet_sources_for_promotion(&vault, Some(&bp), 3);
         assert_eq!(picked, vec!["vyt_doc".to_string()]);
+    }
+
+    #[test]
+    fn test_global_vault_compounding_sync_and_offline_catalog_import_search() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("cinecore_gv_test_{uniq}"));
+        let gdir = root.join("global_vault");
+        fs::create_dir_all(&root).unwrap();
+        let dummy_media = root.join("cockpit.mp4");
+        fs::write(&dummy_media, b"FAKE_MP4").unwrap();
+
+        let mut a1 = MediaAtom {
+            atom_id: "atom_cockpit_1".into(),
+            source_id: "src_doc_1".into(),
+            source_title: "MH370 Cockpit Radar Analysis".into(),
+            uri: dummy_media.to_string_lossy().into_owned(),
+            kind: "video".into(),
+            phase: "past".into(),
+            start_ms: 1000,
+            end_ms: 5000,
+            clean: true,
+            transcript: "military radar tracked aircraft turning west".into(),
+            detected_objects: vec![cinecore_ir::DetectedObject {
+                label: "cockpit radar".into(),
+                score: 0.92,
+                bbox: [0.2, 0.2, 0.5, 0.5],
+            }],
+            ..Default::default()
+        };
+        a1.tags = vec!["radar".into(), "aviation".into()];
+        a1.origin_packs = vec!["pack_radar".into()];
+        let mut a_dirty = a1.clone();
+        a_dirty.atom_id = "atom_dirty".into();
+        a_dirty.clean = false;
+
+        let vs = VaultStore {
+            topic: "MH370 mystery".into(),
+            model_id: "siglip2".into(),
+            atoms: vec![a1, a_dirty],
+            ..Default::default()
+        };
+
+        let stats = sync_project_to_global_vault(&vs, &gdir).unwrap();
+        assert_eq!(stats.added, 1, "Only clean atoms should sync to global vault");
+        assert_eq!(stats.total_global_atoms, 1);
+
+        let hits = query_global_vault(&gdir, "cockpit radar west", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].atom_id, "atom_cockpit_1");
+
+        // Import Panda-70M TSV + Archive JSONL into Offline Catalog
+        let tsv_path = root.join("panda_sample.tsv");
+        fs::write(
+            &tsv_path,
+            "videoID\turl\ttimestamp\tcaption\nvid01\thttps://example.org/cockpit.mp4\t[12.5, 18.0]\t['pilot inside cockpit checking radar screen']\n",
+        )
+        .unwrap();
+        let n_tsv = import_offline_catalog(&tsv_path, "panda70m", &gdir).unwrap();
+        assert_eq!(n_tsv, 1);
+
+        let jsonl_path = root.join("archive_sample.jsonl");
+        fs::write(
+            &jsonl_path,
+            "{\"identifier\":\"ia_01\",\"title\":\"Boeing 777 Cockpit Footage\",\"description\":\"archival radar sweep\",\"url\":\"https://archive.org/download/ia_01/clip.mp4\"}\n",
+        )
+        .unwrap();
+        let n_js = import_offline_catalog(&jsonl_path, "archive", &gdir).unwrap();
+        assert_eq!(n_js, 1);
+
+        let cat_hits = query_offline_catalog(&gdir, "cockpit radar", 5).unwrap();
+        assert_eq!(cat_hits.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

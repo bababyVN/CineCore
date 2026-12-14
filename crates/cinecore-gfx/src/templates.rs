@@ -99,8 +99,9 @@ pub fn render_template_html(
             Ok(build_archival_frame_html(data, bg_css))
         }
         "split_diptych" | "diptych" => Ok(build_split_diptych_html(data, bg_css)),
+        "tracked_callout" | "callout" => Ok(build_tracked_callout_html(data, bg_css)),
         other => bail!(
-            "Unknown HTML GFX template '{other}'. Expected: stat_bar | timeline | quote_card | comparison | map_route | headline_card | kinetic_metaphor | parallax_25d | archival_frame | split_diptych"
+            "Unknown HTML GFX template '{other}'. Expected: stat_bar | timeline | quote_card | comparison | map_route | headline_card | kinetic_metaphor | parallax_25d | archival_frame | split_diptych | tracked_callout"
         ),
     }
 }
@@ -1380,6 +1381,105 @@ window.renderFrame(0, 0);
     )
 }
 
+fn build_tracked_callout_html(data: &Value, bg_css: &str) -> String {
+    let label = escape_html(data["label"].as_str().unwrap_or("TARGET LOCKED"));
+    let sublabel = escape_html(data["sublabel"].as_str().unwrap_or("SAM2 TRACKING"));
+    let accent = escape_html(data["accent"].as_str().unwrap_or("#38bdf8"));
+
+    let frames_val: Value = if data["frames"].is_array() {
+        data["frames"].clone()
+    } else if let Some(tp) = data["track_boxes_path"].as_str() {
+        std::fs::read_to_string(tp)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("frames").cloned())
+            .unwrap_or_else(|| serde_json::json!([{"idx":0,"bbox":[0.35,0.25,0.28,0.42],"cx":0.49,"cy":0.46}]))
+    } else {
+        serde_json::json!([{"idx":0,"bbox":[0.35,0.25,0.28,0.42],"cx":0.49,"cy":0.46}])
+    };
+    let frames_json = serde_json::to_string(&frames_val).unwrap_or_else(|_| "[]".into());
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  {bg_css}
+  position: relative;
+}}
+svg {{ position: absolute; inset: 0; width: 1920px; height: 1080px; }}
+.tag-box {{
+  position: absolute; min-width: 240px; max-width: 440px;
+  padding: 14px 22px; border-radius: 12px;
+  background: rgba(9, 14, 26, 0.88);
+  border: 2px solid {accent};
+  box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+  opacity: 0;
+}}
+.tag-sub {{ font-size: 14px; font-weight: 800; letter-spacing: 2.5px; color: {accent}; text-transform: uppercase; }}
+.tag-lbl {{ font-size: 28px; font-weight: 800; color: #f8fafc; margin-top: 3px; }}
+</style></head>
+<body>
+<svg viewBox="0 0 1920 1080">
+  <g id="reticle" stroke="{accent}" stroke-width="4" fill="none" stroke-linecap="round">
+    <path id="cTL" /><path id="cTR" /><path id="cBL" /><path id="cBR" />
+  </g>
+  <line id="leader" x1="0" y1="0" x2="0" y2="0" stroke="#facc15" stroke-width="3" stroke-dasharray="6 4" />
+  <circle id="dot" cx="960" cy="540" r="8" fill="#facc15" />
+</svg>
+<div class="tag-box" id="tagBox">
+  <div class="tag-sub">{sublabel}</div>
+  <div class="tag-lbl">{label}</div>
+</div>
+<script>
+const FRAMES = {frames_json};
+const lerp = (a, b, t) => a + (b - a) * t;
+window.renderFrame = function(tSec, p) {{
+  if (!FRAMES.length) return;
+  const pos = Math.max(0, Math.min(1, p)) * (FRAMES.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(FRAMES.length - 1, i0 + 1);
+  const f = pos - i0;
+  const a = FRAMES[i0], b = FRAMES[i1];
+  const ba = a.bbox || [0.35,0.25,0.28,0.42], bb = b.bbox || ba;
+  const bx = lerp(ba[0], bb[0], f) * 1920;
+  const by = lerp(ba[1], bb[1], f) * 1080;
+  const bw = Math.max(80, lerp(ba[2], bb[2], f) * 1920);
+  const bh = Math.max(80, lerp(ba[3], bb[3], f) * 1080);
+  const cx = lerp(a.cx || (ba[0]+ba[2]*0.5), b.cx || (bb[0]+bb[2]*0.5), f) * 1920;
+  const cy = lerp(a.cy || (ba[1]+ba[3]*0.5), b.cy || (bb[1]+bb[3]*0.5), f) * 1080;
+  const L = Math.max(20, Math.min(48, Math.min(bw, bh) * 0.25));
+  const x2 = bx + bw, y2 = by + bh;
+  document.getElementById('cTL').setAttribute('d', `M ${{bx}} ${{by+L}} L ${{bx}} ${{by}} L ${{bx+L}} ${{by}}`);
+  document.getElementById('cTR').setAttribute('d', `M ${{x2-L}} ${{by}} L ${{x2}} ${{by}} L ${{x2}} ${{by+L}}`);
+  document.getElementById('cBL').setAttribute('d', `M ${{bx}} ${{y2-L}} L ${{bx}} ${{y2}} L ${{bx+L}} ${{y2}}`);
+  document.getElementById('cBR').setAttribute('d', `M ${{x2-L}} ${{y2}} L ${{x2}} ${{y2}} L ${{x2}} ${{y2-L}}`);
+  document.getElementById('dot').setAttribute('cx', cx.toFixed(1));
+  document.getElementById('dot').setAttribute('cy', cy.toFixed(1));
+
+  const onLeft = x2 > 1440;
+  const tx = onLeft ? Math.max(40, bx - 360) : Math.min(1440, x2 + 52);
+  const ty = Math.max(48, Math.min(920, by));
+  const anchorX = onLeft ? (tx + 280) : tx;
+  const leader = document.getElementById('leader');
+  leader.setAttribute('x1', cx.toFixed(1));
+  leader.setAttribute('y1', cy.toFixed(1));
+  leader.setAttribute('x2', anchorX.toFixed(1));
+  leader.setAttribute('y2', (ty + 32).toFixed(1));
+
+  const tb = document.getElementById('tagBox');
+  tb.style.left = `${{tx.toFixed(1)}}px`;
+  tb.style.top = `${{ty.toFixed(1)}}px`;
+  tb.style.opacity = String(Math.min(1, p / 0.14));
+}};
+window.renderFrame(0, 0);
+</script></body></html>"##
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1499,5 +1599,27 @@ mod tests {
         .unwrap();
         assert!(diptych.contains("window.renderFrame"));
         assert!(diptych.contains("TIMELINE DISCREPANCY"));
+    }
+
+    #[test]
+    fn test_tracked_callout_template_renders_valid_html() {
+        let html = render_template_html(
+            "tracked_callout",
+            &serde_json::json!({
+                "label": "RADAR ECHO",
+                "sublabel": "SAM2 TRACK",
+                "accent": "#38bdf8",
+                "frames": [
+                    { "t_s": 0.0, "bbox": [0.30, 0.25, 0.20, 0.35], "cx": 0.40, "cy": 0.42 },
+                    { "t_s": 1.0, "bbox": [0.38, 0.27, 0.20, 0.35], "cx": 0.48, "cy": 0.44 }
+                ]
+            }),
+            true,
+        )
+        .unwrap();
+        assert!(html.contains("window.renderFrame"));
+        assert!(html.contains("RADAR ECHO"));
+        assert!(html.contains("background: transparent;"));
+        assert!(html.contains("cTL"));
     }
 }

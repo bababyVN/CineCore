@@ -19,11 +19,11 @@ use cinecore_gfx::{
     render_template_html, GfxStats, HtmlGfxCue, HtmlRenderOptions, MotionGfxPlan, WordEvent,
 };
 use cinecore_hunter::{
-    build_virtual_internet_atoms, filter_ram_frames_with_gpu, download_youtube_source_native,
-    hunt_blueprint, hunt_blueprint_with_history, hunt_universal, inspect_clip_filmstrip,
-    materialize_index, norm_query_key, probe_url_in_ram, scout_youtube_storyboard, sniff_webpage,
-    sniper_download_clip, stable_id, trim_local_clip_fast, verify_downloaded_media, HunterConfig,
-    RamProbeConfig, UniversalHuntIndex,
+    build_virtual_internet_atoms, cdp_sniff_page_media, filter_ram_frames_with_gpu,
+    download_youtube_source_native, hunt_blueprint, hunt_blueprint_with_history, hunt_universal,
+    inspect_clip_filmstrip, materialize_index, norm_query_key, probe_url_in_ram,
+    scout_youtube_storyboard, sniff_webpage, sniper_download_clip, stable_id, trim_local_clip_fast,
+    verify_downloaded_media, HunterConfig, RamProbeConfig, UniversalHuntIndex,
 };
 use cinecore_ir::{
     compile_blueprint_from_srt, list_style_plugins, load_style_plugin, BeatTier, CartridgeSpec,
@@ -33,11 +33,13 @@ use cinecore_ir::{
 use cinecore_solver::{detect_shot_chains, solve_sequence, ShotChainSuggestion};
 use cinecore_vault::{
     analyze_atoms_gpu, build_deep_vault, build_temporal_context_graph,
-    dense_2fps::dense_slice_scene_2fps, encode_blueprint_cues, enrich_vault_deep,
-    generate_vault_inventory_md, populate_story_embeddings, promote_internet_sources_to_scdet,
-    python_gpu_exe, run_source_hunter, select_top_internet_sources_for_promotion,
+    default_global_vault_dir, dense_2fps::dense_slice_scene_2fps, encode_blueprint_cues,
+    enrich_vault_deep, generate_vault_inventory_md, import_offline_catalog,
+    populate_story_embeddings, promote_internet_sources_to_scdet, python_gpu_exe,
+    query_global_vault, query_offline_catalog, run_source_hunter,
+    select_top_internet_sources_for_promotion,
     story_bible::{enrich_story_bible, index_film_to_story_bible},
-    transcribe_voice_to_srt, transcribe_voice_to_srt_with_words,
+    sync_project_to_global_vault, transcribe_voice_to_srt, transcribe_voice_to_srt_with_words,
     virtual_media::{virtual_materialize, virtual_search},
     worker_script_path,
 };
@@ -1058,6 +1060,74 @@ enum Commands {
         vlm_model: Option<String>,
         #[arg(long, default_value_t = 0)]
         max_atoms: usize,
+    },
+    /// Detect zero-shot objects on clean Vault atoms (GroundingDINO Tier 1), then rebuild graph + inventory
+    DetectObjects {
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long, default_value = "")]
+        labels: String,
+        #[arg(long, default_value_t = 0)]
+        max_atoms: usize,
+    },
+    /// Run opt-in SAM2.1 video segmentation + bounding-box tracking (callout | spotlight | text_behind)
+    TrackObject {
+        #[arg(long)]
+        video: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        start_ms: u64,
+        #[arg(long, default_value_t = 3500)]
+        duration_ms: u64,
+        #[arg(long, default_value = "person")]
+        target: String,
+        #[arg(long, default_value = "callout")]
+        mode: String,
+        #[arg(long, default_value = "")]
+        label: String,
+        #[arg(long, default_value = "")]
+        text_behind: String,
+        #[arg(long)]
+        out_json: PathBuf,
+        #[arg(long)]
+        out_video: Option<PathBuf>,
+        #[arg(long, default_value_t = 15)]
+        fps: u32,
+    },
+    /// Sniff live webpage video/image streams via Chrome CDP Network Interception (Zero-Cost Eye of God Tier 2)
+    CdpSniff {
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value_t = 12)]
+        timeout: u64,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Sync clean Vault atoms + sources into the Global Compounding Vault
+    GlobalSync {
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        global_dir: Option<PathBuf>,
+    },
+    /// Query the Global Compounding Vault (and optionally Offline Catalog dumps)
+    GlobalSearch {
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        global_dir: Option<PathBuf>,
+        #[arg(long, default_value_t = 12)]
+        max_results: usize,
+        #[arg(long, default_value_t = false)]
+        include_catalog: bool,
+    },
+    /// Import Archive/Wikimedia JSONL or Panda-70M/HD-VILA TSV/CSV metadata dumps into the Offline Catalog
+    CatalogImport {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value = "auto")]
+        kind: String,
+        #[arg(long)]
+        global_dir: Option<PathBuf>,
     },
 }
 
@@ -5184,6 +5254,192 @@ fn main() -> Result<()> {
                 story_vecs,
                 inv_path.display(),
                 inv_stats.total_clean
+            );
+        }
+        Commands::DetectObjects {
+            vault,
+            labels,
+            max_atoms,
+        } => {
+            let py = python_gpu_exe();
+            let worker = worker_script_path()
+                .parent()
+                .map(|p| p.join("sam2_track.py"))
+                .unwrap_or_else(|| PathBuf::from("workers/sam2_track.py"));
+            let mut cmd = Command::new(&py);
+            cmd.arg(&worker)
+                .arg("--mode")
+                .arg("detect-vault")
+                .arg("--vault")
+                .arg(&vault)
+                .arg("--labels")
+                .arg(&labels)
+                .arg("--max-atoms")
+                .arg(max_atoms.to_string());
+            if std::env::var("HF_HOME").is_err() && Path::new(r"F:\AME_models\hf").exists() {
+                cmd.env("HF_HOME", r"F:\AME_models\hf");
+            }
+            let st = cmd.status()?;
+            if !st.success() {
+                bail!("sam2_track.py --mode detect-vault failed with status {st}");
+            }
+            let mut vs = VaultStore::load(&vault)?;
+            let gstats = build_temporal_context_graph(&mut vs);
+            let work_dir = vault.parent().unwrap_or(Path::new(".")).join("graph_tmp");
+            let story_vecs = populate_story_embeddings(&mut vs, &work_dir).unwrap_or(0);
+            vs.save(&vault)?;
+            let inv_path = vault.parent().unwrap_or(Path::new(".")).join("vault_inventory.md");
+            let inv_stats = generate_vault_inventory_md(&vs, None, &inv_path)?;
+            println!(
+                "DetectObjects Complete -> {} | arcs={} | story_vecs={} | inventory={} ({} clean atoms)",
+                vault.display(),
+                gstats.event_arcs,
+                story_vecs,
+                inv_path.display(),
+                inv_stats.total_clean
+            );
+        }
+        Commands::TrackObject {
+            video,
+            start_ms,
+            duration_ms,
+            target,
+            mode,
+            label,
+            text_behind,
+            out_json,
+            out_video,
+            fps,
+        } => {
+            let py = python_gpu_exe();
+            let worker = worker_script_path()
+                .parent()
+                .map(|p| p.join("sam2_track.py"))
+                .unwrap_or_else(|| PathBuf::from("workers/sam2_track.py"));
+            let mut cmd = Command::new(&py);
+            cmd.arg(&worker)
+                .arg("--mode")
+                .arg("track")
+                .arg("--video")
+                .arg(&video)
+                .arg("--start-ms")
+                .arg(start_ms.to_string())
+                .arg("--duration-ms")
+                .arg(duration_ms.to_string())
+                .arg("--target")
+                .arg(&target)
+                .arg("--mode-fx")
+                .arg(&mode)
+                .arg("--label")
+                .arg(&label)
+                .arg("--text-behind")
+                .arg(&text_behind)
+                .arg("--out-json")
+                .arg(&out_json)
+                .arg("--fps")
+                .arg(fps.to_string());
+            if let Some(ov) = &out_video {
+                cmd.arg("--out-video").arg(ov);
+            }
+            if std::env::var("HF_HOME").is_err() && Path::new(r"F:\AME_models\hf").exists() {
+                cmd.env("HF_HOME", r"F:\AME_models\hf");
+            }
+            let st = cmd.status()?;
+            if !st.success() {
+                bail!("sam2_track.py --mode track failed with status {st}");
+            }
+            println!("TrackObject Complete -> {}", out_json.display());
+        }
+        Commands::CdpSniff { url, timeout, out } => {
+            let hits = cdp_sniff_page_media(&url, timeout)?;
+            println!("CdpSniff captured {} clean media hits from {}", hits.len(), url);
+            for (i, h) in hits.iter().take(20).enumerate() {
+                println!(
+                    "  [{}] ({}) len={} ephem={} | {}",
+                    i + 1,
+                    h.kind,
+                    h.content_length,
+                    h.ephemeral,
+                    h.media_url
+                );
+            }
+            if let Some(out_path) = out {
+                if let Some(p) = out_path.parent() {
+                    if !p.as_os_str().is_empty() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                }
+                std::fs::write(&out_path, serde_json::to_string_pretty(&hits)?)?;
+                println!("Saved CDP hits -> {}", out_path.display());
+            }
+        }
+        Commands::GlobalSync { vault, global_dir } => {
+            let vs = VaultStore::load(&vault)?;
+            let gdir = global_dir.unwrap_or_else(default_global_vault_dir);
+            let stats = sync_project_to_global_vault(&vs, &gdir)?;
+            println!(
+                "GlobalSync Complete -> {} | added={} updated={} total_global_atoms={}",
+                gdir.display(),
+                stats.added,
+                stats.updated,
+                stats.total_global_atoms
+            );
+        }
+        Commands::GlobalSearch {
+            query,
+            global_dir,
+            max_results,
+            include_catalog,
+        } => {
+            let gdir = global_dir.unwrap_or_else(default_global_vault_dir);
+            let atoms = query_global_vault(&gdir, &query, max_results)?;
+            println!("GlobalVault matches ({}) for '{}':", atoms.len(), query);
+            for (i, a) in atoms.iter().enumerate() {
+                let objs: Vec<String> = a
+                    .detected_objects
+                    .iter()
+                    .take(4)
+                    .map(|o| format!("{}({:.2})", o.label, o.score))
+                    .collect();
+                println!(
+                    "  [{}] {} | {}..{}ms | {} | objs=[{}]",
+                    i + 1,
+                    a.atom_id,
+                    a.start_ms,
+                    a.end_ms,
+                    a.source_id,
+                    objs.join(", ")
+                );
+            }
+            if include_catalog {
+                let cat = query_offline_catalog(&gdir, &query, max_results)?;
+                println!("OfflineCatalog matches ({}) for '{}':", cat.len(), query);
+                for (i, c) in cat.iter().enumerate() {
+                    println!(
+                        "  [{}] [{}] {} | {}s..{}s | {}",
+                        i + 1,
+                        c.source_kind,
+                        c.title,
+                        c.start_s,
+                        c.end_s,
+                        c.media_url
+                    );
+                }
+            }
+        }
+        Commands::CatalogImport {
+            input,
+            kind,
+            global_dir,
+        } => {
+            let gdir = global_dir.unwrap_or_else(default_global_vault_dir);
+            let n = import_offline_catalog(&input, &kind, &gdir)?;
+            println!(
+                "CatalogImport Complete -> imported {} entries ({}) from {} into {}",
+                n,
+                kind,
+                input.display(),
+                gdir.display()
             );
         }
     }

@@ -16,8 +16,10 @@ pub const CIRCUIT_BREAKER_THRESHOLD: u32 = 2;
 pub const CIRCUIT_BREAKER_COOLDOWN_SECS: u64 = 300;
 pub const DEFAULT_QUERY_CACHE_TTL_SECS: u64 = 86_400;
 
+pub const DEFAULT_URL_CACHE_TTL_SECS: u64 = 14 * 86_400;
+
 pub const BROWSER_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 CineCore/3.0";
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const WIKIMEDIA_USER_AGENT: &str =
     "CineCore/3.0 (https://github.com/cinecore; contact@cinecore.local)";
@@ -217,6 +219,134 @@ pub fn query_cache_put<T: Serialize>(provider: &str, query: &str, val: &T) -> Re
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Polite Domain Jitter + 14-Day URL Cache + Persistent Cookie Jar
+// ---------------------------------------------------------------------------
+
+fn cache_root_parent() -> PathBuf {
+    query_cache_dir()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("global_cache"))
+}
+
+static DOMAIN_LAST_HIT: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+pub fn domain_polite_delay(domain: &str) {
+    let min_ms: u64 = env::var("CINECORE_DOMAIN_JITTER_MS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(1_200);
+    if min_ms == 0 || domain.is_empty() || domain == "127.0.0.1" || domain == "localhost" {
+        return;
+    }
+    let key = domain.trim().to_ascii_lowercase();
+    let map = DOMAIN_LAST_HIT.get_or_init(|| Mutex::new(HashMap::new()));
+    let jitter = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.subsec_nanos() % 800) as u64)
+        .unwrap_or(200))
+        + min_ms;
+    let wait_dur = {
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let need = g
+            .get(&key)
+            .and_then(|prev| Duration::from_millis(jitter).checked_sub(now.saturating_duration_since(*prev)));
+        g.insert(key, now + need.unwrap_or(Duration::ZERO));
+        need
+    };
+    if let Some(d) = wait_dur {
+        if !d.is_zero() {
+            thread::sleep(d);
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CookieEntry {
+    pub cookie_header: String,
+    pub user_agent: String,
+    pub updated_epoch_s: u64,
+}
+
+fn cookie_jar_path() -> PathBuf {
+    cache_root_parent().join("cookie_jar.json")
+}
+
+pub fn cookie_jar_get(domain: &str) -> Option<CookieEntry> {
+    let raw = fs::read_to_string(cookie_jar_path()).ok()?;
+    let map: HashMap<String, CookieEntry> = serde_json::from_str(&raw).ok()?;
+    map.get(&domain.trim().to_ascii_lowercase()).cloned()
+}
+
+pub fn cookie_jar_put(domain: &str, cookie_header: &str, user_agent: &str) -> Result<()> {
+    let key = domain.trim().to_ascii_lowercase();
+    if key.is_empty() || cookie_header.trim().is_empty() {
+        return Ok(());
+    }
+    let path = cookie_jar_path();
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p)?;
+    }
+    let mut map: HashMap<String, CookieEntry> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    map.insert(
+        key,
+        CookieEntry {
+            cookie_header: cookie_header.to_string(),
+            user_agent: user_agent.to_string(),
+            updated_epoch_s: now_epoch_s(),
+        },
+    );
+    fs::write(&path, serde_json::to_string_pretty(&map)?)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct UrlCacheEntry {
+    pub payload: String,
+    pub stored_epoch_s: u64,
+}
+
+fn url_cache_path() -> PathBuf {
+    cache_root_parent().join("url_cache.json")
+}
+
+pub fn url_cache_get(url: &str, ttl_secs: u64) -> Option<String> {
+    let raw = fs::read_to_string(url_cache_path()).ok()?;
+    let map: HashMap<String, UrlCacheEntry> = serde_json::from_str(&raw).ok()?;
+    let key = stable_id("u", url.trim());
+    let ent = map.get(&key)?;
+    if ttl_secs > 0 && now_epoch_s().saturating_sub(ent.stored_epoch_s) > ttl_secs {
+        return None;
+    }
+    Some(ent.payload.clone())
+}
+
+pub fn url_cache_put(url: &str, payload: &str) -> Result<()> {
+    let path = url_cache_path();
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p)?;
+    }
+    let mut map: HashMap<String, UrlCacheEntry> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let key = stable_id("u", url.trim());
+    map.insert(
+        key,
+        UrlCacheEntry {
+            payload: payload.to_string(),
+            stored_epoch_s: now_epoch_s(),
+        },
+    );
+    fs::write(&path, serde_json::to_string(&map)?)?;
+    Ok(())
+}
+
 /// Execute any external command with a hard deadline, draining stdout/stderr on scoped threads
 /// to avoid pipe deadlocks and killing the process if it hangs.
 pub fn run_command_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output> {
@@ -288,8 +418,15 @@ pub fn http_get_bytes(
         bail!("Circuit breaker open for domain {domain}");
     }
     let _permit = acquire_host_permit(&domain);
+    domain_polite_delay(&domain);
 
     let mut cmd = Command::new("curl.exe");
+    let cookie_entry = cookie_jar_get(&domain);
+    let ua = cookie_entry
+        .as_ref()
+        .filter(|e| !e.user_agent.is_empty())
+        .map(|e| e.user_agent.as_str())
+        .unwrap_or_else(|| select_user_agent(url));
     let max_t = timeout_secs.max(3).min(12).to_string();
     cmd.args([
         "-sSL",
@@ -298,10 +435,20 @@ pub fn http_get_bytes(
         "--max-time",
         &max_t,
         "-A",
-        select_user_agent(url),
+        ua,
         "-w",
         "\n__CC_HTTP__:%{http_code}",
     ]);
+    let has_explicit_cookie = headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("cookie"));
+    if !has_explicit_cookie {
+        if let Some(ce) = &cookie_entry {
+            if !ce.cookie_header.is_empty() {
+                cmd.arg("-H").arg(format!("Cookie: {}", ce.cookie_header));
+            }
+        }
+    }
     if let Some(limit) = max_bytes {
         cmd.args(["--max-filesize", &limit.to_string()]);
     }
@@ -599,6 +746,9 @@ pub fn load_env_map() -> HashMap<String, String> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    static TEST_CACHE_MUTEX: Mutex<()> = Mutex::new(());
 
     #[test]
     fn host_permit_caps_concurrency_at_two() {
@@ -637,6 +787,7 @@ mod tests {
 
     #[test]
     fn persistent_query_cache_roundtrips() {
+        let _guard = TEST_CACHE_MUTEX.lock().unwrap();
         let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let tmp_dir = env::temp_dir().join(format!("cinecore_qcache_{uniq}"));
         env::set_var("CINECORE_CACHE_DIR", &tmp_dir);
@@ -644,6 +795,29 @@ mod tests {
         query_cache_put("wikipedia", "Age of Empires 1997", &sample).unwrap();
         let got: Option<Vec<String>> = query_cache_get("wikipedia", "  age of   empires 1997 ", 60);
         assert_eq!(got, Some(sample));
+        env::remove_var("CINECORE_CACHE_DIR");
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_clean_user_agent_url_cache_and_cookie_jar() {
+        assert!(!BROWSER_USER_AGENT.contains("CineCore"));
+        assert!(BROWSER_USER_AGENT.contains("Mozilla/5.0") && BROWSER_USER_AGENT.contains("Chrome/"));
+
+        let _guard = TEST_CACHE_MUTEX.lock().unwrap();
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp_dir = env::temp_dir().join(format!("cinecore_stealth_cache_{uniq}"));
+        env::set_var("CINECORE_CACHE_DIR", &tmp_dir);
+
+        let url = "https://example.org/watch?v=stealth_demo";
+        let payload = "MP4_HEADER_BYTES_TEST";
+        url_cache_put(url, payload).unwrap();
+        assert_eq!(url_cache_get(url, DEFAULT_URL_CACHE_TTL_SECS), Some(payload.to_string()));
+
+        cookie_jar_put("example.org", "session_id=abc123; theme=dark", BROWSER_USER_AGENT).unwrap();
+        let got_cookie = cookie_jar_get("example.org").unwrap();
+        assert!(got_cookie.cookie_header.contains("session_id=abc123"));
+
         env::remove_var("CINECORE_CACHE_DIR");
         let _ = fs::remove_dir_all(&tmp_dir);
     }
