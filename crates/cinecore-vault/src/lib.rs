@@ -19,7 +19,8 @@ pub mod virtual_media;
 
 pub use global_vault::{
     default_global_vault_dir, import_offline_catalog, load_global_atoms, query_global_vault,
-    query_offline_catalog, sync_project_to_global_vault, CatalogEntry, GlobalSyncStats,
+    query_global_vault_with_embedding, query_offline_catalog, sync_project_to_global_vault,
+    CatalogEntry, GlobalSyncStats,
 };
 pub use graph::{build_temporal_context_graph, populate_story_embeddings, GraphBuildStats};
 pub use inventory::{generate_vault_inventory_md, InventoryStats};
@@ -1601,6 +1602,60 @@ mod tests {
 
         let cat_hits = query_offline_catalog(&gdir, "cockpit radar", 5).unwrap();
         assert_eq!(cat_hits.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_global_vault_hybrid_semantic_recall_with_zero_lexical_overlap() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("cinecore_gv_hybrid_{uniq}"));
+        let gdir = root.join("global_vault");
+        fs::create_dir_all(&root).unwrap();
+        let dummy_media = root.join("emergency.mp4");
+        fs::write(&dummy_media, b"FAKE_MP4").unwrap();
+
+        let atom_match = MediaAtom {
+            atom_id: "atom_sem_match".into(),
+            source_id: "src_1".into(),
+            source_title: "Cockpit Emergency Procedures".into(),
+            uri: dummy_media.to_string_lossy().into_owned(),
+            kind: "video".into(),
+            clean: true,
+            embedding: vec![0.92, 0.39, 0.0, 0.0],
+            story_embedding: vec![0.88, 0.47, 0.0, 0.0],
+            ..Default::default()
+        };
+        let atom_other = MediaAtom {
+            atom_id: "atom_sem_other".into(),
+            source_id: "src_2".into(),
+            source_title: "Calm Ocean Waves".into(),
+            uri: dummy_media.to_string_lossy().into_owned(),
+            kind: "video".into(),
+            clean: true,
+            embedding: vec![0.0, 0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+
+        let vs = VaultStore {
+            topic: "aviation".into(),
+            model_id: "siglip2".into(),
+            atoms: vec![atom_other, atom_match],
+            ..Default::default()
+        };
+        sync_project_to_global_vault(&vs, &gdir).unwrap();
+
+        // Cross-lingual Vietnamese query shares 0 English tokens -> lexical-only returns 0, hybrid recalls atom_sem_match
+        let lex_only = query_global_vault(&gdir, "phi cong hoang loan", 5).unwrap();
+        assert!(lex_only.is_empty());
+
+        let q_emb = vec![1.0f32, 0.0, 0.0, 0.0];
+        let hybrid = query_global_vault_with_embedding(&gdir, "phi cong hoang loan", Some(&q_emb), 5).unwrap();
+        assert_eq!(hybrid.len(), 1);
+        assert_eq!(hybrid[0].atom_id, "atom_sem_match");
 
         let _ = fs::remove_dir_all(&root);
     }

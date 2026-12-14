@@ -339,8 +339,40 @@ def _render_fx_video(
     n_tot = max(1, len(frames_bgr) - 1)
 
     big_text = (text_behind or label or "SUBJECT").strip().upper()
-    font_big = _load_font(max(64, int(h * 0.22)))
+    font_size = max(64, int(h * 0.24))
+    font_big = _load_font(font_size)
+    # Fit typography cleanly within 86% frame width so long words still span behind subject
+    tmp_draw = ImageDraw.Draw(Image.new("RGBA", (w, h)))
+    while font_size > 48:
+        tb_tmp = tmp_draw.textbbox((0, 0), big_text, font=font_big)
+        if (tb_tmp[2] - tb_tmp[0]) <= int(w * 0.86):
+            break
+        font_size = int(font_size * 0.86)
+        font_big = _load_font(font_size)
     font_tag = _load_font(max(20, int(h * 0.032)))
+
+    # Precompute 3-frame temporally smoothed soft masks to eliminate edge flicker
+    raw_soft = [
+        cv2.GaussianBlur((m[:h, :w] > 127).astype(np.float32), (7, 7), 0)
+        for m in masks
+    ]
+    smooth_soft: list[np.ndarray] = []
+    n_masks = len(raw_soft)
+    for idx in range(n_masks):
+        prev_m = raw_soft[max(0, idx - 1)]
+        cur_m = raw_soft[idx]
+        next_m = raw_soft[min(n_masks - 1, idx + 1)]
+        blended = np.clip(0.2 * prev_m + 0.6 * cur_m + 0.2 * next_m, 0.0, 1.0)
+        smooth_soft.append(blended[:, :, None])
+
+    # Median visible bounding box for subject-aligned text_behind placement
+    vis_boxes = [r["bbox"] for r in boxes if r.get("visible", False)]
+    if vis_boxes:
+        med_by = float(np.median([b[1] for b in vis_boxes]))
+        med_bh = float(np.median([b[3] for b in vis_boxes]))
+    else:
+        med_by, med_bh = 0.35, 0.40
+    subject_cy_ratio = max(0.16, min(0.76, med_by + med_bh * 0.36))
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -353,10 +385,9 @@ def _render_fx_video(
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
 
-    for idx, (frm, mask, rec) in enumerate(zip(frames_bgr, masks, boxes)):
+    for idx, (frm, mask, m_soft, rec) in enumerate(zip(frames_bgr, masks, smooth_soft, boxes)):
         f = frm[:h, :w].copy()
         m = mask[:h, :w]
-        m_soft = cv2.GaussianBlur((m > 127).astype(np.float32), (7, 7), 0)[:, :, None]
         p = idx / float(n_tot)
 
         if mode_fx == "spotlight":
@@ -367,7 +398,7 @@ def _render_fx_video(
             comp[rim > 0] = comp[rim > 0] * 0.35 + np.array([248, 189, 56], dtype=np.float32) * 0.65  # #38bdf8 in BGR
             out_frm = np.clip(comp, 0, 255).astype(np.uint8)
         elif mode_fx == "text_behind":
-            # Render bold typography onto slightly dimmed background, then composite foreground subject on top
+            # Render bold typography aligned behind subject silhouette, then composite foreground on top
             bg_layer = (f.astype(np.float32) * 0.78).clip(0, 255).astype(np.uint8)
             pil_bg = Image.fromarray(cv2.cvtColor(bg_layer, cv2.COLOR_BGR2RGB)).convert("RGBA")
             txt_overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -378,7 +409,8 @@ def _render_fx_video(
             tw_px = bbox_t[2] - bbox_t[0]
             th_px = bbox_t[3] - bbox_t[1]
             tx = (w - tw_px) // 2
-            ty = int(h * 0.30 - th_px * 0.25 + (1.0 - ease) * 36)
+            base_ty = max(int(h * 0.10), min(int(h * 0.72), int(h * subject_cy_ratio - th_px * 0.45)))
+            ty = int(base_ty + (1.0 - ease) * 32)
             draw.text((tx + 6, ty + 6), big_text, font=font_big, fill=(5, 10, 20, int(alpha_t * 0.7)))
             draw.text((tx, ty), big_text, font=font_big, fill=(248, 250, 252, alpha_t))
             pil_comp = Image.alpha_composite(pil_bg, txt_overlay).convert("RGB")

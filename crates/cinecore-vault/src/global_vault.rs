@@ -180,10 +180,42 @@ pub fn sync_project_to_global_vault(
     Ok(stats)
 }
 
+fn cosine_vec(a: &[f32], b: &[f32]) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let xf = *x as f64;
+        let yf = *y as f64;
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom > 1e-9 {
+        dot / denom
+    } else {
+        0.0
+    }
+}
+
 /// Fast local retrieval (<20ms for thousands of atoms) across the compounding Global Vault.
 pub fn query_global_vault(
     global_dir: &Path,
     query: &str,
+    max_results: usize,
+) -> Result<Vec<MediaAtom>> {
+    query_global_vault_with_embedding(global_dir, query, None, max_results)
+}
+
+/// Hybrid retrieval combining lexical token overlap with SigLIP2 visual/story vector cosine similarity.
+pub fn query_global_vault_with_embedding(
+    global_dir: &Path,
+    query: &str,
+    query_emb: Option<&[f32]>,
     max_results: usize,
 ) -> Result<Vec<MediaAtom>> {
     let atoms = load_global_atoms(global_dir)?;
@@ -191,7 +223,8 @@ pub fn query_global_vault(
         return Ok(Vec::new());
     }
     let q_toks = tokenize_query(query);
-    if q_toks.is_empty() {
+    let has_vec = query_emb.map(|e| !e.is_empty()).unwrap_or(false);
+    if q_toks.is_empty() && !has_vec {
         return Ok(Vec::new());
     }
 
@@ -200,31 +233,44 @@ pub fn query_global_vault(
         if !a.clean || a.uri.trim().is_empty() || !Path::new(&a.uri).is_file() {
             continue;
         }
-        let mut blob = format!(
-            "{} {} {} {} {} {}",
-            a.source_title,
-            a.context_text,
-            a.transcript,
-            a.ocr_text,
-            a.tags.join(" "),
-            a.origin_packs.join(" ")
-        );
-        if let Some(sc) = &a.scene_card {
-            blob.push(' ');
-            blob.push_str(&sc.literal_action);
-        }
-        for obj in &a.detected_objects {
-            if obj.score >= 0.25 {
+        let mut overlap = 0usize;
+        if !q_toks.is_empty() {
+            let mut blob = format!(
+                "{} {} {} {} {} {}",
+                a.source_title,
+                a.context_text,
+                a.transcript,
+                a.ocr_text,
+                a.tags.join(" "),
+                a.origin_packs.join(" ")
+            );
+            if let Some(sc) = &a.scene_card {
                 blob.push(' ');
-                blob.push_str(&obj.label);
+                blob.push_str(&sc.literal_action);
             }
+            for obj in &a.detected_objects {
+                if obj.score >= 0.25 {
+                    blob.push(' ');
+                    blob.push_str(&obj.label);
+                }
+            }
+            let a_toks = tokenize_query(&blob);
+            overlap = q_toks.intersection(&a_toks).count();
         }
-        let a_toks = tokenize_query(&blob);
-        let overlap = q_toks.intersection(&a_toks).count();
-        if overlap == 0 {
+        let best_cos = if let Some(qvec) = query_emb {
+            let c_vis = cosine_vec(qvec, &a.embedding);
+            let c_story = cosine_vec(qvec, &a.story_embedding);
+            c_vis.max(c_story)
+        } else {
+            0.0
+        };
+        if overlap == 0 && best_cos < 0.08 {
             continue;
         }
         let mut score = overlap as f64 * 2.0;
+        if best_cos >= 0.08 {
+            score += best_cos * 18.0;
+        }
         if !a.is_photo() {
             score += 0.6;
         }

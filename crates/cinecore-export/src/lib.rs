@@ -917,8 +917,8 @@ pub fn export_capcut_v9_studio(
 
             if mode_fx == "callout" {
                 if !track_json.is_file() {
-                    let _ = Command::new(&py_exe)
-                        .arg(&sam2_script)
+                    let mut cmd = Command::new(&py_exe);
+                    cmd.arg(&sam2_script)
                         .args(["--mode", "track", "--video"])
                         .arg(&effective_uri)
                         .args([
@@ -936,8 +936,11 @@ pub fn export_capcut_v9_studio(
                             "15",
                             "--out-json",
                         ])
-                        .arg(&track_json)
-                        .status();
+                        .arg(&track_json);
+                    if std::env::var("HF_HOME").is_err() && Path::new(r"F:\AME_models\hf").exists() {
+                        cmd.env("HF_HOME", r"F:\AME_models\hf");
+                    }
+                    let _ = cmd.status();
                 }
                 if track_json.is_file() {
                     let webm_out = sam2_dir.join(format!("callout_b{:03}_{:016x}.webm", n.id, sam2_key));
@@ -982,8 +985,8 @@ pub fn export_capcut_v9_studio(
             } else {
                 let sam2_mp4 = sam2_dir.join(format!("sam2_b{:03}_{:016x}.mp4", n.id, sam2_key));
                 if !sam2_mp4.is_file() {
-                    let _ = Command::new(&py_exe)
-                        .arg(&sam2_script)
+                    let mut cmd = Command::new(&py_exe);
+                    cmd.arg(&sam2_script)
                         .args(["--mode", "track", "--video"])
                         .arg(&effective_uri)
                         .args([
@@ -1005,8 +1008,11 @@ pub fn export_capcut_v9_studio(
                         ])
                         .arg(&track_json)
                         .arg("--out-video")
-                        .arg(&sam2_mp4)
-                        .status();
+                        .arg(&sam2_mp4);
+                    if std::env::var("HF_HOME").is_err() && Path::new(r"F:\AME_models\hf").exists() {
+                        cmd.env("HF_HOME", r"F:\AME_models\hf");
+                    }
+                    let _ = cmd.status();
                 }
                 if sam2_mp4.is_file() {
                     effective_uri = sam2_mp4.to_string_lossy().to_string();
