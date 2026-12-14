@@ -361,12 +361,23 @@ pub struct MediaAtom {
     pub has_burned_subs: bool,
     #[serde(default)]
     pub has_streamer_pip: bool,
+    #[serde(default)]
+    pub cam_vec: [f32; 3],
+    #[serde(default = "default_center_xy")]
+    pub eye_start: [f32; 2],
+    #[serde(default = "default_center_xy")]
+    pub eye_end: [f32; 2],
+    #[serde(default)]
+    pub gaze_dir: f32,
+    #[serde(default)]
+    pub action_curve: Vec<f32>,
 }
 
 fn default_half() -> f32 { 0.5 }
 fn default_one() -> f32 { 1.0 }
 fn default_true() -> bool { true }
 fn default_neg60() -> f32 { -60.0 }
+fn default_center_xy() -> [f32; 2] { [0.5, 0.45] }
 
 impl MediaAtom {
     pub fn duration_ms(&self) -> u64 {
@@ -480,6 +491,16 @@ pub struct CandidatePick {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedProfile {
+    #[default]
+    Normal,
+    RampIn,
+    ImpactSlowMo,
+    FastMontage,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SolvedNode {
     pub node: StoryNode,
@@ -490,6 +511,10 @@ pub struct SolvedNode {
     pub needs_refill: bool,
     #[serde(default)]
     pub refill_reason: String,
+    #[serde(default)]
+    pub speed_profile: SpeedProfile,
+    #[serde(default)]
+    pub best_in_offset_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -582,6 +607,8 @@ pub struct CartridgeSpec {
     pub max_continuous_source_ms: u64,
     #[serde(default)]
     pub max_original_audio_ms: u64,
+    #[serde(default)]
+    pub enable_macro_pacing: bool,
 }
 
 fn default_min_width() -> u32 { 426 }

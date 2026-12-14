@@ -1,8 +1,8 @@
 use anyhow::Result;
 use cinecore_ir::{
     BeatTier, CandidatePick, CartridgeSpec, DirectorBlueprint, DirectorIntent, MediaAtom,
-    MediaMode, Mood, ShotSize, SolvedNode, SolvedTimeline, StoryNode, VaultStore, VideoDigest,
-    VisualStrategy,
+    MediaMode, Mood, ShotSize, SolvedNode, SolvedTimeline, SpeedProfile, StoryNode, VaultStore,
+    VideoDigest, VisualStrategy,
 };
 use std::collections::HashSet;
 
@@ -611,7 +611,118 @@ fn transition_penalty(
             }
         }
     }
+
+    // CineCore 7.0-beta: Eye-Trace Continuity (prev.eye_end -> cur.eye_start)
+    let eye_is_set = |xy: [f32; 2]| -> bool {
+        let is_center = (xy[0] - 0.5).abs() < 1e-4 && (xy[1] - 0.45).abs() < 1e-4;
+        let is_zero = xy[0].abs() < 1e-4 && xy[1].abs() < 1e-4;
+        !is_center && !is_zero
+    };
+    if eye_is_set(prev.eye_end) && eye_is_set(cur.eye_start) {
+        let dx = (prev.eye_end[0] - cur.eye_start[0]) as f64;
+        let dy = (prev.eye_end[1] - cur.eye_start[1]) as f64;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist <= 0.22 {
+            pen -= 1.4;
+        } else if dist >= 0.52 {
+            pen += 1.2;
+        }
+    }
+
+    // CineCore 7.0-beta: Directional Match Cut (optical flow vector alignment)
+    let norm3 = |v: [f32; 3]| -> f64 {
+        ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) as f64).sqrt()
+    };
+    let n1 = norm3(prev.cam_vec);
+    let n2 = norm3(cur.cam_vec);
+    if n1 > 0.15 && n2 > 0.15 {
+        let dot = (prev.cam_vec[0] * cur.cam_vec[0]
+            + prev.cam_vec[1] * cur.cam_vec[1]
+            + prev.cam_vec[2] * cur.cam_vec[2]) as f64;
+        let align = dot / (n1 * n2);
+        if align > 0.70 {
+            pen -= 1.5;
+        } else if align < -0.70 {
+            pen += 1.3;
+        }
+    }
+
     pen
+}
+
+/// Find the optimal in-point offset (`ms`) inside a video atom so a beat cuts ~200ms before peak action onset.
+pub fn compute_cut_on_action_offset_ms(atom: &MediaAtom, beat_dur_ms: u64) -> u64 {
+    if atom.is_photo() || atom.action_curve.len() < 2 {
+        return 0;
+    }
+    let atom_dur = atom.duration_ms();
+    if atom_dur <= beat_dur_ms.saturating_add(250) {
+        return 0;
+    }
+    let max_offset = atom_dur.saturating_sub(beat_dur_ms);
+    let mut best_i = 0usize;
+    let mut best_score = -1.0f32;
+    for i in 0..atom.action_curve.len() {
+        let onset = if i == 0 {
+            atom.action_curve[0]
+        } else {
+            (atom.action_curve[i] - atom.action_curve[i - 1]).max(0.0) * 0.65
+                + atom.action_curve[i] * 0.35
+        };
+        if onset > best_score {
+            best_score = onset;
+            best_i = i;
+        }
+    }
+    let peak_t_ms = ((best_i as f64 / atom.action_curve.len() as f64) * atom_dur as f64).round() as u64;
+    peak_t_ms.saturating_sub(200).min(max_offset)
+}
+
+/// Target shot cadence across narrative arc: fast Hook (2.2s) -> Setup (3.6s) -> Climax acceleration (3.4s->1.5s) -> Resolution (4.5s).
+pub fn macro_pacing_target_ms(beat_idx: usize, total_beats: usize, cart: &CartridgeSpec) -> u64 {
+    let r = beat_idx as f64 / (total_beats.max(1) as f64);
+    let raw_ms = if r < 0.12 {
+        2200.0
+    } else if r < 0.60 {
+        3600.0
+    } else if r < 0.85 {
+        let t = (r - 0.60) / 0.25;
+        3400.0 - t * (3400.0 - 1500.0)
+    } else {
+        4500.0
+    };
+    let lo = cart.min_clip_ms.max(800);
+    let hi = cart.max_clip_ms.max(2500).max(lo);
+    (raw_ms.round() as u64).clamp(lo, hi)
+}
+
+fn macro_pacing_affinity(
+    beat_idx: usize,
+    total_beats: usize,
+    atom: &MediaAtom,
+    cart: &CartridgeSpec,
+) -> f64 {
+    if !cart.enable_macro_pacing {
+        return 0.0;
+    }
+    let target_ms = macro_pacing_target_ms(beat_idx, total_beats, cart);
+    if target_ms < 2400 {
+        if atom.motion_energy >= 0.10 {
+            1.0
+        } else if atom.is_photo() {
+            -0.8
+        } else {
+            0.0
+        }
+    } else if target_ms > 4000 {
+        if atom.motion_energy <= 0.08 {
+            0.8
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    }
 }
 
 fn ranges_overlap_ms(a0: u64, a1: u64, b0: u64, b1: u64, margin_ms: u64) -> bool {
@@ -753,8 +864,9 @@ pub fn solve_sequence(
                 {
                     continue;
                 }
+                let macro_bonus = macro_pacing_affinity(n_idx, bp.nodes.len(), atom, cartridge);
                 let ns = extend_beam_state(
-                    state, prev_atom, prev_node, cur_node, a_idx, atom, u_score, play_start, play_end, cartridge,
+                    state, prev_atom, prev_node, cur_node, a_idx, atom, u_score + macro_bonus, play_start, play_end, cartridge,
                 );
                 next_beam.push(ns);
                 extended = true;
@@ -867,12 +979,40 @@ pub fn solve_sequence(
             refill_reason = "no_clean_candidate".to_string();
         }
 
+        let (best_in_offset_ms, speed_profile) = if let Some(ci) = chosen_idx {
+            let ca = &vault.atoms[ci];
+            let dur = node.duration_ms();
+            let offset = compute_cut_on_action_offset_ms(ca, dur);
+            let prof = if ca.is_photo() || node.tier == BeatTier::Quote {
+                SpeedProfile::Normal
+            } else if node.tier == BeatTier::Hero
+                && ca.motion_energy >= 0.18
+                && ca.duration_ms() >= dur.saturating_add(1000)
+            {
+                SpeedProfile::ImpactSlowMo
+            } else if matches!(
+                node.intent,
+                DirectorIntent::HookCuriosity | DirectorIntent::DramaticAction
+            ) && dur >= 2500
+                && ca.duration_ms() >= ((dur as f64) * 1.25).round() as u64
+            {
+                SpeedProfile::RampIn
+            } else {
+                SpeedProfile::Normal
+            };
+            (offset, prof)
+        } else {
+            (0, SpeedProfile::Normal)
+        };
+
         solved_nodes.push(SolvedNode {
             node: node.clone(),
             chosen_atom_id: chosen_id,
             top_candidates: top3,
             needs_refill,
             refill_reason,
+            speed_profile,
+            best_in_offset_ms,
         });
     }
 
@@ -1095,6 +1235,7 @@ mod tests {
             watermark_opacity: 0.35,
             max_continuous_source_ms: 0,
             max_original_audio_ms: 0,
+            enable_macro_pacing: false,
         }
     }
 
@@ -1613,6 +1754,53 @@ mod tests {
             solved.nodes[1].chosen_atom_id.as_deref(),
             Some("src2_a"),
             "3000ms + 3000ms = 6000ms > 4500ms Content ID cap must switch away from film_src"
+        );
+    }
+
+    #[test]
+    fn test_eye_trace_and_directional_match_cut_bonuses() {
+        let cart = mk_cartridge();
+        let n1 = mk_node(1, None, &[]);
+        let n2 = mk_node(2, None, &[]);
+
+        let mut prev = mk_atom("p", "s1", "sc1", 0, 3000, ShotSize::WS, &[]);
+        prev.eye_end = [0.62, 0.42];
+        prev.cam_vec = [0.45, 0.0, 0.0];
+
+        let mut aligned = mk_atom("a", "s2", "sc2", 0, 3000, ShotSize::MS, &[]);
+        aligned.eye_start = [0.65, 0.44];
+        aligned.cam_vec = [0.50, 0.02, 0.0];
+
+        let mut clashing = mk_atom("c", "s3", "sc3", 0, 3000, ShotSize::MS, &[]);
+        clashing.eye_start = [0.08, 0.88];
+        clashing.cam_vec = [-0.50, 0.0, 0.0];
+
+        let pen_aligned = transition_penalty(Some(&n1), &n2, &prev, &aligned, &cart);
+        let pen_clashing = transition_penalty(Some(&n1), &n2, &prev, &clashing, &cart);
+        assert!(
+            pen_clashing > pen_aligned + 4.0,
+            "Matching Eye-Trace + Match Cut ({pen_aligned:.2}) must heavily beat clashing cut ({pen_clashing:.2})"
+        );
+    }
+
+    #[test]
+    fn test_cut_on_action_and_macro_pacing_curve() {
+        let mut atom = mk_atom("act", "s1", "sc1", 0, 8000, ShotSize::MS, &[]);
+        atom.action_curve = vec![0.05, 0.06, 0.12, 0.68, 0.45, 0.15];
+        let offset = compute_cut_on_action_offset_ms(&atom, 3000);
+        assert!(
+            offset >= 2000 && offset <= 5000,
+            "Cut on action should enter shortly before peak index 3 (~4000ms), got {offset}ms"
+        );
+
+        let mut cart = mk_cartridge();
+        cart.min_clip_ms = 1200;
+        cart.max_clip_ms = 5000;
+        let climax = macro_pacing_target_ms(75, 100, &cart);
+        let resolution = macro_pacing_target_ms(92, 100, &cart);
+        assert!(
+            resolution > climax + 1200,
+            "Resolution target ({resolution}ms) must relax noticeably vs climax ({climax}ms)"
         );
     }
 }

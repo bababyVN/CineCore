@@ -3,14 +3,15 @@
 use anyhow::{bail, Result};
 use cinecore_audio::{
     build_sound_design_plan, carve_bgm_dynamic_eq, compute_breathing_voice_slices,
-    ensure_sfx_pack, extract_room_tone_wav, separate_quote_vocal_stem, SfxKind, SoundDesignPlan,
+    ensure_foley_pack, ensure_sfx_pack, extract_room_tone_wav, separate_quote_vocal_stem,
+    SfxKind, SoundDesignPlan,
 };
 use cinecore_gfx::{
     detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
-    MotionGfxPlan, PunchInCue,
+    render_html_to_video, render_template_html, HtmlRenderOptions, MotionGfxPlan, PunchInCue,
 };
-use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, SolvedTimeline, VaultStore};
-use cinecore_vault::probe_media;
+use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, SolvedTimeline, SpeedProfile, VaultStore};
+use cinecore_vault::{probe_media, python_gpu_exe, worker_script_path};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -301,6 +302,69 @@ fn make_dissolve_transition(duration_us: u64) -> Value {
 fn make_speed_with(speed: f64) -> Value {
     json!({ "id": new_id(), "type": "speed", "mode": 0, "speed": speed, "curve_speed": null })
 }
+
+fn stable_hash_str(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn make_speed_with_profile(profile: SpeedProfile, speed_override: Option<f64>) -> (Value, f64) {
+    if let Some(spd) = speed_override {
+        return (make_speed_with(spd), spd);
+    }
+    match profile {
+        SpeedProfile::RampIn => {
+            let eff = 1.18;
+            let val = json!({
+                "id": new_id(),
+                "type": "speed",
+                "mode": 1,
+                "speed": eff,
+                "curve_speed": {
+                    "id": new_id(),
+                    "name": "RampIn",
+                    "type": "curve_speed",
+                    "speed_points": [
+                        { "x": 0.0, "y": 1.8 },
+                        { "x": 0.35, "y": 1.0 },
+                        { "x": 1.0, "y": 1.0 }
+                    ]
+                }
+            });
+            (val, eff)
+        }
+        SpeedProfile::ImpactSlowMo => {
+            let eff = 0.92;
+            let val = json!({
+                "id": new_id(),
+                "type": "speed",
+                "mode": 1,
+                "speed": eff,
+                "curve_speed": {
+                    "id": new_id(),
+                    "name": "ImpactSlowMo",
+                    "type": "curve_speed",
+                    "speed_points": [
+                        { "x": 0.0, "y": 1.5 },
+                        { "x": 0.35, "y": 0.65 },
+                        { "x": 0.75, "y": 0.65 },
+                        { "x": 1.0, "y": 1.0 }
+                    ]
+                }
+            });
+            (val, eff)
+        }
+        SpeedProfile::FastMontage => {
+            let eff = 1.35;
+            (make_speed_with(eff), eff)
+        }
+        SpeedProfile::Normal => (make_speed_with(1.0), 1.0),
+    }
+}
 fn make_speed() -> Value { make_speed_with(1.0) }
 fn make_scm() -> Value { json!({ "id": new_id(), "type": "", "audio_channel_mapping": 0, "is_config_open": false }) }
 fn make_vocal() -> Value { json!({ "id": new_id(), "type": "vocal_separation", "choice": 0, "production_path": "", "time_range": null }) }
@@ -491,6 +555,14 @@ pub fn export_capcut_v9_full_opts(
     )
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CapCutExportOptions {
+    pub separate_quote_stems: bool,
+    pub master_audio: bool,
+    pub studio_visuals: bool,
+    pub max_studio_renders: usize,
+}
+
 pub fn export_capcut_v9_full_with_master(
     tl: &SolvedTimeline,
     vault: &VaultStore,
@@ -505,6 +577,51 @@ pub fn export_capcut_v9_full_with_master(
     separate_quote_stems: bool,
     master_audio: bool,
 ) -> Result<CapCutExportResult> {
+    let env_studio = env::var("CINECORE_STUDIO_VISUALS")
+        .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let opts = CapCutExportOptions {
+        separate_quote_stems,
+        master_audio,
+        studio_visuals: env_studio,
+        max_studio_renders: 12,
+    };
+    export_capcut_v9_studio(
+        tl,
+        vault,
+        cartridge,
+        overlays_dir,
+        drafts_root,
+        draft_name,
+        register_in_root,
+        strict,
+        sound_plan,
+        gfx_plan,
+        &opts,
+    )
+}
+
+pub fn export_capcut_v9_studio(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    overlays_dir: &Path,
+    drafts_root: Option<&Path>,
+    draft_name: Option<&str>,
+    register_in_root: bool,
+    strict: bool,
+    sound_plan: Option<&SoundDesignPlan>,
+    gfx_plan: Option<&MotionGfxPlan>,
+    opts: &CapCutExportOptions,
+) -> Result<CapCutExportResult> {
+    let separate_quote_stems = opts.separate_quote_stems;
+    let master_audio = opts.master_audio;
+    let studio_visuals = opts.studio_visuals;
+    let max_studio_renders = if opts.max_studio_renders == 0 {
+        12
+    } else {
+        opts.max_studio_renders
+    };
     let _audit = validate_solved_timeline(tl, vault, strict)?;
     let atom_map: HashMap<&str, &MediaAtom> = vault.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
     let overlays = ensure_default_overlays(overlays_dir, &tl.watermark_label)?;
@@ -573,26 +690,38 @@ pub fn export_capcut_v9_full_with_master(
         Ok(rec)
     };
 
-    let mut attach_visual_refs_with_speed = |blur: Option<f64>, spd: f64| -> Vec<String> {
-        let sp = make_speed_with(spd);
-        let cm = make_canvas(blur);
-        let sc = make_scm();
-        let mc = make_color();
-        let vs = make_vocal();
-        let refs = vec![
-            sp["id"].as_str().unwrap().to_string(),
-            cm["id"].as_str().unwrap().to_string(),
-            sc["id"].as_str().unwrap().to_string(),
-            mc["id"].as_str().unwrap().to_string(),
-            vs["id"].as_str().unwrap().to_string(),
-        ];
-        speed_mats.push(sp);
-        canvas_mats.push(cm);
-        scm_mats.push(sc);
-        color_mats.push(mc);
-        vocal_mats.push(vs);
-        refs
-    };
+    let mut attach_visual_refs_profile =
+        |blur: Option<f64>, profile: SpeedProfile, speed_override: Option<f64>| -> (Vec<String>, f64) {
+            let (sp, eff_spd) = make_speed_with_profile(profile, speed_override);
+            let cm = make_canvas(blur);
+            let sc = make_scm();
+            let mc = make_color();
+            let vs = make_vocal();
+            let refs = vec![
+                sp["id"].as_str().unwrap().to_string(),
+                cm["id"].as_str().unwrap().to_string(),
+                sc["id"].as_str().unwrap().to_string(),
+                mc["id"].as_str().unwrap().to_string(),
+                vs["id"].as_str().unwrap().to_string(),
+            ];
+            speed_mats.push(sp);
+            canvas_mats.push(cm);
+            scm_mats.push(sc);
+            color_mats.push(mc);
+            vocal_mats.push(vs);
+            (refs, eff_spd)
+        };
+
+    let workers_dir = worker_script_path()
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("workers"));
+    let py_exe = python_gpu_exe();
+    let cm_script = workers_dir.join("color_match.py");
+    let dp_script = workers_dir.join("depth_parallax.py");
+    let studio_dir = overlays_dir.join("studio_visuals");
+    let mut color_cache: HashMap<String, String> = HashMap::new();
+    let mut studio_renders_used = 0usize;
 
     let mut v1_segs: Vec<Value> = Vec::new();
     let mut v2_grain_segs: Vec<Value> = Vec::new();
@@ -631,18 +760,150 @@ pub fn export_capcut_v9_full_with_master(
             bail!("Node {} has no chosen_atom_id", n.id);
         };
         let atom = atom_map[aid.as_str()];
-        let is_photo = atom.is_photo();
-        let (mat_id, mat_dur_us, w, h, _) = get_or_add_visual(Path::new(&atom.uri), is_photo)?;
+        let mut effective_uri = atom.uri.clone();
+        let mut effective_is_photo = atom.is_photo();
+        let orig_dur_ms = atom.duration_ms();
+
+        if studio_visuals && !n.channel.eq_ignore_ascii_case("gfx") && Path::new(&effective_uri).is_file() {
+            let _ = fs::create_dir_all(&studio_dir);
+            let h_key = stable_hash_str(&effective_uri);
+            if let Some(cm_cached) = color_cache.get(&effective_uri) {
+                effective_uri = cm_cached.clone();
+            } else if cm_script.is_file()
+                && (effective_is_photo || (orig_dur_ms > 0 && orig_dur_ms <= 60_000))
+            {
+                let ext = Path::new(&effective_uri)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or(if effective_is_photo { "jpg" } else { "mp4" });
+                let cm_out = studio_dir.join(format!("cm_{}_{:016x}.{ext}", cartridge.name, h_key));
+                if !cm_out.is_file() {
+                    let _ = Command::new(&py_exe)
+                        .arg(&cm_script)
+                        .arg("--input")
+                        .arg(&effective_uri)
+                        .arg("--output")
+                        .arg(&cm_out)
+                        .args(["--look", &cartridge.name])
+                        .status();
+                }
+                if cm_out.is_file() {
+                    let cm_s = cm_out.to_string_lossy().to_string();
+                    color_cache.insert(effective_uri.clone(), cm_s.clone());
+                    effective_uri = cm_s;
+                }
+            }
+
+            if effective_is_photo && studio_renders_used < max_studio_renders {
+                let probe_dim = probe_media(Path::new(&effective_uri)).ok();
+                let aw = probe_dim.as_ref().map(|p| p.width).unwrap_or(atom.width);
+                let ah = probe_dim.as_ref().map(|p| p.height).unwrap_or(atom.height);
+                let p_aspect = if ah > 0 { aw as f64 / ah as f64 } else { 1.77 };
+                let render_dur_s = (dur_us as f64 / 1_000_000.0).max(1.0);
+                let h_render = stable_hash_str(&format!("{}:{}", effective_uri, n.id));
+                if aw > 0 && ah > 0 && p_aspect < 1.45 {
+                    let mp4_out = studio_dir.join(format!("archival_b{:03}_{:016x}.mp4", n.id, h_render));
+                    if !mp4_out.is_file() {
+                        let style = if atom.phase == "then" {
+                            "archival_crt"
+                        } else {
+                            "glass_pillarbox"
+                        };
+                        let data = json!({
+                            "photo_path": effective_uri,
+                            "title": atom.source_title,
+                            "date": if atom.phase == "then" { "ARCHIVAL RECORD" } else { "EVIDENCE FILE" },
+                            "source": cartridge.name,
+                            "style": style,
+                        });
+                        if let Ok(html) = render_template_html("archival_frame", &data, false) {
+                            let html_p = studio_dir.join(format!("archival_b{:03}_{:016x}.html", n.id, h_render));
+                            if fs::write(&html_p, html).is_ok() {
+                                let _ = render_html_to_video(
+                                    &html_p,
+                                    &mp4_out,
+                                    &HtmlRenderOptions {
+                                        width: 1920,
+                                        height: 1080,
+                                        fps: 30,
+                                        duration_s: render_dur_s,
+                                        transparent: false,
+                                        word_events: Vec::new(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    if mp4_out.is_file() {
+                        effective_uri = mp4_out.to_string_lossy().to_string();
+                        effective_is_photo = false;
+                        studio_renders_used += 1;
+                    }
+                } else if dp_script.is_file() {
+                    let depth_png = studio_dir.join(format!("depth_{:016x}.png", h_key));
+                    if !depth_png.is_file() {
+                        let _ = Command::new(&py_exe)
+                            .arg(&dp_script)
+                            .arg("--input")
+                            .arg(&effective_uri)
+                            .arg("--out-depth")
+                            .arg(&depth_png)
+                            .status();
+                    }
+                    if depth_png.is_file() {
+                        let mp4_out = studio_dir.join(format!("parallax_b{:03}_{:016x}.mp4", n.id, h_render));
+                        if !mp4_out.is_file() {
+                            let data = json!({
+                                "photo_path": effective_uri,
+                                "depth_path": depth_png.to_string_lossy().to_string(),
+                            });
+                            if let Ok(html) = render_template_html("parallax_25d", &data, false) {
+                                let html_p = studio_dir.join(format!("parallax_b{:03}_{:016x}.html", n.id, h_render));
+                                if fs::write(&html_p, html).is_ok() {
+                                    let _ = render_html_to_video(
+                                        &html_p,
+                                        &mp4_out,
+                                        &HtmlRenderOptions {
+                                            width: 1920,
+                                            height: 1080,
+                                            fps: 30,
+                                            duration_s: render_dur_s,
+                                            transparent: false,
+                                            word_events: Vec::new(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        if mp4_out.is_file() {
+                            effective_uri = mp4_out.to_string_lossy().to_string();
+                            effective_is_photo = false;
+                            studio_renders_used += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let is_photo = effective_is_photo;
+        let studio_video_replaced = !is_photo && atom.is_photo();
+        let (mat_id, mat_dur_us, w, h, _) = get_or_add_visual(Path::new(&effective_uri), is_photo)?;
 
         let aspect = if h > 0 { w as f64 / h as f64 } else { 1.77 };
-        let clip_speed = if !is_photo && n.speed > 0.05 {
-            (n.speed as f64).clamp(0.25, 4.0)
+        let explicit_spd = if !is_photo && n.speed > 0.05 && (n.speed as f64 - 1.0).abs() > 0.02 {
+            Some((n.speed as f64).clamp(0.25, 4.0))
         } else {
-            1.0
+            None
         };
-        let refs = attach_visual_refs_with_speed(
+        let eff_profile = if is_photo || studio_video_replaced {
+            SpeedProfile::Normal
+        } else {
+            sn.speed_profile
+        };
+        let (refs, clip_speed) = attach_visual_refs_profile(
             if aspect < 1.65 { Some(0.62) } else { None },
-            clip_speed,
+            eff_profile,
+            explicit_spd,
         );
 
         if let Some(prev) = v1_segs.last_mut() {
@@ -660,10 +921,15 @@ pub fn export_capcut_v9_full_with_master(
         }
 
         let needed_src_dur = ((dur_us as f64) * clip_speed).round() as u64;
-        let mut src_start = if is_photo {
+        let in_base_ms = if studio_video_replaced {
             0
         } else {
-            (atom.start_ms * MS_TO_US).min(mat_dur_us.saturating_sub(needed_src_dur.min(mat_dur_us)))
+            atom.start_ms.saturating_add(sn.best_in_offset_ms)
+        };
+        let mut src_start = if is_photo || studio_video_replaced {
+            0
+        } else {
+            (in_base_ms * MS_TO_US).min(mat_dur_us.saturating_sub(needed_src_dur.min(mat_dur_us)))
         };
         let mut src_dur = if is_photo {
             dur_us
@@ -780,19 +1046,19 @@ pub fn export_capcut_v9_full_with_master(
         let mut cursor = 0u64;
         while cursor < total_end_us {
             let chunk = gdur.min(total_end_us - cursor).max(1);
-            let refs = attach_visual_refs_with_speed(None, 1.0);
+            let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
             v2_grain_segs.push(make_video_segment(&gid, cursor, chunk, 0, chunk, 0.0, cartridge.grain_opacity, 1.0, Vec::new(), refs));
             cursor += chunk;
         }
     }
     if total_end_us > 0 && cartridge.vignette_opacity > 0.01 {
         let (vid, _, _, _, _) = get_or_add_visual(&overlays["vignette"], true)?;
-        let refs = attach_visual_refs_with_speed(None, 1.0);
+        let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
         v3_vig_segs.push(make_video_segment(&vid, 0, total_end_us, 0, total_end_us, 0.0, cartridge.vignette_opacity, 1.0, Vec::new(), refs));
     }
     if total_end_us > 0 && cartridge.watermark_opacity > 0.01 {
         let (wid, _, _, _, _) = get_or_add_visual(&overlays["watermark"], true)?;
-        let refs = attach_visual_refs_with_speed(None, 1.0);
+        let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
         v4_wm_segs.push(make_video_segment(&wid, 0, total_end_us, 0, total_end_us, 0.0, cartridge.watermark_opacity, 1.0, Vec::new(), refs));
     }
 
@@ -844,7 +1110,7 @@ pub fn export_capcut_v9_full_with_master(
             }
             let (gid, gdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
             let td = (du_ms * MS_TO_US).min(gdur_us).min(total_end_us - st_us).max(300_000);
-            let refs = attach_visual_refs_with_speed(None, 1.0);
+            let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
             v5_gfx_segs.push(make_video_segment(&gid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
             prev_v5_end_us = st_us + td;
         }
@@ -1043,6 +1309,7 @@ pub fn export_capcut_v9_full_with_master(
         Ok((aid, sdur))
     };
 
+    let mut a3_occupied: Vec<(u64, u64)> = Vec::new();
     for cue in &active_plan.sfx_cues {
         let start_us = cue.start_ms * MS_TO_US;
         if start_us >= total_end_us {
@@ -1060,6 +1327,7 @@ pub fn export_capcut_v9_full_with_master(
         if cue.track == "A4_ImpactAndRiserSFX" {
             a4_segs.push(seg);
         } else {
+            a3_occupied.push((start_us, start_us + use_dur));
             a3_segs.push(seg);
         }
     }
@@ -1139,7 +1407,57 @@ pub fn export_capcut_v9_full_with_master(
             let mat_id = amat["id"].as_str().unwrap().to_string();
             audio_mats.push(amat);
             let refs = attach_audio_refs();
+            a3_occupied.push((start_us, start_us + j_us));
             a3_segs.push(make_audio_segment(&mat_id, start_us, j_us, 0, 0.48, refs));
+        }
+    }
+
+    // CineCore 7.0-beta: Diegetic Foley Layer on A3_TransitionSFX (strictly non-overlapping with A3 SFX/J-cuts/stems)
+    for item in &a3_segs {
+        if let Some(tr) = item.get("target_timerange") {
+            let s = tr["start"].as_u64().unwrap_or(0);
+            let d = tr["duration"].as_u64().unwrap_or(0);
+            if d > 0 {
+                a3_occupied.push((s, s + d));
+            }
+        }
+    }
+    if !active_plan.foley_cues.is_empty() {
+        let foley_pack = ensure_foley_pack(&overlays_dir.join("foley_pack"))?;
+        let mut foley_mat_cache: HashMap<cinecore_audio::FoleyKind, (String, u64)> = HashMap::new();
+        for fc in &active_plan.foley_cues {
+            let mut st_us = fc.start_ms * MS_TO_US;
+            if st_us >= total_end_us {
+                continue;
+            }
+            let Some(fp) = foley_pack.path_for(fc.kind) else {
+                continue;
+            };
+            let (fid, fdur) = if let Some(c) = foley_mat_cache.get(&fc.kind) {
+                c.clone()
+            } else {
+                let d_us = probe_media(fp)
+                    .map(|p| p.duration_ms.max(400) * MS_TO_US)
+                    .unwrap_or(fc.kind.default_duration_ms() * MS_TO_US);
+                let amat = make_audio_material(fp, d_us);
+                let aid = amat["id"].as_str().unwrap().to_string();
+                audio_mats.push(amat);
+                foley_mat_cache.insert(fc.kind, (aid.clone(), d_us));
+                (aid, d_us)
+            };
+            let target_end = (st_us + (fc.duration_ms * MS_TO_US).min(fdur)).min(total_end_us);
+            for &(os, oe) in &a3_occupied {
+                if st_us < oe && os < target_end {
+                    st_us = st_us.max(oe.saturating_add(40_000));
+                }
+            }
+            if st_us + 250_000 > target_end {
+                continue;
+            }
+            let f_dur_us = (target_end - st_us).min(fdur);
+            let refs = attach_audio_refs();
+            a3_occupied.push((st_us, st_us + f_dur_us));
+            a3_segs.push(make_audio_segment(&fid, st_us, f_dur_us, 0, fc.volume, refs));
         }
     }
 
@@ -1710,6 +2028,102 @@ mod tests {
         assert_eq!(a1.len(), 2);
         assert_eq!(a1[0]["target_timerange"]["start"], 0);
         assert_eq!(a1[1]["target_timerange"]["start"], 4_000_000);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_export_curve_speed_and_foley_track() {
+        let base = std::env::temp_dir().join("cinecore_export_v7_curve_foley");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let vid = base.join("clip.mp4");
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=blue:s=640x360:d=5:r=24",
+                "-c:v", "libx264", "-preset", "ultrafast",
+            ])
+            .arg(&vid)
+            .status()
+            .unwrap()
+            .success());
+
+        let atom = MediaAtom {
+            atom_id: "v1".into(),
+            source_id: "v1".into(),
+            source_title: "radar cockpit scan".into(),
+            uri: vid.to_string_lossy().to_string(),
+            kind: "video".into(),
+            phase: "then".into(),
+            start_ms: 0,
+            end_ms: 5000,
+            width: 640,
+            height: 360,
+            shot_size: ShotSize::MS,
+            clean: true,
+            ..Default::default()
+        };
+        let n1 = StoryNode {
+            id: 1,
+            start_ms: 0,
+            end_ms: 3000,
+            narration: "Radar signal flickered in the cockpit.".into(),
+            visual_cue: "radar screen cockpit".into(),
+            tier: BeatTier::Hero,
+            ..Default::default()
+        };
+        let tl = SolvedTimeline {
+            project_name: "CurveFoley".into(),
+            video_title: "CurveFoley".into(),
+            cartridge_name: "top15_docu".into(),
+            nodes: vec![SolvedNode {
+                node: n1,
+                chosen_atom_id: Some("v1".into()),
+                speed_profile: SpeedProfile::ImpactSlowMo,
+                best_in_offset_ms: 500,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![atom],
+            ..Default::default()
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu"}"#).unwrap();
+        let res = export_capcut_v9_studio(
+            &tl,
+            &vault,
+            &spec,
+            &base.join("overlays"),
+            Some(&base.join("drafts")),
+            Some("CurveFoleyDraft"),
+            false,
+            true,
+            None,
+            None,
+            &CapCutExportOptions::default(),
+        )
+        .unwrap();
+
+        let dc: Value = serde_json::from_str(
+            &fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap(),
+        )
+        .unwrap();
+        let speeds = dc["materials"]["speeds"].as_array().unwrap();
+        assert!(speeds.iter().any(|s| {
+            s["mode"] == 1
+                && s["curve_speed"]["name"] == "ImpactSlowMo"
+                && s["curve_speed"]["speed_points"].as_array().map(|p| p.len() == 4).unwrap_or(false)
+        }));
+        let tracks = dc["tracks"].as_array().unwrap();
+        let a3 = tracks.iter().find(|t| t["name"] == "A3_TransitionSFX").unwrap()["segments"]
+            .as_array()
+            .unwrap();
+        assert!(!a3.is_empty(), "Expected diegetic foley cue on A3_TransitionSFX");
+        assert!(base.join("overlays").join("foley_pack").join("foley_radar_sonar.wav").is_file());
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -2,16 +2,17 @@ mod studio_ui;
 
 use anyhow::{bail, Result};
 use cinecore_audio::{
-    analyze_voice_prosody, build_sound_design_plan, ensure_sfx_pack, snap_blueprint_to_prosody,
-    SoundDesignPlan, VoiceProsodyProfile,
+    analyze_voice_prosody, build_sound_design_plan, build_sound_design_plan_with_grid,
+    detect_bgm_downbeats, ensure_sfx_pack, snap_blueprint_to_prosody, SoundDesignPlan,
+    VoiceProsodyProfile,
 };
 use cinecore_critic::{
     apply_critic_patches, critique_and_refine, parse_critic_patches, CriticPatchOp,
     TimelineCritiqueReport,
 };
 use cinecore_export::{
-    export_capcut_v9, export_capcut_v9_full, export_capcut_v9_full_with_master,
-    validate_solved_timeline,
+    export_capcut_v9, export_capcut_v9_full, export_capcut_v9_studio,
+    validate_solved_timeline, CapCutExportOptions,
 };
 use cinecore_gfx::{
     build_motion_gfx_plan, detect_image_focal_point, render_gfx_plan_assets, render_html_to_video,
@@ -216,6 +217,8 @@ enum Commands {
         separate_quote_stems: bool,
         #[arg(long)]
         master_audio: bool,
+        #[arg(long)]
+        studio_visuals: bool,
     },
     RenderProof {
         #[arg(long)]
@@ -961,6 +964,31 @@ enum Commands {
         separate_quote_stems: bool,
         #[arg(long)]
         master_audio: bool,
+        #[arg(long)]
+        studio_visuals: bool,
+    },
+    /// Autonomous Watch-Listen-Patch loop: render 480p proxy -> audit -> multimodal/local critic -> apply patches -> re-audit
+    WatchCritic {
+        #[arg(long)]
+        solved: PathBuf,
+        #[arg(long)]
+        vault: PathBuf,
+        #[arg(long)]
+        blueprint: Option<PathBuf>,
+        #[arg(long)]
+        gfx_plan: Option<PathBuf>,
+        #[arg(long, default_value = "top15_docu")]
+        plugin: String,
+        #[arg(long, default_value = "plugins")]
+        plugins_dir: PathBuf,
+        #[arg(long)]
+        out_dir: PathBuf,
+        #[arg(long, default_value = "auto")]
+        backend: String,
+        #[arg(long)]
+        max_seconds: Option<f64>,
+        #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true")]
+        apply: bool,
     },
     /// Fast 480p@15fps NVENC proxy preview render with optional Beat HUD, GFX overlays & voice+BGM mix for multimodal critic screening
     PreviewRender {
@@ -2803,7 +2831,7 @@ fn main() -> Result<()> {
                 rep.timeline_gaps_ms, rep.repeated_atoms, rep.hero_mismatches, rep.missing_assets
             );
         }
-        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan, separate_quote_stems, master_audio } => {
+        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan, separate_quote_stems, master_audio, studio_visuals } => {
             let tl = SolvedTimeline::load(&solved)?;
             let vs = VaultStore::load(&vault)?;
             let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
@@ -2816,7 +2844,13 @@ fn main() -> Result<()> {
                 None => None,
             };
             let ov_dir = solved.parent().unwrap_or(Path::new(".")).join("overlays");
-            let res = export_capcut_v9_full_with_master(
+            let opts = CapCutExportOptions {
+                separate_quote_stems,
+                master_audio,
+                studio_visuals,
+                max_studio_renders: 12,
+            };
+            let res = export_capcut_v9_studio(
                 &tl,
                 &vs,
                 &spec,
@@ -2827,8 +2861,7 @@ fn main() -> Result<()> {
                 strict,
                 sp.as_ref(),
                 gp.as_ref(),
-                separate_quote_stems,
-                master_audio,
+                &opts,
             )?;
             println!(
                 "Exported CapCut [{}]: {}\nTimeline ID: {} | Duration: {:.2}s | V1 segments: {} | Transitions: {} | SfxCues: {} | MusicDrops: {} | GfxOverlays: {} | KineticCallouts: {} | PunchIns: {}",
@@ -4801,6 +4834,7 @@ fn main() -> Result<()> {
             max_render,
             separate_quote_stems,
             master_audio,
+            studio_visuals,
         } => {
             std::fs::create_dir_all(&out_dir)?;
             let tl = SolvedTimeline::load(&solved)?;
@@ -4814,9 +4848,20 @@ fn main() -> Result<()> {
                 }
             });
             let pros = vpath.as_ref().and_then(|vp| analyze_voice_prosody(vp).ok());
+            let bgm_grid = if !tl.bgm_path.is_empty() && Path::new(&tl.bgm_path).is_file() {
+                detect_bgm_downbeats(Path::new(&tl.bgm_path)).ok()
+            } else {
+                None
+            };
             let overlays_dir = out_dir.join("overlays");
             let _ = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
-            let sp = build_sound_design_plan(&tl, &vs, &spec, pros.as_ref());
+            let sp = build_sound_design_plan_with_grid(
+                &tl,
+                &vs,
+                &spec,
+                pros.as_ref(),
+                bgm_grid.as_ref(),
+            );
             let mut gp = build_motion_gfx_plan(&tl, &vs, &spec, pros.as_ref(), None);
             if let Some(gp_in) = gfx_plan.filter(|p| p.is_file()) {
                 if let Ok(custom_gp) = MotionGfxPlan::load(&gp_in) {
@@ -4826,7 +4871,13 @@ fn main() -> Result<()> {
             }
             let _ = render_gfx_plan_assets(&mut gp, &out_dir.join("gfx_assets"), max_render)?;
             let dname = draft_name.or_else(|| Some(format!("{}_v5", tl.project_name)));
-            let exp = export_capcut_v9_full_with_master(
+            let exp_opts = CapCutExportOptions {
+                separate_quote_stems,
+                master_audio,
+                studio_visuals,
+                max_studio_renders: if max_render == 0 { 12 } else { max_render },
+            };
+            let exp = export_capcut_v9_studio(
                 &tl,
                 &vs,
                 &spec,
@@ -4837,17 +4888,139 @@ fn main() -> Result<()> {
                 true,
                 Some(&sp),
                 Some(&gp),
-                separate_quote_stems,
-                master_audio,
+                &exp_opts,
             )?;
             println!(
-                "Export Complete -> {} | Duration={:.2}s | V1={} | GFX={} | SfxCues={}",
+                "Export Complete -> {} | Duration={:.2}s | V1={} | GFX={} | SfxCues={} | FoleyCues={}",
                 exp.draft_dir.display(),
                 exp.total_duration_ms as f64 / 1000.0,
                 exp.v1_segments,
                 exp.gfx_overlays,
-                exp.sfx_cues
+                exp.sfx_cues,
+                sp.foley_cues.len(),
             );
+        }
+        Commands::WatchCritic {
+            solved,
+            vault,
+            blueprint,
+            gfx_plan,
+            plugin,
+            plugins_dir,
+            out_dir,
+            backend,
+            max_seconds,
+            apply,
+        } => {
+            std::fs::create_dir_all(&out_dir)?;
+            let preview_mp4 = out_dir.join("preview_480p.mp4");
+            let audit_before_dir = out_dir.join("audit_before");
+            let patches_json = out_dir.join("critic_patches.json");
+
+            run_preview_render(
+                &solved,
+                &vault,
+                &preview_mp4,
+                gfx_plan.as_deref(),
+                15,
+                480,
+                false,
+                max_seconds,
+            )?;
+            let (rep_before, _) = run_audit_verb(
+                &solved,
+                &vault,
+                &plugin,
+                &plugins_dir,
+                &audit_before_dir,
+                None,
+                gfx_plan.as_deref(),
+                8.5,
+            )?;
+            let audit_json = audit_before_dir.join("audit_report.json");
+
+            let py = python_gpu_exe();
+            let wc_script = worker_script_path()
+                .parent()
+                .map(|d| d.join("watch_critic.py"))
+                .unwrap_or_else(|| PathBuf::from("workers/watch_critic.py"));
+            let wc_out = Command::new(&py)
+                .arg(&wc_script)
+                .arg("--video")
+                .arg(&preview_mp4)
+                .arg("--solved")
+                .arg(&solved)
+                .arg("--audit")
+                .arg(&audit_json)
+                .arg("--out-patches")
+                .arg(&patches_json)
+                .args(["--backend", &backend])
+                .output()?;
+            if !wc_out.status.success() {
+                bail!(
+                    "watch_critic.py failed: {}",
+                    String::from_utf8_lossy(&wc_out.stderr).trim()
+                );
+            }
+            print!("{}", String::from_utf8_lossy(&wc_out.stdout));
+
+            let raw_p = std::fs::read_to_string(&patches_json)?;
+            let ops = parse_critic_patches(&raw_p)?;
+            if apply && !ops.is_empty() {
+                let mut bp_opt = blueprint
+                    .as_ref()
+                    .filter(|p| p.is_file())
+                    .map(|p| DirectorBlueprint::load(p))
+                    .transpose()?;
+                let mut tl = SolvedTimeline::load(&solved)?;
+                let mut gp_opt = gfx_plan
+                    .as_ref()
+                    .filter(|p| p.is_file())
+                    .map(|p| MotionGfxPlan::load(p))
+                    .transpose()?;
+                let vs = VaultStore::load(&vault)?;
+                let pat_rep = apply_critic_patches(
+                    &ops,
+                    bp_opt.as_mut(),
+                    Some(&mut tl),
+                    gp_opt.as_mut(),
+                    Some(&vs),
+                );
+                if let (Some(bp), Some(bp_path)) = (bp_opt.as_ref(), blueprint.as_ref()) {
+                    bp.save(bp_path)?;
+                }
+                tl.save(&solved)?;
+                if let (Some(gp), Some(gp_path)) = (gp_opt.as_ref(), gfx_plan.as_ref()) {
+                    gp.save(gp_path)?;
+                }
+                let audit_after_dir = out_dir.join("audit_after");
+                let (rep_after, _) = run_audit_verb(
+                    &solved,
+                    &vault,
+                    &plugin,
+                    &plugins_dir,
+                    &audit_after_dir,
+                    None,
+                    gfx_plan.as_deref(),
+                    8.5,
+                )?;
+                println!(
+                    "WatchCritic Applied {}/{} patches | Score Before={:.2} (Grade {}) -> After={:.2} (Grade {})",
+                    pat_rep.applied,
+                    pat_rep.total_ops,
+                    rep_before.overall_score,
+                    rep_before.grade,
+                    rep_after.overall_score,
+                    rep_after.grade,
+                );
+            } else {
+                println!(
+                    "WatchCritic Dry-Run | Score={:.2} (Grade {}) | ProposedPatches={}",
+                    rep_before.overall_score,
+                    rep_before.grade,
+                    ops.len(),
+                );
+            }
         }
         Commands::PreviewRender {
             solved,
@@ -5394,7 +5567,7 @@ mod tests {
             dissolve_all: false, dissolve_ms: 400, show_section_titles: true,
             show_lower_thirds: true, grain_opacity: 0.2, vignette_opacity: 0.8,
             bgm_volume: 0.14, quote_volume: 0.9, watermark_opacity: 0.35,
-            max_continuous_source_ms: 0, max_original_audio_ms: 0,
+            max_continuous_source_ms: 0, max_original_audio_ms: 0, enable_macro_pacing: false,
         };
         let embs = vec![vec![1.0, 0.0], vec![1.0, 0.0]];
         let solved = solve_sequence(&bp, &vault, &spec, Some(&embs), 4).unwrap();
@@ -5816,6 +5989,7 @@ Behind every hit stands grit. [VISUAL: Snowy brick house glowing at night] [HERO
                     top_candidates: vec![],
                     needs_refill: true,
                     refill_reason: "below_match_floor (SigLIP=0.052 < 0.085)".into(),
+                    ..Default::default()
                 },
                 cinecore_ir::SolvedNode {
                     node: gfx_beat,
@@ -5823,6 +5997,7 @@ Behind every hit stands grit. [VISUAL: Snowy brick house glowing at night] [HERO
                     top_candidates: vec![],
                     needs_refill: true, // even if mistakenly set, channel=gfx must be skipped
                     refill_reason: "".into(),
+                    ..Default::default()
                 },
                 cinecore_ir::SolvedNode {
                     node: strong_beat,
@@ -5834,6 +6009,7 @@ Behind every hit stands grit. [VISUAL: Snowy brick house glowing at night] [HERO
                     }],
                     needs_refill: false,
                     refill_reason: "".into(),
+                    ..Default::default()
                 },
                 cinecore_ir::SolvedNode {
                     node: missing_news,
@@ -5841,6 +6017,7 @@ Behind every hit stands grit. [VISUAL: Snowy brick house glowing at night] [HERO
                     top_candidates: vec![],
                     needs_refill: false, // chosen_atom_id=None still triggers refill
                     refill_reason: "".into(),
+                    ..Default::default()
                 },
             ],
             ..Default::default()

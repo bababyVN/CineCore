@@ -1,6 +1,6 @@
-# Kiến trúc Hệ thống CineCore 7.0-alpha (LLM-Readable Architecture Guide)
+# Kiến trúc Hệ thống CineCore 7.0-beta (LLM-Readable Architecture Guide)
 
-Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore 7.0-alpha** (xây trên nền **CineCore 6.1**), được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)** điều khiển hệ thống qua CLI.
+Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore 7.0-beta (Pro Studio Complete)**, được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)** điều khiển hệ thống qua CLI.
 
 ---
 
@@ -39,16 +39,16 @@ flowchart TD
 
 | Thành phần | Đường dẫn chính | Trách nhiệm cốt lõi |
 |---|---|---|
-| **IR & Blueprint** | `crates/cinecore-ir/src/{lib.rs, planner.rs}` | Định nghĩa cấu trúc dữ liệu chia sẻ (`DirectorBlueprint`, `StoryNode` kèm `VisualStrategy`, `visual_mood`, `pre_pause_ms`/`post_pause_ms`, `VaultStore`, `MediaAtom` kèm `has_burned_subs`, `has_streamer_pip`, `CartridgeSpec` kèm Content ID caps) và trình biên dịch SRT đa ngôn ngữ. |
+| **IR & Blueprint** | `crates/cinecore-ir/src/{lib.rs, planner.rs}` | Định nghĩa cấu trúc dữ liệu chia sẻ (`DirectorBlueprint`, `StoryNode` kèm `VisualStrategy`, `visual_mood`, `pre_pause_ms`/`post_pause_ms`, `SolvedNode` kèm `SpeedProfile` & `best_in_offset_ms`, `MediaAtom` kèm telemetry `cam_vec`/`eye_start`/`eye_end`/`gaze_dir`/`action_curve`, `CartridgeSpec` kèm Content ID & `enable_macro_pacing`) và trình biên dịch SRT đa ngôn ngữ. |
 | **Hunter & Sniper** | `crates/cinecore-hunter/src/{lib.rs, providers.rs, entities.rs, firewall.rs, sniffer.rs, sniper.rs, net.rs, ram_probe.rs}` | Query Architect + `ConceptPack` clustering, 3-tier waterfall, `HostPermit` (2 conn/host) + `CircuitBreaker` (300s), persistent query cache, In-RAM Zero-SSD Probe (`probe-ram`) cho phép 480p/720p qua soft penalty, và Sniper `avc1` + `--force-keyframes-at-cuts`. |
 | **Vault & Context Graph** | `crates/cinecore-vault/src/{lib.rs, story_bible.rs, graph.rs, dense_2fps.rs, virtual_media.rs, inventory.rs}` | FFmpeg `scdet` tách cảnh, `enrich-vault` (optical flow Farneback, acoustic tags, word timestamps, VLM OCR), 5D Story Bible (`understand`), Unified Temporal Context Graph (`graph-index`), và sinh `vault_inventory.md` (`inventory`). |
-| **3-Vector Solver** | `crates/cinecore-solver/src/lib.rs` | Chấm điểm kết hợp `v_visual + v_temporal + v_story` + soft resolution penalty (`480p: -0.90`, `720p: -0.35`), tách bạch `VisualStrategy` (`Metaphor` / `IronicContrast`), phạt `has_burned_subs`/`has_streamer_pip`, và Beam Search với `content_id_penalty` chặn chuỗi cùng nguồn vượt ngưỡng. |
-| **Pro Audio Engine** | `crates/cinecore-audio/src/{lib.rs, planner.rs, prosody.rs, sfx_pack.rs, stem.rs, master.rs}` | Phân tích prosody + khoảng thở (`apply_breathing_pauses`, `compute_breathing_voice_slices`), tách stem thoại cho `Quote` (`stem.rs`), sinh SFX pack, tách room-tone tự nhiên (`extract_room_tone_wav`) và khắc EQ động 3 băng tần BGM (`carve_bgm_dynamic_eq`, `-16 LUFS`). |
+| **3-Vector Solver** | `crates/cinecore-solver/src/lib.rs` | Chấm điểm kết hợp `v_visual + v_temporal + v_story`, Eye-Trace & Directional Match Cut continuity, `compute_cut_on_action_offset_ms`, `macro_pacing_target_ms`, tự gán `SpeedProfile`, tách bạch `VisualStrategy`, phạt `has_burned_subs`/`has_streamer_pip`, và Beam Search với `content_id_penalty`. |
+| **Pro Audio Engine** | `crates/cinecore-audio/src/{lib.rs, planner.rs, prosody.rs, sfx_pack.rs, stem.rs, master.rs, beats.rs, foley.rs}` | Phân tích prosody + khoảng thở, nhận diện phách mạnh nhạc nền thuần Rust (`detect_bgm_downbeats` & snap ±180ms), tổng hợp & ghép 8 âm thanh hiện trường Diegetic Foley (`foley.rs`), tách stem thoại `Quote`, tách room-tone (`extract_room_tone_wav`) và Dynamic EQ 3 băng tần (`-16 LUFS`). |
 | **HTML5/WebGL GFX** | `crates/cinecore-gfx/src/{lib.rs, html_renderer.rs, templates.rs, planner.rs, renderer.rs, keyframes.rs, saliency.rs}` | Render 1080p MP4/WebM qua Chrome CDP với `WordEvent` sync + 10 template: 7 template đồ họa gốc + `parallax_25d` (WebGL depth displacement + Canvas2D fallback), `archival_frame` (`glass_pillarbox` & `archival_crt`), và `split_diptych`. |
 | **Honest Critic & Patches** | `crates/cinecore-critic/src/{lib.rs, patches.rs}` | Kiểm định 4 trục, phạt Hard-Sub, Streamer PiP, Content ID vượt ngưỡng, anti-slideshow guardrails, và bộ thực thi patch có cấu trúc `apply_critic_patches` (`InsertBreather`, `AdjustPause`, `RejectAndReswap`, `ShiftGfxCue`, `SetVisualStrategy`). |
-| **CapCut Exporter** | `crates/cinecore-export/src/lib.rs` | Xuất dự án **13 track** chuẩn CapCut Desktop 9.x, cắt `A1_Voiceover` chừa khoảng thở + tự lót Room Tone trên `A5_AmbienceBed`, hỗ trợ `--separate-quote-stems`, `--master-audio`, và đăng ký `root_meta_info.json`. |
-| **CLI & Director UI** | `crates/cinecore-cli/src/{main.rs, studio_ui.rs}` | Hợp nhất pipeline gồm các lệnh mới: `probe-ram`, `enrich-vault`, `inventory`, `preview-render` (`h264_nvenc` / `libx264` + Beat HUD + Audio Mix), `apply-patches`, và `export --master-audio --separate-quote-stems`. |
-| **GPU & CV Workers** | `workers/{deep_analyze.py, depth_parallax.py, color_match.py}` | `deep_analyze.py` (`faster-whisper`, SigLIP2, OpenCV Hard-Sub/PiP + Optical Flow + Audio Tags, `--mode probe-ram`), `depth_parallax.py` (`Depth-Anything-V2-Small-hf` CUDA), và `color_match.py` (`CIELAB` Reinhard Look Bible normalization). |
+| **CapCut Exporter** | `crates/cinecore-export/src/lib.rs` | Xuất dự án **13 track** chuẩn CapCut Desktop 9.x với CapCut `curve_speed` Speed Ramp, điểm vào `best_in_offset_ms`, `FoleyCue` không chồng lấn trên `A3`, tự động `--studio-visuals` (`color_match` + `depth_parallax` + `archival_frame`), cắt `A1` + room-tone `A5`, `--separate-quote-stems`, `--master-audio`, và `root_meta_info.json`. |
+| **CLI & Director UI** | `crates/cinecore-cli/src/{main.rs, studio_ui.rs}` | Hợp nhất pipeline gồm `probe-ram`, `enrich-vault`, `inventory`, `preview-render` (`h264_nvenc` / `libx264` + Beat HUD), `apply-patches`, `watch-critic` (chu trình tự động Watch-Listen-Patch 1 lệnh), và `export --studio-visuals --master-audio --separate-quote-stems`. |
+| **GPU & CV Workers** | `workers/{deep_analyze.py, depth_parallax.py, color_match.py, watch_critic.py}` | `deep_analyze.py` (`faster-whisper`, SigLIP2, HOG+profile ShotSize, Eye-Trace + `cam_vec` + `action_curve`, Hard-Sub/PiP), `depth_parallax.py` (`Depth-Anything-V2-Small-hf` CUDA), `color_match.py` (`CIELAB` Look Bible), và `watch_critic.py` (Gemini video screening + local fallback). |
 | **Plugins & Cartridges** | `plugins/*/plugin.toml`, `cartridges/*.toml` | Cấu hình luật biên tập theo thể loại: `top15_docu`, `phephim_recap`, `investigative_news`, `tstudio_tribute` (`min_clip_ms`, `max_clip_ms`, trọng số `semantic_weight`, `chronological_weight`, `grain_opacity`, `bgm_volume`, v.v.). |
 
 ---
@@ -249,13 +249,10 @@ python workers\deep_analyze.py --mode transcribe-srt --input voice.mp3 --output 
 # (LLM đọc batch_XX_sheet.jpg + batch_XX_brief.md -> xuất lock.json)
 .\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --lock projects\demo\lock.json --materialize-dir projects\demo\media --out projects\demo\solved.json
 
-# 6. Audit + Preview Screening -> Apply Patches -> Export CapCut
-.\target\release\cinecore.exe audit --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\audit --gfx-plan projects\demo\gfx_plan.json
-.\target\release\cinecore.exe preview-render --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --gfx-plan projects\demo\gfx_plan.json --out projects\demo\preview_480p.mp4
-# (Tuỳ chọn: sau khi LLM xem preview_480p.mp4 -> tạo critic_patches.json)
-# .\target\release\cinecore.exe apply-patches --patches projects\demo\critic_patches.json --blueprint projects\demo\blueprint.json --solved projects\demo\solved.json --gfx-plan projects\demo\gfx_plan.json --vault projects\demo\vault\vault.json
+# 6. Watch-Listen-Patch Tự động (1 lệnh) -> Export CapCut Studio Complete
+.\target\release\cinecore.exe watch-critic --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --blueprint projects\demo\blueprint.json --gfx-plan projects\demo\gfx_plan.json --plugin top15_docu --out-dir projects\demo\watch_critic --backend auto --apply
 Get-Process CapCut -ErrorAction SilentlyContinue | Stop-Process -Force
-.\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --draft-name My_Project --separate-quote-stems --master-audio --register-in-capcut
+.\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --draft-name My_Project --separate-quote-stems --master-audio --studio-visuals --register-in-capcut
 ```
 
 ### Các Bẫy Kỹ thuật & Quy tắc Bắt buộc Tránh

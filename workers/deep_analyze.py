@@ -442,6 +442,24 @@ def _load_face_cascade():
     return None
 
 
+def _load_profile_and_hog():
+    prof = None
+    cls = getattr(cv2, "CascadeClassifier", None) or (
+        getattr(cv2.objdetect, "CascadeClassifier", None) if hasattr(cv2, "objdetect") else None
+    )
+    if cls is not None and hasattr(cv2, "data"):
+        pxml = Path(cv2.data.haarcascades) / "haarcascade_profileface.xml"
+        if pxml.is_file():
+            prof = cls(str(pxml))
+    hog = None
+    try:
+        hog = cv2.HOGDescriptor()
+        hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+    except Exception:
+        hog = None
+    return prof, hog
+
+
 def detect_letterbox_and_corner_bug(frames_bgr: list[np.ndarray]) -> tuple[float, bool, float]:
     """Detect top/bottom letterbox black bars and static TV/channel corner watermarks."""
     if not frames_bgr:
@@ -575,7 +593,114 @@ def detect_burned_subs_and_pip(frames_bgr: list[np.ndarray], face_cascade) -> tu
     return bool(has_burned_subs), bool(has_streamer_pip)
 
 
-def estimate_shot_size(img_bgr: np.ndarray, face_cascade) -> str:
+def _detect_subject_center_and_gaze(img_bgr: np.ndarray, face_cascade, profile_cascade=None, hog_person=None) -> tuple[list[float], float]:
+    """Locate normalized visual salience center [x, y] and gaze direction (-1 left, 0 neutral, +1 right)."""
+    h, w = img_bgr.shape[:2]
+    if h == 0 or w == 0:
+        return [0.5, 0.45], 0.0
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    scale = 320.0 / max(w, h)
+    if scale < 1.0:
+        gray = cv2.resize(gray, (max(16, int(w * scale)), max(16, int(h * scale))))
+    gh, gw = gray.shape[:2]
+
+    if face_cascade is not None:
+        faces = face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(18, 18))
+        if len(faces) > 0:
+            fx, fy, fw, fh = max(faces, key=lambda r: r[2] * r[3])
+            return [round(float((fx + 0.5 * fw) / gw), 4), round(float((fy + 0.5 * fh) / gh), 4)], 0.0
+
+    if profile_cascade is not None:
+        p_left = profile_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(18, 18))
+        if len(p_left) > 0:
+            fx, fy, fw, fh = max(p_left, key=lambda r: r[2] * r[3])
+            return [round(float((fx + 0.5 * fw) / gw), 4), round(float((fy + 0.5 * fh) / gh), 4)], -1.0
+        p_right = profile_cascade.detectMultiScale(cv2.flip(gray, 1), scaleFactor=1.15, minNeighbors=4, minSize=(18, 18))
+        if len(p_right) > 0:
+            fx, fy, fw, fh = max(p_right, key=lambda r: r[2] * r[3])
+            cx_orig = gw - (fx + 0.5 * fw)
+            return [round(float(cx_orig / gw), 4), round(float((fy + 0.5 * fh) / gh), 4)], 1.0
+
+    if hog_person is not None and gw >= 64 and gh >= 128:
+        try:
+            rects, _ = hog_person.detectMultiScale(gray, winStride=(16, 16), padding=(8, 8), scale=1.08)
+            if len(rects) > 0:
+                px, py, pw, ph = max(rects, key=lambda r: r[2] * r[3])
+                return [round(float((px + 0.5 * pw) / gw), 4), round(float((py + 0.35 * ph) / gh), 4)], 0.0
+        except Exception:
+            pass
+
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    energy = np.hypot(gx, gy)
+    tot = float(energy.sum())
+    if tot <= 1e-4:
+        return [0.5, 0.45], 0.0
+    ys, xs = np.mgrid[0:gh, 0:gw]
+    cx = float((energy * xs).sum() / tot) / float(gw)
+    cy = float((energy * ys).sum() / tot) / float(gh)
+    return [round(cx, 4), round(cy, 4)], 0.0
+
+
+def analyze_micro_editing_signals(
+    frames_bgr: list[np.ndarray],
+    face_cascade,
+    profile_cascade=None,
+    hog_person=None,
+) -> dict:
+    """Compute eye_start, eye_end, gaze_dir, cam_vec [dx, dy, dz], and action_curve."""
+    if not frames_bgr:
+        return {
+            "cam_vec": [0.0, 0.0, 0.0],
+            "eye_start": [0.5, 0.45],
+            "eye_end": [0.5, 0.45],
+            "gaze_dir": 0.0,
+            "action_curve": [],
+        }
+
+    eye_start, gaze_s = _detect_subject_center_and_gaze(frames_bgr[0], face_cascade, profile_cascade, hog_person)
+    eye_end, gaze_e = _detect_subject_center_and_gaze(frames_bgr[-1], face_cascade, profile_cascade, hog_person)
+    gaze_dir = gaze_e if abs(gaze_e) > 0.1 else gaze_s
+
+    if len(frames_bgr) < 2:
+        return {
+            "cam_vec": [0.0, 0.0, 0.0],
+            "eye_start": eye_start,
+            "eye_end": eye_end,
+            "gaze_dir": float(gaze_dir),
+            "action_curve": [0.0],
+        }
+
+    grays = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_AREA) for f in frames_bgr]
+    h, w = 90, 160
+    ys, xs = np.mgrid[0:h, 0:w]
+    rx = (xs - w * 0.5) / (w * 0.5)
+    ry = (ys - h * 0.5) / (h * 0.5)
+    dxs, dys, dzs, curve = [], [], [], []
+    for k in range(len(grays) - 1):
+        flow = cv2.calcOpticalFlowFarneback(grays[k], grays[k + 1], None, 0.5, 2, 13, 2, 5, 1.1, 0)
+        fx, fy = flow[:, :, 0], flow[:, :, 1]
+        mag = float(np.mean(np.sqrt(fx * fx + fy * fy)))
+        curve.append(round(min(1.0, mag / 6.0), 4))
+        dxs.append(float(-np.median(fx) / 4.0))
+        dys.append(float(-np.median(fy) / 4.0))
+        dzs.append(float(np.mean(fx * rx + fy * ry) / 4.0))
+
+    cam_vec = [
+        round(float(np.clip(np.mean(dxs), -1.0, 1.0)), 4),
+        round(float(np.clip(np.mean(dys), -1.0, 1.0)), 4),
+        round(float(np.clip(np.mean(dzs), -1.0, 1.0)), 4),
+    ]
+    return {
+        "cam_vec": cam_vec,
+        "eye_start": eye_start,
+        "eye_end": eye_end,
+        "gaze_dir": float(gaze_dir),
+        "action_curve": curve,
+    }
+
+
+def estimate_shot_size(img_bgr: np.ndarray, face_cascade, profile_cascade=None, hog_person=None) -> str:
     h, w = img_bgr.shape[:2]
     if h == 0 or w == 0:
         return "UNKNOWN"
@@ -585,17 +710,36 @@ def estimate_shot_size(img_bgr: np.ndarray, face_cascade) -> str:
         gray = cv2.resize(gray, (int(w * scale), int(h * scale)))
     gh, gw = gray.shape[:2]
 
+    max_face_ratio = 0.0
     if face_cascade is not None:
         faces = face_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(20, 20))
-        if len(faces) == 0:
-            return "WS"
-        max_area = max((fw * fh) for (_, _, fw, fh) in faces)
-        ratio = max_area / float(max(1, gw * gh))
-        if ratio >= 0.075:
-            return "CU"
-        if ratio >= 0.018:
-            return "MS"
+        if len(faces) > 0:
+            max_face_ratio = max((fw * fh) for (_, _, fw, fh) in faces) / float(max(1, gw * gh))
+    if max_face_ratio == 0.0 and profile_cascade is not None:
+        p1 = profile_cascade.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=4, minSize=(20, 20))
+        p2 = profile_cascade.detectMultiScale(cv2.flip(gray, 1), scaleFactor=1.15, minNeighbors=4, minSize=(20, 20))
+        all_p = list(p1) + list(p2)
+        if all_p:
+            max_face_ratio = max((fw * fh) for (_, _, fw, fh) in all_p) / float(max(1, gw * gh))
+
+    if max_face_ratio >= 0.075:
+        return "CU"
+    if max_face_ratio >= 0.018:
+        return "MS"
+    if max_face_ratio > 0.0:
         return "WS"
+
+    # Full-body / side / back figure detection via HOG person descriptor when face isn't visible
+    if hog_person is not None and gw >= 64 and gh >= 128:
+        try:
+            rects, _ = hog_person.detectMultiScale(gray, winStride=(16, 16), padding=(8, 8), scale=1.08)
+            if len(rects) > 0:
+                max_h_ratio = max(ph for (_, _, _, ph) in rects) / float(max(1, gh))
+                if max_h_ratio >= 0.72:
+                    return "MS"
+                return "WS"
+        except Exception:
+            pass
 
     # Fallback heuristic: center-vs-outer edge concentration (shallow DOF close-up vs busy wide shot)
     edges = cv2.Canny(gray, 80, 180)
@@ -821,6 +965,7 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
 
     # Stage 2: OpenCV multi-frame sampling (15%, 50%, 85%) for physics, CU/MS/WS, pHash & thumbs
     face_cascade = _load_face_cascade()
+    profile_cascade, hog_person = _load_profile_and_hog()
     by_uri: dict[str, list[int]] = defaultdict(list)
     for idx, a in enumerate(atoms):
         by_uri[a["uri"]].append(idx)
@@ -891,7 +1036,13 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 a["luma"] = round(luma, 4)
                 a["motion_energy"] = round(motion, 4)
                 a["motion_direction"] = compute_optical_flow_direction(frames_bgr)
-                a["shot_size"] = estimate_shot_size(mid_frm, face_cascade)
+                micro = analyze_micro_editing_signals(frames_bgr, face_cascade, profile_cascade, hog_person)
+                a["cam_vec"] = micro["cam_vec"]
+                a["eye_start"] = micro["eye_start"]
+                a["eye_end"] = micro["eye_end"]
+                a["gaze_dir"] = micro["gaze_dir"]
+                a["action_curve"] = micro["action_curve"]
+                a["shot_size"] = estimate_shot_size(mid_frm, face_cascade, profile_cascade, hog_person)
                 a["phash"] = compute_phash(mid_frm)
                 lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
                 has_subs, has_pip = detect_burned_subs_and_pip(frames_bgr, face_cascade)
@@ -926,7 +1077,13 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 a["width"], a["height"] = w, h
                 a["luma"] = round(float(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).mean() / 255.0), 4)
                 a["motion_energy"] = 0.0
-                a["shot_size"] = estimate_shot_size(img, face_cascade)
+                a["shot_size"] = estimate_shot_size(img, face_cascade, profile_cascade, hog_person)
+                eye_pt, gz = _detect_subject_center_and_gaze(img, face_cascade, profile_cascade, hog_person)
+                a["cam_vec"] = [0.0, 0.0, 0.0]
+                a["eye_start"] = eye_pt
+                a["eye_end"] = eye_pt
+                a["gaze_dir"] = float(gz)
+                a["action_curve"] = []
                 a["phash"] = compute_phash(img)
                 a["letterbox_ratio"] = 0.0
                 a["has_corner_bug"] = False
@@ -984,7 +1141,13 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             a["luma"] = round(luma, 4)
             a["motion_energy"] = round(motion, 4)
             a["motion_direction"] = compute_optical_flow_direction(frames_bgr)
-            a["shot_size"] = estimate_shot_size(mid_frm, face_cascade)
+            micro = analyze_micro_editing_signals(frames_bgr, face_cascade, profile_cascade, hog_person)
+            a["cam_vec"] = micro["cam_vec"]
+            a["eye_start"] = micro["eye_start"]
+            a["eye_end"] = micro["eye_end"]
+            a["gaze_dir"] = micro["gaze_dir"]
+            a["action_curve"] = micro["action_curve"]
+            a["shot_size"] = estimate_shot_size(mid_frm, face_cascade, profile_cascade, hog_person)
             a["phash"] = compute_phash(mid_frm)
             lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
             has_subs, has_pip = detect_burned_subs_and_pip(frames_bgr, face_cascade)

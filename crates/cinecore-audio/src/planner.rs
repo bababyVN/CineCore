@@ -1,3 +1,5 @@
+use crate::beats::{snap_time_to_downbeat, BgmBeatGrid};
+use crate::foley::{match_diegetic_foley, FoleyCue};
 use crate::prosody::VoiceProsodyProfile;
 use crate::sfx_pack::SfxKind;
 use anyhow::{Context, Result};
@@ -57,6 +59,8 @@ pub struct SoundDesignPlan {
     pub music_drops: Vec<MusicDrop>,
     #[serde(default)]
     pub sfx_cues: Vec<SfxCue>,
+    #[serde(default)]
+    pub foley_cues: Vec<FoleyCue>,
     #[serde(default)]
     pub ambience_volume: f64,
     pub stats: AudioMixStats,
@@ -162,6 +166,16 @@ pub fn build_sound_design_plan(
     cartridge: &CartridgeSpec,
     prosody: Option<&VoiceProsodyProfile>,
 ) -> SoundDesignPlan {
+    build_sound_design_plan_with_grid(tl, vault, cartridge, prosody, None)
+}
+
+pub fn build_sound_design_plan_with_grid(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    prosody: Option<&VoiceProsodyProfile>,
+    bgm_grid: Option<&BgmBeatGrid>,
+) -> SoundDesignPlan {
     let atom_map: HashMap<&str, &MediaAtom> = vault
         .atoms
         .iter()
@@ -170,11 +184,13 @@ pub fn build_sound_design_plan(
 
     let mut music_drops: Vec<MusicDrop> = Vec::new();
     let mut sfx_cues: Vec<SfxCue> = Vec::new();
+    let mut foley_cues: Vec<FoleyCue> = Vec::new();
     let mut drop_by_prev_idx: HashMap<usize, MusicDrop> = HashMap::new();
 
     let mut last_drop_ms: Option<u64> = None;
     let mut last_a3_ms: Option<u64> = None;
     let mut last_a4_ms: Option<u64> = None;
+    let mut last_foley_ms: Option<u64> = None;
 
     let mut prev_node: Option<&StoryNode> = None;
     let mut prev_is_photo = false;
@@ -365,6 +381,25 @@ pub fn build_sound_design_plan(
             }
         }
 
+        // 4. Diegetic Foley Soundscape Layer (>= 4500ms cooldown; skipped on Quote or EmotionalBreathe)
+        let foley_ok = last_foley_ms
+            .map(|t| n.start_ms >= t + 4_500)
+            .unwrap_or(true);
+        if !is_breathe && foley_ok && dur_ms >= 1_200 {
+            if let Some((fkind, fvol, freason)) = match_diegetic_foley(n, atom_opt) {
+                let fdur = dur_ms.clamp(1_500, 4_500);
+                foley_cues.push(FoleyCue {
+                    kind: fkind,
+                    start_ms: n.start_ms,
+                    duration_ms: fdur,
+                    volume: fvol as f64,
+                    beat_id: n.id,
+                    reason: freason,
+                });
+                last_foley_ms = Some(n.start_ms + fdur);
+            }
+        }
+
         prev_node = Some(n);
         prev_is_photo = is_photo;
         prev_phase = cur_phase.to_string();
@@ -434,6 +469,23 @@ pub fn build_sound_design_plan(
         cursor_ms = cursor_ms.max(ne);
     }
 
+    if let Some(grid) = bgm_grid {
+        for md in &mut music_drops {
+            if let Some(snapped) = snap_time_to_downbeat(md.start_ms, grid, 180) {
+                if snapped < md.end_ms.saturating_sub(250) {
+                    md.start_ms = snapped;
+                }
+            }
+        }
+        for sc in &mut sfx_cues {
+            if sc.track == "A4_ImpactAndRiserSFX" {
+                if let Some(snapped) = snap_time_to_downbeat(sc.start_ms, grid, 180) {
+                    sc.start_ms = snapped;
+                }
+            }
+        }
+    }
+
     sfx_cues.sort_by_key(|c| (c.start_ms, if c.track == "A3_TransitionSFX" { 0 } else { 1 }));
 
     let a3_micro_sfx = sfx_cues.iter().filter(|c| c.track == "A3_TransitionSFX").count();
@@ -456,6 +508,7 @@ pub fn build_sound_design_plan(
         bgm_segments,
         music_drops,
         sfx_cues,
+        foley_cues,
         ambience_volume,
         stats,
     }

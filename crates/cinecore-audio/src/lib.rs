@@ -1,13 +1,17 @@
+pub mod beats;
+pub mod foley;
 pub mod master;
 pub mod planner;
 pub mod prosody;
 pub mod sfx_pack;
 pub mod stem;
 
+pub use beats::{detect_bgm_downbeats, detect_pcm_beats, snap_time_to_downbeat, BgmBeatGrid};
+pub use foley::{ensure_foley_pack, match_diegetic_foley, FoleyCue, FoleyKind, FoleyPack};
 pub use master::{carve_bgm_dynamic_eq, extract_room_tone_wav};
 pub use planner::{
-    build_sound_design_plan, is_twist_or_reveal_beat, AudioMixStats, BgmCue, MusicDrop, SfxCue,
-    SoundDesignPlan,
+    build_sound_design_plan, build_sound_design_plan_with_grid, is_twist_or_reveal_beat,
+    AudioMixStats, BgmCue, MusicDrop, SfxCue, SoundDesignPlan,
 };
 pub use prosody::{
     analyze_pcm_s16le, analyze_voice_prosody, apply_breathing_pauses,
@@ -345,6 +349,78 @@ mod tests {
         carve_bgm_dynamic_eq(&bgm_wav, &voice_wav, &carved_wav, -16.0).unwrap();
         let carved_bytes = fs::read(&carved_wav).unwrap();
         assert!(carved_bytes.len() > 44 && &carved_bytes[0..4] == b"RIFF");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_detect_pcm_beats_and_snap_downbeat() {
+        // Synthesize 10 seconds @ 16kHz with crisp drum-like impulses every 500ms (120 BPM)
+        let sr = 16_000usize;
+        let dur_s = 10usize;
+        let mut samples = vec![0i16; sr * dur_s];
+        for beat in 0..(dur_s * 2) {
+            let start = beat * (sr / 2);
+            for k in 0..800 {
+                if start + k < samples.len() {
+                    let decay = (-(k as f64) / 220.0).exp();
+                    let val = ((k as f64 * 0.25).sin() * decay * 22000.0) as i16;
+                    samples[start + k] = val;
+                }
+            }
+        }
+        let grid = detect_pcm_beats(&samples, sr as u32);
+        assert!(
+            (grid.bpm - 120.0).abs() <= 8.0 || (grid.bpm - 60.0).abs() <= 6.0,
+            "Expected ~120 BPM (or half-time 60 BPM), got {:.2}",
+            grid.bpm
+        );
+        assert!(!grid.downbeats_ms.is_empty());
+        let first_db = grid.downbeats_ms[0];
+        let snapped = snap_time_to_downbeat(first_db.saturating_add(90), &grid, 180);
+        assert_eq!(snapped, Some(first_db));
+    }
+
+    #[test]
+    fn test_foley_pack_synthesis_and_diegetic_matching() {
+        let base = tmp_dir("foley_v7");
+        let _ = fs::remove_dir_all(&base);
+        let pack = ensure_foley_pack(&base).unwrap();
+        assert_eq!(pack.files.len(), 8);
+        for kind in FoleyKind::ALL {
+            let p = pack.path_for(kind).unwrap();
+            let bytes = fs::read(p).unwrap();
+            assert!(bytes.len() > 44 && &bytes[0..4] == b"RIFF");
+        }
+
+        let broll = StoryNode {
+            id: 1,
+            tier: BeatTier::Broll,
+            visual_cue: "empty ocean waves off distant island".into(),
+            narration: "Tiếng sóng đại dương vỗ bờ cát".into(),
+            ..Default::default()
+        };
+        let hit = match_diegetic_foley(&broll, None);
+        assert!(matches!(hit, Some((FoleyKind::OceanWind, _, _))));
+
+        let doc_node = StoryNode {
+            id: 2,
+            tier: BeatTier::Hero,
+            visual_cue: "leaked classified dossier report on table".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            match_diegetic_foley(&doc_node, None),
+            Some((FoleyKind::PaperRustle, _, _))
+        ));
+
+        let quote = StoryNode {
+            id: 3,
+            tier: BeatTier::Quote,
+            visual_cue: "ocean radar screen".into(),
+            ..Default::default()
+        };
+        assert!(match_diegetic_foley(&quote, None).is_none());
 
         let _ = fs::remove_dir_all(&base);
     }

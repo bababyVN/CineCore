@@ -24,3 +24,4 @@ bgm_volume = 0.11
 quote_volume = 0.95
 watermark_opacity = 0.20
 max_continuous_source_ms = 5000
+enable_macro_pacing = true
