@@ -1,6 +1,6 @@
-# Kiến trúc Hệ thống CineCore 8.0-alpha (LLM-Readable Architecture Guide)
+# Kiến trúc Hệ thống CineCore v0.5.1-alpha (LLM-Readable Architecture Guide)
 
-Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore 8.0-alpha (SAM2.1 Video Vision + Zero-Cost Eye of God)**, được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)** điều khiển hệ thống qua CLI.
+Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v0.5.1-alpha**, được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)** điều khiển hệ thống qua CLI.
 
 ---
 
