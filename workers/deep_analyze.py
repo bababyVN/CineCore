@@ -509,6 +509,72 @@ def detect_letterbox_and_corner_bug(frames_bgr: list[np.ndarray]) -> tuple[float
     return letterbox_ratio, has_corner_bug, round(float(crop_zoom), 4)
 
 
+def detect_burned_subs_and_pip(frames_bgr: list[np.ndarray], face_cascade) -> tuple[bool, bool]:
+    """Detect burned-in lower/upper subtitles and fixed corner streamer webcam PiP boxes."""
+    if not frames_bgr:
+        return False, False
+
+    sample_f = frames_bgr[:3]
+    small_grays = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (320, 180)) for f in sample_f]
+    sh, sw = 180, 320
+
+    # 1. Burned-in subtitles / news tickers: horizontal glyph clusters across >= 2/3 sampled frames
+    horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 2))
+    sub_hits = 0
+    for g in small_grays:
+        edges = cv2.Canny(g, 110, 220)
+        bands = [
+            edges[int(sh * 0.76) : int(sh * 0.96), int(sw * 0.12) : int(sw * 0.88)],
+            edges[int(sh * 0.02) : int(sh * 0.16), int(sw * 0.12) : int(sw * 0.88)],
+        ]
+        band_hit = False
+        for band in bands:
+            dil = cv2.dilate(band, horiz_kernel, iterations=1)
+            cnts, _ = cv2.findContours(dil, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            glyph_cnt = 0
+            for c in cnts:
+                _, _, cw_b, ch_b = cv2.boundingRect(c)
+                if 6 <= cw_b <= 95 and 5 <= ch_b <= 26 and cw_b >= ch_b:
+                    glyph_cnt += 1
+            if glyph_cnt >= 3:
+                band_hit = True
+                break
+        if band_hit:
+            sub_hits += 1
+    has_burned_subs = sub_hits >= max(1, (len(small_grays) * 2) // 3)
+
+    # 2. Streamer PiP box: face inside a corner + sharp persistent vertical/horizontal box edge
+    has_streamer_pip = False
+    mid_g = small_grays[len(small_grays) // 2]
+    edges_mid = cv2.Canny(mid_g, 90, 190)
+    bw, bh = int(sw * 0.30), int(sh * 0.30)
+    corner_rois = [
+        (0, bh, 0, bw),
+        (0, bh, sw - bw, sw),
+        (sh - bh, sh, 0, bw),
+        (sh - bh, sh, sw - bw, sw),
+    ]
+    if face_cascade is not None:
+        faces = face_cascade.detectMultiScale(mid_g, scaleFactor=1.12, minNeighbors=3, minSize=(18, 18))
+        for fx, fy, fw, fh in faces:
+            cx_f = fx + fw * 0.5
+            cy_f = fy + fh * 0.5
+            for y0, y1, x0, x1 in corner_rois:
+                if x0 <= cx_f <= x1 and y0 <= cy_f <= y1:
+                    # Verify straight border along inner boundary of the corner quadrant
+                    inner_x = x1 - 2 if x0 == 0 else x0 + 2
+                    inner_y = y1 - 2 if y0 == 0 else y0 + 2
+                    v_line = float((edges_mid[y0:y1, max(0, inner_x - 3) : min(sw, inner_x + 3)] > 0).mean())
+                    h_line = float((edges_mid[max(0, inner_y - 3) : min(sh, inner_y + 3), x0:x1] > 0).mean())
+                    if v_line >= 0.20 or h_line >= 0.20:
+                        has_streamer_pip = True
+                        break
+            if has_streamer_pip:
+                break
+
+    return bool(has_burned_subs), bool(has_streamer_pip)
+
+
 def estimate_shot_size(img_bgr: np.ndarray, face_cascade) -> str:
     h, w = img_bgr.shape[:2]
     if h == 0 or w == 0:
@@ -828,8 +894,11 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 a["shot_size"] = estimate_shot_size(mid_frm, face_cascade)
                 a["phash"] = compute_phash(mid_frm)
                 lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
+                has_subs, has_pip = detect_burned_subs_and_pip(frames_bgr, face_cascade)
                 a["letterbox_ratio"] = lb_ratio
                 a["has_corner_bug"] = has_bug
+                a["has_burned_subs"] = has_subs
+                a["has_streamer_pip"] = has_pip
                 a["crop_zoom"] = c_zoom
                 flat_ratio = compute_flat_banner_ratio(mid_frm)
                 a["flat_banner_ratio"] = round(flat_ratio, 4)
@@ -918,8 +987,11 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             a["shot_size"] = estimate_shot_size(mid_frm, face_cascade)
             a["phash"] = compute_phash(mid_frm)
             lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
+            has_subs, has_pip = detect_burned_subs_and_pip(frames_bgr, face_cascade)
             a["letterbox_ratio"] = lb_ratio
             a["has_corner_bug"] = has_bug
+            a["has_burned_subs"] = has_subs
+            a["has_streamer_pip"] = has_pip
             a["crop_zoom"] = c_zoom
             in_tail_endscreen = (s_ms > total_dur_ms * 0.86)
             flat_ratio = compute_flat_banner_ratio(mid_frm)

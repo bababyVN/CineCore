@@ -1,8 +1,10 @@
+pub mod master;
 pub mod planner;
 pub mod prosody;
 pub mod sfx_pack;
 pub mod stem;
 
+pub use master::{carve_bgm_dynamic_eq, extract_room_tone_wav};
 pub use planner::{
     build_sound_design_plan, is_twist_or_reveal_beat, AudioMixStats, BgmCue, MusicDrop, SfxCue,
     SoundDesignPlan,
@@ -295,5 +297,55 @@ mod tests {
         assert_eq!(slices[0], VoiceSlice { source_start_ms: 0, duration_ms: 3000, timeline_start_ms: 0 });
         assert_eq!(slices[1], VoiceSlice { source_start_ms: 3000, duration_ms: 4000, timeline_start_ms: 3800 });
         assert_eq!(slices[2], VoiceSlice { source_start_ms: 7000, duration_ms: 3000, timeline_start_ms: 8200 });
+    }
+
+    #[test]
+    fn test_extract_room_tone_and_carve_bgm_dynamic_eq() {
+        let base = tmp_dir("master_v7");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let voice_wav = base.join("voice.wav");
+        let bgm_wav = base.join("bgm.wav");
+        let room_wav = base.join("room_tone.wav");
+        let carved_wav = base.join("bgm_carved.wav");
+
+        // Build 3.0s synthetic voice: [0..1s] 440Hz tone, [1..2s] quiet -54dB 120Hz room tone, [2..3s] 440Hz tone
+        let v_ok = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=120:sample_rate=16000:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=1",
+                "-filter_complex", "[1:a]volume=0.002[q];[0:a][q][2:a]concat=n=3:v=0:a=1[out]",
+                "-map", "[out]", "-c:a", "pcm_s16le",
+            ])
+            .arg(&voice_wav)
+            .status()
+            .unwrap()
+            .success();
+        assert!(v_ok, "ffmpeg failed creating synthetic voice.wav");
+
+        let b_ok = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=3",
+                "-ac", "2", "-c:a", "pcm_s16le",
+            ])
+            .arg(&bgm_wav)
+            .status()
+            .unwrap()
+            .success();
+        assert!(b_ok, "ffmpeg failed creating synthetic bgm.wav");
+
+        let extracted = extract_room_tone_wav(&voice_wav, None, &room_wav).unwrap();
+        assert!(extracted, "expected extract_room_tone_wav to find middle 1s quiet pause");
+        let room_bytes = fs::read(&room_wav).unwrap();
+        assert!(room_bytes.len() > 44 && &room_bytes[0..4] == b"RIFF");
+
+        carve_bgm_dynamic_eq(&bgm_wav, &voice_wav, &carved_wav, -16.0).unwrap();
+        let carved_bytes = fs::read(&carved_wav).unwrap();
+        assert!(carved_bytes.len() > 44 && &carved_bytes[0..4] == b"RIFF");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

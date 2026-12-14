@@ -136,6 +136,15 @@ impl Default for ShotSize {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualStrategy {
+    #[default]
+    Literal,
+    Metaphor,
+    IronicContrast,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoryNode {
     pub id: usize,
@@ -208,6 +217,10 @@ pub struct StoryNode {
     pub pre_pause_ms: u64,
     #[serde(default)]
     pub post_pause_ms: u64,
+    #[serde(default)]
+    pub visual_strategy: VisualStrategy,
+    #[serde(default)]
+    pub visual_mood: Option<Mood>,
 }
 
 impl StoryNode {
@@ -344,6 +357,10 @@ pub struct MediaAtom {
     pub ocr_text: String,
     #[serde(default)]
     pub motion_direction: String,
+    #[serde(default)]
+    pub has_burned_subs: bool,
+    #[serde(default)]
+    pub has_streamer_pip: bool,
 }
 
 fn default_half() -> f32 { 0.5 }
@@ -561,6 +578,10 @@ pub struct CartridgeSpec {
     pub quote_volume: f64,
     #[serde(default = "default_wm")]
     pub watermark_opacity: f64,
+    #[serde(default)]
+    pub max_continuous_source_ms: u64,
+    #[serde(default)]
+    pub max_original_audio_ms: u64,
 }
 
 fn default_min_width() -> u32 { 426 }

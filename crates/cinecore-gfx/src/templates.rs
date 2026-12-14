@@ -94,8 +94,13 @@ pub fn render_template_html(
         "kinetic_metaphor" | "kinetic" | "metaphor" | "statement" => {
             Ok(build_kinetic_metaphor_html(data, bg_css))
         }
+        "parallax_25d" | "parallax" | "depth_parallax" => Ok(build_parallax_25d_html(data, bg_css)),
+        "archival_frame" | "archival_crt" | "glass_pillarbox" => {
+            Ok(build_archival_frame_html(data, bg_css))
+        }
+        "split_diptych" | "diptych" => Ok(build_split_diptych_html(data, bg_css)),
         other => bail!(
-            "Unknown HTML GFX template '{other}'. Expected: stat_bar | timeline | quote_card | comparison | map_route | headline_card | kinetic_metaphor"
+            "Unknown HTML GFX template '{other}'. Expected: stat_bar | timeline | quote_card | comparison | map_route | headline_card | kinetic_metaphor | parallax_25d | archival_frame | split_diptych"
         ),
     }
 }
@@ -1015,6 +1020,366 @@ window.renderFrame(0, 0, 0, 1, []);
     )
 }
 
+fn encode_base64_bytes(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3F) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn load_image_data_uri(path_opt: Option<&str>) -> String {
+    let Some(p_str) = path_opt.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    if p_str.starts_with("data:") || p_str.starts_with("http://") || p_str.starts_with("https://") {
+        return p_str.to_string();
+    }
+    let p = std::path::Path::new(p_str);
+    let Ok(raw) = std::fs::read(p) else {
+        return String::new();
+    };
+    let mime = match p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        _ => "image/jpeg",
+    };
+    format!("data:{mime};base64,{}", encode_base64_bytes(&raw))
+}
+
+fn build_parallax_25d_html(data: &Value, bg_css: &str) -> String {
+    let photo_uri = load_image_data_uri(data["photo_path"].as_str().or_else(|| data["image_path"].as_str()));
+    let depth_uri = load_image_data_uri(data["depth_path"].as_str());
+    let caption = escape_html(data["caption"].as_str().or_else(|| data["title"].as_str()).unwrap_or(""));
+    let strength = data["strength"].as_f64().unwrap_or(0.028).clamp(0.005, 0.08);
+    let caption_block = if caption.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<div class="cap" id="cap">{caption}</div>"#)
+    };
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  {bg_css}
+  position: relative;
+}}
+#glCanvas, #c2d {{ position: absolute; inset: 0; width: 1920px; height: 1080px; display: block; }}
+.vignette {{
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(circle at 50% 45%, transparent 52%, rgba(2, 6, 14, 0.72) 100%);
+}}
+.cap {{
+  position: absolute; left: 72px; bottom: 54px; max-width: 1200px;
+  padding: 14px 24px; border-left: 5px solid #facc15;
+  background: rgba(9, 13, 22, 0.78); border-radius: 0 10px 10px 0;
+  font-size: 28px; font-weight: 700; color: #f8fafc; letter-spacing: 0.3px;
+  opacity: 0;
+}}
+</style></head>
+<body>
+<canvas id="glCanvas" width="1920" height="1080"></canvas>
+<canvas id="c2d" width="1920" height="1080" style="display:none"></canvas>
+<div class="vignette"></div>
+{caption_block}
+<script>
+const PHOTO_URI = {photo_json};
+const DEPTH_URI = {depth_json};
+const STRENGTH = {strength:.4};
+
+let imgMain = new Image();
+let imgDepth = new Image();
+let readyMain = false;
+let readyDepth = false;
+imgMain.onload = () => {{ readyMain = true; }};
+if (PHOTO_URI) imgMain.src = PHOTO_URI;
+imgDepth.onload = () => {{ readyDepth = true; }};
+if (DEPTH_URI) imgDepth.src = DEPTH_URI;
+
+const glCanvas = document.getElementById('glCanvas');
+const c2d = document.getElementById('c2d');
+const gl = glCanvas.getContext('webgl', {{ preserveDrawingBuffer: true }}) || glCanvas.getContext('experimental-webgl');
+
+let prog = null, texMain = null, texDepth = null, uOffset = null, uScale = null;
+if (gl) {{
+  const vsSrc = `attribute vec2 aPos; varying vec2 vUv; void main() {{ vUv = vec2((aPos.x+1.0)*0.5, 1.0-(aPos.y+1.0)*0.5); gl_Position = vec4(aPos, 0.0, 1.0); }}`;
+  const fsSrc = `precision mediump float; uniform sampler2D uImg; uniform sampler2D uDepth; uniform vec2 uOffset; uniform float uScale; varying vec2 vUv;
+    void main() {{
+      vec2 baseUv = (vUv - 0.5) / uScale + 0.5;
+      float d = texture2D(uDepth, clamp(baseUv, 0.0, 1.0)).r;
+      vec2 dispUv = baseUv + (d - 0.45) * uOffset;
+      vec2 clamped = clamp(dispUv, 0.002, 0.998);
+      vec4 col = texture2D(uImg, clamped);
+      gl_FragColor = col;
+    }}`;
+  const compile = (type, src) => {{ const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }};
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {{
+    gl.useProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    uOffset = gl.getUniformLocation(prog, 'uOffset');
+    uScale = gl.getUniformLocation(prog, 'uScale');
+  }} else {{
+    prog = null;
+  }}
+}}
+
+function ensureTextures() {{
+  if (!gl || !prog || !readyMain) return false;
+  const mkTex = (imgObj, unit) => {{
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imgObj);
+    return t;
+  }};
+  if (!texMain) {{
+    texMain = mkTex(imgMain, 0);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uImg'), 0);
+  }}
+  if (!texDepth) {{
+    if (readyDepth) {{
+      texDepth = mkTex(imgDepth, 1);
+    }} else {{
+      const g = document.createElement('canvas'); g.width = 64; g.height = 64;
+      const gctx = g.getContext('2d');
+      const gr = gctx.createLinearGradient(0, 0, 0, 64);
+      gr.addColorStop(0, '#333333'); gr.addColorStop(1, '#e6e6e6');
+      gctx.fillStyle = gr; gctx.fillRect(0, 0, 64, 64);
+      texDepth = mkTex(g, 1);
+    }}
+    gl.uniform1i(gl.getUniformLocation(prog, 'uDepth'), 1);
+  }}
+  return true;
+}}
+
+window.renderFrame = function(tSec, p) {{
+  const ease = t => 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, t)));
+  const e = ease(p);
+  const ox = (e - 0.5) * STRENGTH * 1.4;
+  const oy = Math.sin(e * Math.PI) * STRENGTH * 0.45;
+  const sc = 1.08 + e * 0.06;
+
+  if (ensureTextures()) {{
+    c2d.style.display = 'none';
+    glCanvas.style.display = 'block';
+    gl.viewport(0, 0, 1920, 1080);
+    gl.uniform2f(uOffset, ox, oy);
+    gl.uniform1f(uScale, sc);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }} else if (readyMain) {{
+    glCanvas.style.display = 'none';
+    c2d.style.display = 'block';
+    const ctx = c2d.getContext('2d');
+    ctx.clearRect(0, 0, 1920, 1080);
+    const iw = imgMain.width || 1920, ih = imgMain.height || 1080;
+    const fit = Math.max(1920 / iw, 1080 / ih) * sc;
+    const dw = iw * fit, dh = ih * fit;
+    const dx = (1920 - dw) * 0.5 - ox * 900;
+    const dy = (1080 - dh) * 0.5 - oy * 500;
+    ctx.drawImage(imgMain, dx, dy, dw, dh);
+  }}
+  const cap = document.getElementById('cap');
+  if (cap) {{
+    const cp = Math.min(1, p / 0.18);
+    cap.style.opacity = String(cp);
+    cap.style.transform = `translateY(${{(1 - cp) * 18}}px)`;
+  }}
+}};
+window.renderFrame(0, 0);
+</script></body></html>"##,
+        photo_json = serde_json::to_string(&photo_uri).unwrap_or_else(|_| "\"\"".into()),
+        depth_json = serde_json::to_string(&depth_uri).unwrap_or_else(|_| "\"\"".into()),
+    )
+}
+
+fn build_archival_frame_html(data: &Value, bg_css: &str) -> String {
+    let photo_uri = load_image_data_uri(data["photo_path"].as_str().or_else(|| data["image_path"].as_str()));
+    let title = escape_html(data["title"].as_str().unwrap_or("ARCHIVAL RECORD"));
+    let date = escape_html(data["date"].as_str().unwrap_or("ARCHIVE"));
+    let source = escape_html(data["source"].as_str().unwrap_or("CINECORE VAULT"));
+    let style_mode = data["style"].as_str().unwrap_or("glass_pillarbox").to_ascii_lowercase();
+    let is_crt = style_mode.contains("crt");
+    let crt_overlay = if is_crt {
+        r#"<div class="crt-scan"></div>"#
+    } else {
+        ""
+    };
+    let bezel_cls = if is_crt { "frame-box crt" } else { "frame-box glass" };
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  {bg_css}
+  position: relative; display: flex; align-items: center; justify-content: center;
+}}
+.bg-blur {{
+  position: absolute; inset: -60px;
+  background-size: cover; background-position: center;
+  filter: blur(36px) brightness(0.32) saturate(1.15);
+  transform: scale(1.12);
+}}
+.crt-scan {{
+  position: absolute; inset: 0; pointer-events: none; z-index: 4;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 2px, transparent 2px, transparent 5px);
+}}
+.stage {{
+  position: relative; z-index: 2; width: 1720px; height: 920px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+}}
+.frame-box {{
+  position: relative; height: 760px; max-width: 1560px; padding: 18px;
+  border-radius: 20px; background: rgba(15, 23, 42, 0.78);
+  border: 2px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 36px 90px rgba(0,0,0,0.72);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}}
+.frame-box.crt {{
+  border: 8px solid #1e293b; border-radius: 34px;
+  box-shadow: 0 0 0 2px rgba(56,189,248,0.25), 0 40px 100px rgba(0,0,0,0.85);
+}}
+.main-img {{ max-height: 720px; max-width: 1500px; border-radius: 10px; object-fit: contain; }}
+.meta-bar {{
+  width: 1320px; display: flex; justify-content: space-between; align-items: center;
+  padding: 16px 28px; border-radius: 14px;
+  background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(250, 204, 21, 0.35);
+}}
+.badge {{
+  font-size: 18px; font-weight: 800; letter-spacing: 3px; color: #facc15;
+  text-transform: uppercase;
+}}
+.ttl {{ font-size: 28px; font-weight: 700; color: #f8fafc; }}
+.src {{ font-size: 20px; color: #94a3b8; font-weight: 600; }}
+</style></head>
+<body>
+<div class="bg-blur" id="bgBlur"></div>
+{crt_overlay}
+<div class="stage">
+  <div class="{bezel_cls}" id="fbox">
+    <img class="main-img" id="mainImg" alt="">
+  </div>
+  <div class="meta-bar" id="meta">
+    <span class="badge">{date}</span>
+    <span class="ttl">{title}</span>
+    <span class="src">{source}</span>
+  </div>
+</div>
+<script>
+const URI = {uri_json};
+if (URI) {{
+  document.getElementById('bgBlur').style.backgroundImage = `url("${{URI}}")`;
+  document.getElementById('mainImg').src = URI;
+}}
+const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+window.renderFrame = function(tSec, p) {{
+  const intro = easeOut(p / 0.20);
+  const fbox = document.getElementById('fbox');
+  fbox.style.opacity = String(intro);
+  const creep = 0.96 + intro * 0.04 + p * 0.02;
+  fbox.style.transform = `scale(${{creep.toFixed(4)}})`;
+  document.getElementById('bgBlur').style.transform = `scale(${{(1.12 + p * 0.06).toFixed(4)}})`;
+  const meta = document.getElementById('meta');
+  meta.style.opacity = String(easeOut((p - 0.10) / 0.25));
+}};
+window.renderFrame(0, 0);
+</script></body></html>"##,
+        uri_json = serde_json::to_string(&photo_uri).unwrap_or_else(|_| "\"\"".into()),
+    )
+}
+
+fn build_split_diptych_html(data: &Value, bg_css: &str) -> String {
+    let left_uri = load_image_data_uri(data["left_photo_path"].as_str().or_else(|| data["left_image"].as_str()));
+    let right_uri = load_image_data_uri(data["right_photo_path"].as_str().or_else(|| data["right_image"].as_str()));
+    let title = escape_html(data["title"].as_str().unwrap_or("VISUAL COMPARISON"));
+    let left_lbl = escape_html(data["left_label"].as_str().unwrap_or("THEN"));
+    let right_lbl = escape_html(data["right_label"].as_str().unwrap_or("NOW"));
+
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  {bg_css}
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px;
+}}
+.title {{ font-size: 46px; font-weight: 800; letter-spacing: 1px; color: #f8fafc; }}
+.row {{ display: grid; grid-template-columns: 780px 780px; gap: 36px; }}
+.pane {{
+  position: relative; height: 740px; border-radius: 20px; overflow: hidden;
+  border: 2px solid rgba(56,189,248,0.45); background: #0b1220; opacity: 0;
+  box-shadow: 0 32px 80px rgba(0,0,0,0.65);
+}}
+.pane.right {{ border-color: rgba(250,204,21,0.65); }}
+.pane img {{ width: 100%; height: 100%; object-fit: cover; }}
+.tag {{
+  position: absolute; top: 24px; left: 24px; padding: 10px 22px; border-radius: 999px;
+  font-size: 22px; font-weight: 800; letter-spacing: 3px;
+  background: rgba(15,23,42,0.88); color: #38bdf8; border: 1.5px solid #38bdf8;
+}}
+.pane.right .tag {{ color: #facc15; border-color: #facc15; }}
+</style></head>
+<body>
+<div class="title" id="ttl">{title}</div>
+<div class="row">
+  <div class="pane left" id="pL"><img id="imgL" alt=""><div class="tag">{left_lbl}</div></div>
+  <div class="pane right" id="pR"><img id="imgR" alt=""><div class="tag">{right_lbl}</div></div>
+</div>
+<script>
+const L_URI = {l_json};
+const R_URI = {r_json};
+if (L_URI) document.getElementById('imgL').src = L_URI;
+if (R_URI) document.getElementById('imgR').src = R_URI;
+const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+window.renderFrame = function(tSec, p) {{
+  const l = easeOut(p / 0.28);
+  const r = easeOut((p - 0.14) / 0.28);
+  const pL = document.getElementById('pL');
+  const pR = document.getElementById('pR');
+  pL.style.opacity = String(l);
+  pL.style.transform = `translateX(${{(1 - l) * -50}}px)`;
+  pR.style.opacity = String(r);
+  pR.style.transform = `translateX(${{(1 - r) * 50}}px)`;
+}};
+window.renderFrame(0, 0);
+</script></body></html>"##,
+        l_json = serde_json::to_string(&left_uri).unwrap_or_else(|_| "\"\"".into()),
+        r_json = serde_json::to_string(&right_uri).unwrap_or_else(|_| "\"\"".into()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,5 +1443,61 @@ mod tests {
         let back: HtmlRenderOptions = serde_json::from_str(&s).unwrap();
         assert_eq!(back.word_events.len(), 1);
         assert_eq!(back.word_events[0].start_ms, 1320);
+    }
+
+    #[test]
+    fn test_v7_cinematic_templates_render_html() {
+        let p25 = render_template_html(
+            "parallax_25d",
+            &serde_json::json!({
+                "caption": "MH370 DEBRIS",
+                "subcaption": "REUNION ISLAND 2015",
+                "motion": "orbit"
+            }),
+            false,
+        )
+        .unwrap();
+        assert!(p25.contains("window.renderFrame"));
+        assert!(p25.contains("MH370 DEBRIS"));
+
+        let crt = render_template_html(
+            "archival_frame",
+            &serde_json::json!({
+                "style": "archival_crt",
+                "title": "1997 BROADCAST",
+                "source": "ARCHIVAL TAPE"
+            }),
+            false,
+        )
+        .unwrap();
+        assert!(crt.contains("window.renderFrame"));
+        assert!(crt.contains("frame-box crt"));
+        assert!(crt.contains("crt-scan"));
+
+        let glass = render_template_html(
+            "archival_frame",
+            &serde_json::json!({
+                "style": "glass_pillarbox",
+                "title": "VERTICAL CLIP",
+                "source": "FIELD CAM"
+            }),
+            false,
+        )
+        .unwrap();
+        assert!(glass.contains("window.renderFrame"));
+        assert!(glass.contains("VERTICAL CLIP"));
+
+        let diptych = render_template_html(
+            "split_diptych",
+            &serde_json::json!({
+                "left_label": "OFFICIAL STATEMENT",
+                "right_label": "RADAR LOG",
+                "title": "TIMELINE DISCREPANCY"
+            }),
+            false,
+        )
+        .unwrap();
+        assert!(diptych.contains("window.renderFrame"));
+        assert!(diptych.contains("TIMELINE DISCREPANCY"));
     }
 }

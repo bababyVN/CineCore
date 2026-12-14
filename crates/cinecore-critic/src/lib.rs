@@ -1,4 +1,7 @@
 use anyhow::{Context, Result};
+
+pub mod patches;
+pub use patches::{apply_critic_patches, parse_critic_patches, CriticPatchOp, PatchApplyReport};
 use cinecore_audio::SoundDesignPlan;
 use cinecore_gfx::{MotionGfxPlan, PunchInCue};
 use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, ShotSize, SolvedNode, SolvedTimeline, VaultStore};
@@ -211,6 +214,14 @@ fn compute_entity_and_cleanliness(
         clean -= 1.5;
         issues.push("corner_bug_present".into());
     }
+    if atom.has_burned_subs {
+        clean -= 2.2;
+        issues.push("burned_in_subtitles".into());
+    }
+    if atom.has_streamer_pip {
+        clean -= 2.5;
+        issues.push("streamer_pip_box".into());
+    }
     if atom.width > 0 && atom.width < 720 {
         clean -= 1.5;
         issues.push(format!("low_res({}x{})", atom.width, atom.height));
@@ -326,6 +337,8 @@ pub fn evaluate_timeline(
     let mut huge_leaps = 0usize;
     let mut non_gfx_beats = 0usize;
     let mut video_beats = 0usize;
+    let mut last_cid_source: Option<&str> = None;
+    let mut consecutive_cid_ms: u64 = 0;
     let total_dur_ms: u64 = tl.nodes.iter().map(|sn| sn.node.duration_ms()).sum();
 
     let mut critiques: Vec<BeatCritique> = Vec::with_capacity(tl.nodes.len());
@@ -347,6 +360,23 @@ pub fn evaluate_timeline(
         let (entity_score, clean_score) = compute_entity_and_cleanliness(sn, atom_opt, siglip, &mut issues);
 
         let mut pacing = 9.5f64;
+        if cartridge.max_continuous_source_ms > 0 {
+            if let Some(atom) = atom_opt.filter(|a| !a.is_photo() && !is_gfx_beat) {
+                if last_cid_source == Some(atom.source_id.as_str()) {
+                    consecutive_cid_ms = consecutive_cid_ms.saturating_add(dur_ms);
+                    if consecutive_cid_ms > cartridge.max_continuous_source_ms {
+                        pacing -= 1.6;
+                        issues.push("content_id_continuous_clip".into());
+                    }
+                } else {
+                    last_cid_source = Some(atom.source_id.as_str());
+                    consecutive_cid_ms = dur_ms;
+                }
+            } else {
+                last_cid_source = None;
+                consecutive_cid_ms = 0;
+            }
+        }
         let max_elastic_hold_ms = if matches!(
             n.intent,
             cinecore_ir::DirectorIntent::EmotionalBreathe
@@ -877,5 +907,207 @@ mod tests {
         assert!(matches!(rep.grade.as_str(), "C" | "D"), "Expected C or D grade, got {}", rep.grade);
         assert!(rep.actionable_summary.iter().any(|s| s.contains("SLIDESHOW WARNING")));
         assert!(rep.actionable_summary.iter().any(|s| s.contains("SLOW PACING WARNING")));
+    }
+
+    #[test]
+    fn test_critic_flags_burned_subs_pip_and_content_id() {
+        let mut a1 = MediaAtom {
+            atom_id: "dirty1".into(),
+            source_id: "movie_x".into(),
+            uri: "d1.mp4".into(),
+            kind: "video".into(),
+            start_ms: 0,
+            end_ms: 4000,
+            width: 1920,
+            height: 1080,
+            shot_size: ShotSize::WS,
+            clean: true,
+            phash: "1111".into(),
+            embedding: vec![1.0, 0.0],
+            has_burned_subs: true,
+            ..Default::default()
+        };
+        let a2 = MediaAtom {
+            atom_id: "dirty2".into(),
+            source_id: "movie_x".into(),
+            uri: "d2.mp4".into(),
+            kind: "video".into(),
+            start_ms: 4000,
+            end_ms: 8000,
+            width: 1920,
+            height: 1080,
+            shot_size: ShotSize::MS,
+            clean: true,
+            phash: "2222".into(),
+            embedding: vec![1.0, 0.0],
+            has_streamer_pip: true,
+            ..Default::default()
+        };
+        a1.luma = 0.5;
+        let vault = VaultStore {
+            atoms: vec![a1, a2],
+            ..Default::default()
+        };
+        let mut tl = SolvedTimeline {
+            project_name: "SubPipCid".into(),
+            cartridge_name: "phephim_recap".into(),
+            nodes: vec![
+                SolvedNode {
+                    node: StoryNode {
+                        id: 1,
+                        start_ms: 0,
+                        end_ms: 3000,
+                        tier: BeatTier::Broll,
+                        ..Default::default()
+                    },
+                    chosen_atom_id: Some("dirty1".into()),
+                    top_candidates: vec![CandidatePick {
+                        atom_id: "dirty1".into(),
+                        score: 10.0,
+                        reason: "SigLIP=0.1400".into(),
+                    }],
+                    ..Default::default()
+                },
+                SolvedNode {
+                    node: StoryNode {
+                        id: 2,
+                        start_ms: 3000,
+                        end_ms: 6000,
+                        tier: BeatTier::Broll,
+                        ..Default::default()
+                    },
+                    chosen_atom_id: Some("dirty2".into()),
+                    top_candidates: vec![CandidatePick {
+                        atom_id: "dirty2".into(),
+                        score: 10.0,
+                        reason: "SigLIP=0.1400".into(),
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let spec: CartridgeSpec =
+            serde_json::from_str(r#"{"name":"phephim_recap","max_continuous_source_ms":4500}"#)
+                .unwrap();
+        let rep = critique_and_refine(&mut tl, &vault, &spec, None, None, 9.5, false);
+        assert!(rep.weak_beats.iter().any(|b| b.beat_id == 1 && b.issues.iter().any(|i| i == "burned_in_subtitles")));
+        assert!(rep.weak_beats.iter().any(|b| b.beat_id == 2 && b.issues.iter().any(|i| i == "streamer_pip_box")));
+        assert!(rep.weak_beats.iter().any(|b| b.beat_id == 2 && b.issues.iter().any(|i| i == "content_id_continuous_clip")));
+    }
+
+    #[test]
+    fn test_apply_critic_patches_all_ops() {
+        use cinecore_gfx::{GfxStats, HtmlGfxCue};
+        use cinecore_ir::{DirectorBlueprint, VisualStrategy};
+
+        let mut bp = DirectorBlueprint {
+            nodes: vec![
+                StoryNode {
+                    id: 1,
+                    start_ms: 0,
+                    end_ms: 3000,
+                    ..Default::default()
+                },
+                StoryNode {
+                    id: 2,
+                    start_ms: 3000,
+                    end_ms: 6000,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let vault = VaultStore {
+            atoms: vec![
+                MediaAtom {
+                    atom_id: "bad_atom".into(),
+                    clean: true,
+                    ..Default::default()
+                },
+                MediaAtom {
+                    atom_id: "good_atom".into(),
+                    clean: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut tl = SolvedTimeline {
+            nodes: vec![
+                SolvedNode {
+                    node: bp.nodes[0].clone(),
+                    chosen_atom_id: Some("bad_atom".into()),
+                    top_candidates: vec![
+                        CandidatePick {
+                            atom_id: "bad_atom".into(),
+                            score: 12.0,
+                            reason: "first".into(),
+                        },
+                        CandidatePick {
+                            atom_id: "good_atom".into(),
+                            score: 11.5,
+                            reason: "second".into(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                SolvedNode {
+                    node: bp.nodes[1].clone(),
+                    chosen_atom_id: Some("good_atom".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut gp = MotionGfxPlan {
+            project_name: "p".into(),
+            punch_ins: vec![],
+            kinetic_callouts: vec![],
+            split_screens: vec![],
+            newspaper_cards: vec![],
+            html_overlays: vec![HtmlGfxCue {
+                beat_id: 2,
+                start_ms: 3000,
+                duration_ms: 2000,
+                html_path: "a.html".into(),
+                transparent: false,
+                rendered_path: "".into(),
+            }],
+            stats: GfxStats {
+                total_punch_ins: 0,
+                total_kinetic_callouts: 0,
+                total_split_screens: 0,
+                total_newspaper_cards: 0,
+                visual_interrupts_per_min: 0.0,
+            },
+        };
+
+        let ops = parse_critic_patches(
+            r#"[
+              {"op":"insert_breather","after_beat":1,"duration_ms":1500,"reason":"hook breath"},
+              {"op":"adjust_pause","beat":2,"pre_pause_ms":300,"post_pause_ms":200,"reason":"tighten"},
+              {"op":"reject_and_reswap","beat":1,"atom_id":"bad_atom","reason":"subtitles"},
+              {"op":"shift_gfx_cue","beat":2,"delta_ms":500,"reason":"align word"},
+              {"op":"set_visual_strategy","beat":2,"strategy":"ironic_contrast","visual_cue":"empty office","visual_mood":"tense","reason":"subtext"}
+            ]"#,
+        )
+        .unwrap();
+
+        let rep = apply_critic_patches(&ops, Some(&mut bp), Some(&mut tl), Some(&mut gp), Some(&vault));
+        assert_eq!(rep.total_ops, 5);
+        assert_eq!(rep.applied, 5);
+        assert_eq!(rep.skipped, 0);
+        assert_eq!(bp.nodes[0].post_pause_ms, 1500);
+        assert_eq!(bp.nodes[0].end_ms, 4500);
+        assert_eq!(bp.nodes[1].start_ms, 4500);
+        assert_eq!(bp.nodes[1].pre_pause_ms, 300);
+        assert_eq!(bp.nodes[1].post_pause_ms, 200);
+        assert_eq!(bp.nodes[1].end_ms, 8000);
+        assert_eq!(tl.nodes[0].chosen_atom_id.as_deref(), Some("good_atom"));
+        assert_eq!(gp.html_overlays[0].start_ms, 3500);
+        assert_eq!(tl.nodes[1].node.visual_strategy, VisualStrategy::IronicContrast);
+        assert_eq!(tl.nodes[1].node.visual_cue, "empty office");
+        assert_eq!(tl.nodes[1].node.visual_mood, Some(Mood::Tense));
     }
 }

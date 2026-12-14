@@ -2,6 +2,7 @@ use anyhow::Result;
 use cinecore_ir::{
     BeatTier, CandidatePick, CartridgeSpec, DirectorBlueprint, DirectorIntent, MediaAtom,
     MediaMode, Mood, ShotSize, SolvedNode, SolvedTimeline, StoryNode, VaultStore, VideoDigest,
+    VisualStrategy,
 };
 use std::collections::HashSet;
 
@@ -249,7 +250,16 @@ pub fn score_unary_with_digest(
     }
 
     // 2. Whisper/SRT per-atom transcript + audio tags + OCR + capped scene-level caption overlap
-    let cue_words = word_set(&format!("{} {}", node.effective_cue(), node.quote_keywords.join(" ")));
+    let cue_text_for_strategy = if node.visual_strategy != VisualStrategy::Literal {
+        if node.visual_cue.trim().is_empty() {
+            String::new()
+        } else {
+            format!("{} {}", node.visual_cue, node.quote_keywords.join(" "))
+        }
+    } else {
+        format!("{} {}", node.effective_cue(), node.quote_keywords.join(" "))
+    };
+    let cue_words = word_set(&cue_text_for_strategy);
     let spoken_words = word_set(&format!(
         "{} {} {} {}",
         atom.transcript,
@@ -268,8 +278,13 @@ pub fn score_unary_with_digest(
     let meta_overlap = (cue_words.intersection(&meta_words).count() as f64).min(2.0);
     score += meta_overlap * (cartridge.transcript_weight * 0.25);
 
-    // 3. Motion energy vs Mood alignment
-    let m_fit = motion_mood_score(node.mood, atom.motion_energy);
+    // 3. Motion energy vs Mood alignment (respect visual_mood override for Metaphor / IronicContrast)
+    let eff_mood = if node.visual_strategy != VisualStrategy::Literal {
+        node.visual_mood.unwrap_or(node.mood)
+    } else {
+        node.mood
+    };
+    let m_fit = motion_mood_score(eff_mood, atom.motion_energy);
     score += m_fit * cartridge.motion_match_weight;
 
     // 4. Lip-flap rule: avoid talking heads on B-roll when clean non-talking visuals exist
@@ -297,6 +312,12 @@ pub fn score_unary_with_digest(
     // 6. Clean frame & moving footage preference
     if atom.has_corner_bug {
         score -= 0.35;
+    }
+    if atom.has_burned_subs {
+        score -= 4.5;
+    }
+    if atom.has_streamer_pip {
+        score -= 5.5;
     }
     if node.media_mode == MediaMode::Auto {
         if !atom.is_photo() {
@@ -365,7 +386,7 @@ pub fn score_unary_with_digest(
 
         // 7b. Emotion / Vibe alignment (penalties always active, positive bonus gated on visual grounding)
         let emo_w = if card.auto_inferred { 0.30 } else { 1.0 };
-        let raw_emo = mood_vibe_affinity(node.mood, &card.vibes);
+        let raw_emo = mood_vibe_affinity(eff_mood, &card.vibes);
         if raw_emo < 0.0 || visually_grounded {
             score += raw_emo * emo_w;
         }
@@ -432,15 +453,23 @@ pub fn score_unary_with_digest(
     } else {
         format!(" | {}", atom.scene_id)
     };
+    let mut artifact_tag = String::new();
+    if atom.has_burned_subs {
+        artifact_tag.push_str(" | SUB!");
+    }
+    if atom.has_streamer_pip {
+        artifact_tag.push_str(" | PIP!");
+    }
     let reason = format!(
-        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}{}",
+        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}{}{}",
         sim,
         atom.shot_size,
         atom.motion_energy,
         if atom.has_lip_flap { " | speech" } else { " | no-speech" },
         atom.source_id,
         scene_tag,
-        intent_tag
+        intent_tag,
+        artifact_tag
     );
     Some((score, reason))
 }
@@ -596,6 +625,66 @@ struct BeamState {
     used_atoms: HashSet<usize>,
     used_phashes: Vec<String>,
     used_ranges: Vec<(String, u64, u64)>,
+    last_source_id: Option<String>,
+    consecutive_source_ms: u64,
+}
+
+fn content_id_penalty(
+    state: &BeamState,
+    cur_node: &StoryNode,
+    atom: &MediaAtom,
+    cartridge: &CartridgeSpec,
+) -> f64 {
+    if cartridge.max_continuous_source_ms == 0 || atom.is_photo() {
+        return 0.0;
+    }
+    if state.last_source_id.as_deref() == Some(atom.source_id.as_str())
+        && state.consecutive_source_ms.saturating_add(cur_node.duration_ms())
+            > cartridge.max_continuous_source_ms
+    {
+        24.0
+    } else {
+        0.0
+    }
+}
+
+fn extend_beam_state(
+    state: &BeamState,
+    prev_atom: Option<&MediaAtom>,
+    prev_node: Option<&StoryNode>,
+    cur_node: &StoryNode,
+    a_idx: usize,
+    atom: &MediaAtom,
+    u_score: f64,
+    play_start: u64,
+    play_end: u64,
+    cartridge: &CartridgeSpec,
+) -> BeamState {
+    let mut pen = prev_atom
+        .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
+        .unwrap_or(0.0);
+    pen += content_id_penalty(state, cur_node, atom, cartridge);
+
+    let mut ns = state.clone();
+    ns.score += u_score - pen;
+    ns.picks.push(Some(a_idx));
+    ns.used_atoms.insert(a_idx);
+    if !atom.phash.is_empty() {
+        ns.used_phashes.push(atom.phash.clone());
+    }
+    if !atom.is_photo() {
+        ns.used_ranges.push((atom.source_id.clone(), play_start, play_end));
+        if ns.last_source_id.as_deref() == Some(atom.source_id.as_str()) {
+            ns.consecutive_source_ms = ns.consecutive_source_ms.saturating_add(cur_node.duration_ms());
+        } else {
+            ns.last_source_id = Some(atom.source_id.clone());
+            ns.consecutive_source_ms = cur_node.duration_ms();
+        }
+    } else {
+        ns.last_source_id = None;
+        ns.consecutive_source_ms = 0;
+    }
+    ns
 }
 
 /// Global Beam Search Sequence Solver over StoryNodes (enforces ZeroRepeat, Hero strictness, and smooth continuity).
@@ -632,6 +721,8 @@ pub fn solve_sequence(
         used_atoms: HashSet::new(),
         used_phashes: Vec::new(),
         used_ranges: Vec::new(),
+        last_source_id: None,
+        consecutive_source_ms: 0,
     }];
 
     for (n_idx, cands) in node_cands.iter().enumerate() {
@@ -662,19 +753,9 @@ pub fn solve_sequence(
                 {
                     continue;
                 }
-                let pen = prev_atom
-                    .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
-                    .unwrap_or(0.0);
-                let mut ns = state.clone();
-                ns.score += u_score - pen;
-                ns.picks.push(Some(a_idx));
-                ns.used_atoms.insert(a_idx);
-                if !atom.phash.is_empty() {
-                    ns.used_phashes.push(atom.phash.clone());
-                }
-                if !atom.is_photo() {
-                    ns.used_ranges.push((atom.source_id.clone(), play_start, play_end));
-                }
+                let ns = extend_beam_state(
+                    state, prev_atom, prev_node, cur_node, a_idx, atom, u_score, play_start, play_end, cartridge,
+                );
                 next_beam.push(ns);
                 extended = true;
             }
@@ -702,16 +783,9 @@ pub fn solve_sequence(
                         {
                             continue;
                         }
-                        let pen = prev_atom
-                            .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
-                            .unwrap_or(0.0);
-                        let mut ns = state.clone();
-                        ns.score += u_score - pen;
-                        ns.picks.push(Some(a_idx));
-                        ns.used_atoms.insert(a_idx);
-                        if !atom.is_photo() {
-                            ns.used_ranges.push((atom.source_id.clone(), play_start, play_end));
-                        }
+                        let ns = extend_beam_state(
+                            state, prev_atom, prev_node, cur_node, a_idx, atom, u_score, play_start, play_end, cartridge,
+                        );
                         next_beam.push(ns);
                         extended = true;
                         break;
@@ -723,6 +797,8 @@ pub fn solve_sequence(
                 let mut ns = state.clone();
                 ns.score -= 100.0;
                 ns.picks.push(None);
+                ns.last_source_id = None;
+                ns.consecutive_source_ms = 0;
                 next_beam.push(ns);
             }
         }
@@ -1017,6 +1093,8 @@ mod tests {
             bgm_volume: 0.14,
             quote_volume: 0.92,
             watermark_opacity: 0.35,
+            max_continuous_source_ms: 0,
+            max_original_audio_ms: 0,
         }
     }
 
@@ -1450,5 +1528,91 @@ mod tests {
         let (s1080_eq, _) = score_unary(&node, Some(&node_emb), &a1080_eq, &cart).unwrap();
         assert!(s480 > s1080_w, "accurate 480p ({s480:.2}) must beat weak 1080p ({s1080_w:.2})");
         assert!(s1080_eq > s480, "equal-accuracy 1080p ({s1080_eq:.2}) must edge 480p ({s480:.2})");
+    }
+
+    #[test]
+    fn test_visual_strategy_ironic_contrast_decouples_literal_narration() {
+        use cinecore_ir::{SceneCard, VisualStrategy};
+        let cart = mk_cartridge();
+
+        // Narration praises brilliant billionaire victory, but visual_strategy is IronicContrast:
+        // Editor intentionally wants an exhausted worker under rain, NOT gold coins/billionaire.
+        let mut node = mk_node(1, None, &[]);
+        node.narration = "Everything looked like a brilliant billionaire victory tonight.".into();
+        node.visual_cue = "exhausted worker standing under rain".into();
+        node.mood = Mood::Upbeat;
+        node.visual_strategy = VisualStrategy::IronicContrast;
+        node.visual_mood = Some(Mood::Tense);
+
+        let mut a_literal = mk_atom("lit", "s1", "sc1", 0, 4000, ShotSize::MS, &[]);
+        a_literal.ocr_text = "BILLIONAIRE VICTORY".into();
+        a_literal.transcript = "brilliant billionaire victory tonight".into();
+        a_literal.scene_card = Some(SceneCard {
+            vibes: vec!["upbeat".into()],
+            ..Default::default()
+        });
+
+        let mut a_contrast = mk_atom("irony", "s2", "sc2", 0, 4000, ShotSize::CU, &[]);
+        a_contrast.ocr_text = "EXHAUSTED WORKER RAIN".into();
+        a_contrast.scene_card = Some(SceneCard {
+            literal_action: "exhausted worker standing under heavy rain".into(),
+            vibes: vec!["tense_suspense".into()],
+            ..Default::default()
+        });
+
+        let (s_lit, _) = score_unary(&node, None, &a_literal, &cart).unwrap();
+        let (s_irony, r_irony) = score_unary(&node, None, &a_contrast, &cart).unwrap();
+        assert!(
+            s_irony > s_lit + 5.0,
+            "IronicContrast visual_cue/visual_mood atom ({s_irony:.2}) must beat literal narration atom ({s_lit:.2}) [{r_irony}]"
+        );
+    }
+
+    #[test]
+    fn test_content_id_guardrail_breaks_continuous_source() {
+        let mut cart = mk_cartridge();
+        cart.max_continuous_source_ms = 4500;
+        cart.same_source_penalty = 0.0;
+
+        let mut a_src1_1 = mk_atom("src1_a", "film_src", "sc1", 0, 3000, ShotSize::WS, &[]);
+        a_src1_1.embedding = vec![1.0, 0.0];
+        a_src1_1.phash = "1111111111111111".into();
+
+        let mut a_src1_2 = mk_atom("src1_b", "film_src", "sc2", 3000, 6000, ShotSize::MS, &[]);
+        a_src1_2.embedding = vec![1.0, 0.0];
+        a_src1_2.phash = "2222222222222222".into();
+
+        let mut a_src2 = mk_atom("src2_a", "broll_alt", "sc3", 0, 3000, ShotSize::CU, &[]);
+        a_src2.embedding = vec![0.92, 0.39];
+        a_src2.phash = "ffffffffffffffff".into();
+
+        let n1 = StoryNode {
+            id: 1,
+            start_ms: 0,
+            end_ms: 3000,
+            ..mk_node(1, None, &[])
+        };
+        let n2 = StoryNode {
+            id: 2,
+            start_ms: 3000,
+            end_ms: 6000,
+            ..mk_node(2, None, &[])
+        };
+        let bp = DirectorBlueprint {
+            nodes: vec![n1, n2],
+            ..Default::default()
+        };
+        let vault = VaultStore {
+            atoms: vec![a_src1_1, a_src1_2, a_src2],
+            ..Default::default()
+        };
+        let embs = vec![vec![1.0f32, 0.0], vec![1.0f32, 0.0]];
+        let solved = solve_sequence(&bp, &vault, &cart, Some(&embs), 4).unwrap();
+        assert_eq!(solved.nodes[0].chosen_atom_id.as_deref(), Some("src1_a"));
+        assert_eq!(
+            solved.nodes[1].chosen_atom_id.as_deref(),
+            Some("src2_a"),
+            "3000ms + 3000ms = 6000ms > 4500ms Content ID cap must switch away from film_src"
+        );
     }
 }

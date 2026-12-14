@@ -23,3 +23,5 @@ vignette_opacity = 0.30
 bgm_volume = 0.12
 quote_volume = 0.95
 watermark_opacity = 0.0
+max_continuous_source_ms = 4500
+max_original_audio_ms = 3200

@@ -545,83 +545,64 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
     let cache_file = cache_dir.join(format!("{sid}.mp4"));
 
     if !cache_file.is_file() || fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0) < 50_000 {
-        let stream_url = if cand.media_url.contains("youtube.com") || cand.media_url.contains("youtu.be") {
-            let yt_exe = if Path::new(r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe").is_file() {
-                r"F:\ai_movie_editor\.venv\Scripts\yt-dlp.exe"
-            } else {
-                "yt-dlp"
-            };
-            let mut yt_cmd = Command::new(yt_exe);
-            append_ytdlp_auth_args(&mut yt_cmd, true);
-            yt_cmd.args([
-                "--no-warnings",
-                "-f",
-                "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1][ext=mp4]/best",
-                "-g",
-                &cand.media_url,
-            ]);
-            let out = run_command_with_timeout(&mut yt_cmd, Duration::from_secs(18))?;
-            let line = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if line.is_empty() {
-                return Ok(false);
-            }
-            line
-        } else if is_direct_video_url(&cand.media_url) {
-            cand.media_url.clone()
-        } else {
-            return Ok(false);
-        };
-
-        let (ss_arg, dur_arg) = if cand.provider == "mixkit_video"
-            || cand.media_url.contains("assets.mixkit.co")
-        {
-            ("0.3", "10.0")
-        } else {
-            ("2.0", "12.0")
-        };
-
-        let mut ff_cmd = Command::new("ffmpeg");
-        ff_cmd
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-user_agent",
-                net::BROWSER_USER_AGENT,
-                "-rw_timeout",
-                "10000000",
-                "-ss",
-                ss_arg,
-                "-t",
-                dur_arg,
-                "-i",
-                &stream_url,
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "22",
-                "-c:a",
-                "aac",
-                "-movflags",
-                "+faststart",
-            ])
-            .arg(&cache_file);
-
-        let st = run_command_with_timeout(&mut ff_cmd, Duration::from_secs(28));
-        match st {
-            Ok(o) if o.status.success() && cache_file.is_file() => {}
-            _ => {
+        if cand.media_url.contains("youtube.com") || cand.media_url.contains("youtu.be") {
+            let ok = sniper::sniper_download_clip(&cand.media_url, 15.0, 27.0, &cache_file)
+                .or_else(|_| sniper::sniper_download_clip(&cand.media_url, 2.0, 14.0, &cache_file))
+                .is_ok();
+            if !ok {
                 let _ = fs::remove_file(&cache_file);
                 return Ok(false);
             }
+        } else if is_direct_video_url(&cand.media_url) {
+            let stream_url = cand.media_url.clone();
+            let (ss_arg, dur_arg) = if cand.provider == "mixkit_video"
+                || cand.media_url.contains("assets.mixkit.co")
+            {
+                ("0.3", "10.0")
+            } else {
+                ("2.0", "12.0")
+            };
+
+            let mut ff_cmd = Command::new("ffmpeg");
+            ff_cmd
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-user_agent",
+                    net::BROWSER_USER_AGENT,
+                    "-rw_timeout",
+                    "10000000",
+                    "-ss",
+                    ss_arg,
+                    "-t",
+                    dur_arg,
+                    "-i",
+                    &stream_url,
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "22",
+                    "-c:a",
+                    "aac",
+                    "-movflags",
+                    "+faststart",
+                ])
+                .arg(&cache_file);
+
+            let st = run_command_with_timeout(&mut ff_cmd, Duration::from_secs(28));
+            match st {
+                Ok(o) if o.status.success() && cache_file.is_file() => {}
+                _ => {
+                    let _ = fs::remove_file(&cache_file);
+                    return Ok(false);
+                }
+            }
+        } else {
+            return Ok(false);
         }
     }
 

@@ -2,8 +2,8 @@
 
 use anyhow::{bail, Result};
 use cinecore_audio::{
-    build_sound_design_plan, compute_breathing_voice_slices, ensure_sfx_pack,
-    separate_quote_vocal_stem, SfxKind, SoundDesignPlan,
+    build_sound_design_plan, carve_bgm_dynamic_eq, compute_breathing_voice_slices,
+    ensure_sfx_pack, extract_room_tone_wav, separate_quote_vocal_stem, SfxKind, SoundDesignPlan,
 };
 use cinecore_gfx::{
     detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
@@ -472,6 +472,39 @@ pub fn export_capcut_v9_full_opts(
     gfx_plan: Option<&MotionGfxPlan>,
     separate_quote_stems: bool,
 ) -> Result<CapCutExportResult> {
+    let env_master = env::var("CINECORE_MASTER_AUDIO")
+        .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    export_capcut_v9_full_with_master(
+        tl,
+        vault,
+        cartridge,
+        overlays_dir,
+        drafts_root,
+        draft_name,
+        register_in_root,
+        strict,
+        sound_plan,
+        gfx_plan,
+        separate_quote_stems,
+        env_master,
+    )
+}
+
+pub fn export_capcut_v9_full_with_master(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    overlays_dir: &Path,
+    drafts_root: Option<&Path>,
+    draft_name: Option<&str>,
+    register_in_root: bool,
+    strict: bool,
+    sound_plan: Option<&SoundDesignPlan>,
+    gfx_plan: Option<&MotionGfxPlan>,
+    separate_quote_stems: bool,
+    master_audio: bool,
+) -> Result<CapCutExportResult> {
     let _audit = validate_solved_timeline(tl, vault, strict)?;
     let atom_map: HashMap<&str, &MediaAtom> = vault.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
     let overlays = ensure_default_overlays(overlays_dir, &tl.watermark_label)?;
@@ -844,6 +877,11 @@ pub fn export_capcut_v9_full_opts(
         refs
     };
 
+    let has_breathing_pauses = tl
+        .nodes
+        .iter()
+        .any(|sn| sn.node.pre_pause_ms > 0 || sn.node.post_pause_ms > 0);
+    let mut room_tone_path: Option<PathBuf> = None;
     if !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file() {
         let vp = Path::new(&tl.voice_path);
         let vdur_ms = probe_media(vp)?.duration_ms;
@@ -864,6 +902,14 @@ pub fn export_capcut_v9_full_opts(
             a1_segs.push(make_audio_segment(&aid, tl_start_us, sl_dur_us, src_start_us, 1.0, refs));
             total_end_us = total_end_us.max(tl_start_us + sl_dur_us);
         }
+        if has_breathing_pauses {
+            let rt_wav = overlays_dir.join("mastered_audio").join("room_tone.wav");
+            match extract_room_tone_wav(vp, None, &rt_wav) {
+                Ok(true) => room_tone_path = Some(rt_wav),
+                Ok(false) => {}
+                Err(e) => eprintln!("⚠️ Room-tone extraction skipped: {e}"),
+            }
+        }
     }
     for (st_us, d_us, stem_wav, q_vol) in pending_quote_stems {
         let stem_dur_us = probe_media(&stem_wav)
@@ -877,21 +923,53 @@ pub fn export_capcut_v9_full_opts(
         a3_segs.push(make_audio_segment(&aid, st_us, stem_dur_us, 0, q_vol, refs));
     }
     if total_end_us > 0 {
+        let mut mastered_bgm_paths: HashMap<String, String> = HashMap::new();
         let mut bgm_mat_cache: HashMap<String, (String, u64)> = HashMap::new();
+        let voice_ok = !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file();
         let mut get_or_add_bgm = |path_str: &str| -> Option<(String, u64)> {
             if path_str.is_empty() || !Path::new(path_str).is_file() {
                 return None;
             }
-            if let Some(c) = bgm_mat_cache.get(path_str) {
+            let effective_path = if master_audio && voice_ok {
+                if let Some(m) = mastered_bgm_paths.get(path_str) {
+                    m.clone()
+                } else {
+                    let stem_name = Path::new(path_str)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("bgm");
+                    let carved = overlays_dir
+                        .join("mastered_audio")
+                        .join(format!("{stem_name}_{:02}.wav", mastered_bgm_paths.len()));
+                    let chosen = match carve_bgm_dynamic_eq(
+                        Path::new(path_str),
+                        Path::new(&tl.voice_path),
+                        &carved,
+                        -16.0,
+                    ) {
+                        Ok(()) if carved.is_file() => carved.to_string_lossy().to_string(),
+                        Ok(()) => path_str.to_string(),
+                        Err(e) => {
+                            eprintln!("⚠️ Dynamic EQ BGM mastering skipped for {path_str}: {e}");
+                            path_str.to_string()
+                        }
+                    };
+                    mastered_bgm_paths.insert(path_str.to_string(), chosen.clone());
+                    chosen
+                }
+            } else {
+                path_str.to_string()
+            };
+            if let Some(c) = bgm_mat_cache.get(&effective_path) {
                 return Some(c.clone());
             }
-            let bp = Path::new(path_str);
+            let bp = Path::new(&effective_path);
             let bdur = probe_media(bp).ok()?.duration_ms.max(1000) * MS_TO_US;
             let amat = make_audio_material(bp, bdur);
             let aid = amat["id"].as_str().unwrap().to_string();
             audio_mats.push(amat);
             let rec = (aid, bdur);
-            bgm_mat_cache.insert(path_str.to_string(), rec.clone());
+            bgm_mat_cache.insert(effective_path, rec.clone());
             Some(rec)
         };
 
@@ -986,7 +1064,24 @@ pub fn export_capcut_v9_full_opts(
         }
     }
 
-    if total_end_us >= 10_000_000 || !active_plan.music_drops.is_empty() {
+    if let Some(rt_wav) = &room_tone_path {
+        let rdur = probe_media(rt_wav)
+            .map(|p| p.duration_ms.max(250) * MS_TO_US)
+            .unwrap_or(1_000_000);
+        let amat = make_audio_material(rt_wav, rdur);
+        let aid = amat["id"].as_str().unwrap().to_string();
+        audio_mats.push(amat);
+        let mut cursor = 0u64;
+        while cursor < total_end_us {
+            let chunk = rdur.min(total_end_us - cursor);
+            if chunk < 200_000 {
+                break;
+            }
+            let refs = attach_audio_refs();
+            a5_segs.push(make_audio_segment(&aid, cursor, chunk, 0, 0.15, refs));
+            cursor += chunk;
+        }
+    } else if total_end_us >= 10_000_000 || !active_plan.music_drops.is_empty() {
         let (aid, adur) = get_or_add_sfx(SfxKind::AmbienceCinemaBed)?;
         let mut cursor = 0u64;
         while cursor < total_end_us {
