@@ -11,10 +11,89 @@ fn python_gpu_exe() -> PathBuf {
 }
 
 fn worker_script_path() -> PathBuf {
-    if let Ok(p) = env::var("CINECORE_DEEP_ANALYZE") {
+    if let Ok(p) = env::var("CINECORE_DEEP_ANALYZE").or_else(|_| env::var("CINECORE_ANALYZER")) {
         return PathBuf::from(p);
     }
     PathBuf::from("workers").join("deep_analyze.py")
+}
+
+/// Channel count alone is insufficient: e.g. hexagonal/6.0 variants and
+/// unknown layouts cannot safely be assumed to carry a front center.
+fn has_center(media: &Path) -> bool {
+    let Ok(out) = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=channels,channel_layout",
+            "-of",
+            "json",
+        ])
+        .arg(media)
+        .output()
+    else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return false;
+    };
+    let stream = &value["streams"][0];
+    let layout = stream["channel_layout"].as_str().unwrap_or("");
+    stream["channels"].as_u64().unwrap_or(0) >= 6
+        && (matches!(
+            layout.split('(').next().unwrap_or(""),
+            "5.1" | "6.1" | "7.1" | "7.1.2" | "7.1.4" | "9.1.6"
+        ) || layout
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| part == "FC"))
+}
+
+fn center_stem(media: &Path, start: u64, duration: u64, dest: &Path) -> bool {
+    if !has_center(media) {
+        return false;
+    }
+    let mut ff = Command::new("ffmpeg");
+    ff.args([
+        "-v",
+        "error",
+        "-y",
+        "-ss",
+        &format!("{:.3}", start as f64 / 1000.),
+        "-i",
+    ])
+    .arg(media);
+    if duration > 0 {
+        ff.args(["-t", &format!("{:.3}", duration as f64 / 1000.)]);
+    }
+    ff.args([
+        "-map",
+        "0:a:0",
+        "-vn",
+        "-af",
+        "pan=mono|c0=FC,loudnorm=I=-16:TP=-1.8:LRA=11",
+        "-ar",
+        "48000",
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+    ])
+    .arg(dest);
+    ff.output().is_ok_and(|o| o.status.success())
+        && fs::metadata(dest).is_ok_and(|m| m.len() > 1024)
+}
+
+/// Optional tail is rendered into a separate file; the dry voice stays available.
+pub fn reverb_tail(input: &Path, output: &Path) -> Result<()> {
+    let result = Command::new("ffmpeg").args(["-v","error","-y","-i"]).arg(input)
+        .args(["-af","aecho=0.9:0.95:65|133|260|490|800|1200:0.16|0.11|0.08|0.05|0.03|0.015,loudnorm=I=-16:TP=-1.8:LRA=11",
+               "-ar","48000","-c:a","pcm_s16le"]).arg(output).output()?;
+    if !result.status.success() {
+        bail!("Quote tail: {}", String::from_utf8_lossy(&result.stderr));
+    }
+    Ok(())
 }
 
 /// Isolate spoken dialogue stem from a Quote clip (`BeatTier::Quote`) using `deep_analyze.py --mode separate-stem`
@@ -33,9 +112,21 @@ pub fn separate_quote_vocal_stem(
         fs::create_dir_all(parent)?;
     }
 
+    if center_stem(media_path, start_ms, duration_ms, out_wav) {
+        eprintln!("Quote stem: front center (FC), no ML");
+        return Ok(out_wav.to_path_buf());
+    }
     let py = python_gpu_exe();
     let script = worker_script_path();
-    if script.is_file() {
+    let demucs = script.is_file()
+        && Command::new(&py)
+            .args([
+                "-c",
+                "import importlib.util,sys; sys.exit(importlib.util.find_spec('demucs') is None)",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if demucs {
         let mut cmd = Command::new(&py);
         cmd.arg(&script)
             .args(["--mode", "separate-stem", "--input"])
@@ -80,9 +171,12 @@ pub fn separate_quote_vocal_stem(
         ])
         .arg(out_wav);
 
-    let out = ff
-        .output()
-        .with_context(|| format!("Failed to spawn ffmpeg stem fallback for {}", media_path.display()))?;
+    let out = ff.output().with_context(|| {
+        format!(
+            "Failed to spawn ffmpeg stem fallback for {}",
+            media_path.display()
+        )
+    })?;
     if !out.status.success() {
         bail!(
             "ffmpeg vocal stem isolation failed for {}: {}",
@@ -92,7 +186,10 @@ pub fn separate_quote_vocal_stem(
     }
     let sz = fs::metadata(out_wav).map(|m| m.len()).unwrap_or(0);
     if sz < 1024 {
-        bail!("Separated vocal stem too small ({sz} bytes): {}", out_wav.display());
+        bail!(
+            "Separated vocal stem too small ({sz} bytes): {}",
+            out_wav.display()
+        );
     }
     Ok(out_wav.to_path_buf())
 }

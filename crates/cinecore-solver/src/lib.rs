@@ -136,7 +136,7 @@ pub fn score_unary_with_digest(
     digest: Option<&VideoDigest>,
     cartridge: &CartridgeSpec,
 ) -> Option<(f64, String)> {
-    if !atom.clean {
+    if !atom.clean || atom.has_burned_subs || atom.has_streamer_pip {
         return None;
     }
     if let Some(pin) = &node.pinned_atom_id {
@@ -899,7 +899,18 @@ pub fn solve_sequence(
                 {
                     continue;
                 }
-                let macro_bonus = macro_pacing_affinity(n_idx, bp.nodes.len(), atom, cartridge);
+                let macro_bonus = match bp.music_structure.as_ref().and_then(|m| m.at(cur_node.start_ms)) {
+                    Some(phase) if cur_node.tier != BeatTier::Quote => {
+                        use cinecore_ir::{Energy, ShotSize};
+                        let target = match phase.level {
+                            Energy::Rolling | Energy::Climax => [ShotSize::WS, ShotSize::MS, ShotSize::CU][n_idx % 3],
+                            _ => ShotSize::CU,
+                        };
+                        let size = if atom.shot_size == target { 0.36 } else { 0.0 };
+                        size + if atom.duration_ms() >= cur_node.duration_ms() || atom.is_photo() { 0.18 } else { -0.6 }
+                    }
+                    _ => macro_pacing_affinity(n_idx, bp.nodes.len(), atom, cartridge),
+                };
                 let ns = extend_beam_state(
                     state, prev_atom, prev_node, cur_node, a_idx, atom, u_score + macro_bonus, play_start, play_end, cartridge,
                 );
@@ -960,7 +971,7 @@ pub fn solve_sequence(
 
     for (idx, node) in bp.nodes.iter().enumerate() {
         let chosen_idx = best.picks[idx];
-        let chosen_id = chosen_idx.map(|i| vault.atoms[i].atom_id.clone());
+        let mut chosen_id = chosen_idx.map(|i| vault.atoms[i].atom_id.clone());
 
         let mut top3: Vec<CandidatePick> = Vec::new();
         if let Some(ci) = chosen_idx {
@@ -1006,6 +1017,9 @@ pub fn solve_sequence(
                 let csim = cosine_sim(ne, &vault.atoms[ci].embedding) as f64;
                 if (node.required_scene_id.is_none() && csim < 0.105) || csim < 0.055 {
                     needs_refill = true;
+                    if csim < 0.085 && !vault.atoms[ci].embedding.is_empty() {
+                        chosen_id = None;
+                    }
                     refill_reason = format!("below_match_floor (SigLIP={csim:.3} < 0.105)");
                 }
             }
@@ -1017,7 +1031,7 @@ pub fn solve_sequence(
         let (best_in_offset_ms, speed_profile) = if let Some(ci) = chosen_idx {
             let ca = &vault.atoms[ci];
             let dur = node.duration_ms();
-            let offset = compute_cut_on_action_offset_ms(ca, dur);
+            let offset = if node.tier == BeatTier::Quote { 0 } else { compute_cut_on_action_offset_ms(ca, dur) };
             let prof = if ca.is_photo() || node.tier == BeatTier::Quote {
                 SpeedProfile::Normal
             } else if node.tier == BeatTier::Hero
@@ -1052,6 +1066,9 @@ pub fn solve_sequence(
     }
 
     Ok(SolvedTimeline {
+        timeline_mode: bp.timeline_mode,
+        breather_blocks: bp.breather_blocks.clone(),
+        music_structure: bp.music_structure.clone(),
         project_name: bp.project_name.clone(),
         video_title: bp.video_title.clone(),
         cartridge_name: cartridge.name.clone(),
@@ -1519,6 +1536,7 @@ mod tests {
         let solved = solve_sequence(&bp, &vault, &cart, Some(&[vec![1.0, 0.0]]), 2).unwrap();
         assert!(solved.nodes[0].needs_refill);
         assert!(solved.nodes[0].refill_reason.contains("below_match_floor"));
+        assert!(solved.nodes[0].chosen_atom_id.is_none());
     }
 
     #[test]

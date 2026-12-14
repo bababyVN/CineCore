@@ -4,6 +4,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+pub mod pacing;
+pub mod music;
+pub use music::*;
 pub mod planner;
 pub use planner::{compile_blueprint_from_srt, parse_srt, SrtCue};
 
@@ -210,7 +213,7 @@ pub struct StoryNode {
     #[serde(default)]
     pub channel: String,
     #[serde(default)]
-    pub search_queries: Vec<String>,
+    pub search_queries: Vec<SearchQuery>,
     #[serde(default)]
     pub pinned_atom_id: Option<String>,
     #[serde(default)]
@@ -231,6 +234,14 @@ pub struct StoryNode {
     pub overlay_track_mode: String,
     #[serde(default)]
     pub text_behind_subject: Option<String>,
+    #[serde(default)]
+    pub visual_subtext: String,
+    #[serde(default)]
+    pub is_breather: bool,
+    #[serde(default)]
+    pub quote_source_ms: Option<u64>,
+    #[serde(default)]
+    pub quote_duration_ms: Option<u64>,
 }
 
 impl StoryNode {
@@ -239,6 +250,9 @@ impl StoryNode {
     }
 
     pub fn effective_cue(&self) -> String {
+        if !self.visual_subtext.trim().is_empty() {
+            return self.visual_subtext.trim().to_owned();
+        }
         if self.visual_cue.trim().is_empty() {
             self.narration.clone()
         } else {
@@ -249,6 +263,12 @@ impl StoryNode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DirectorBlueprint {
+    #[serde(default)]
+    pub timeline_mode: TimelineMode,
+    #[serde(default, alias = "breathers")]
+    pub breather_blocks: Vec<BreatherBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_structure: Option<MusicStructureMap>,
     pub project_name: String,
     pub video_title: String,
     #[serde(default = "default_watermark")]
@@ -548,6 +568,12 @@ pub struct SolvedNode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SolvedTimeline {
+    #[serde(default)]
+    pub timeline_mode: TimelineMode,
+    #[serde(default, alias = "breathers")]
+    pub breather_blocks: Vec<BreatherBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_structure: Option<MusicStructureMap>,
     pub project_name: String,
     pub video_title: String,
     pub cartridge_name: String,

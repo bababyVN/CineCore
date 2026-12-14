@@ -6,6 +6,8 @@ to eliminate visual patchwork without harming skin tones or intentionally dark s
 from __future__ import annotations
 
 import argparse
+import subprocess
+import tempfile
 from pathlib import Path
 import cv2
 import numpy as np
@@ -34,10 +36,17 @@ def compute_lab_gain_bias(img_bgr: np.ndarray, target: tuple[float, float, float
     return blended_scale, (blended_m - blended_scale * src_m)
 
 
+# Light film print curve, shared across shot-specific LAB corrections.
+_X = np.array([0, 32, 96, 160, 224, 255])
+PRINT_LUT = np.stack([np.interp(np.arange(256), _X, curve) for curve in (
+    [6, 34, 94, 158, 221, 248], [4, 31, 95, 162, 225, 251], [4, 30, 96, 164, 228, 252]
+)], axis=1).round().astype(np.uint8).reshape(256, 1, 3)
+
+
 def apply_lab_transfer(img_bgr: np.ndarray, gain: np.ndarray, bias: np.ndarray) -> np.ndarray:
     lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     lab = np.clip(lab * gain + bias, 0.0, 255.0).astype(np.uint8)
-    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    return cv2.LUT(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), PRINT_LUT)
 
 
 def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float) -> None:
@@ -52,7 +61,8 @@ def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float) ->
             raise FileNotFoundError(f"Cannot read image: {in_path}")
         gain, bias = compute_lab_gain_bias(img, target, alpha)
         matched = apply_lab_transfer(img, gain, bias)
-        cv2.imwrite(str(out_path), matched)
+        if not cv2.imwrite(str(out_path), matched):
+            raise RuntimeError(f"Could not save {out_path}")
         return
 
     cap = cv2.VideoCapture(str(in_path))
@@ -83,15 +93,28 @@ def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float) ->
     mean_bias = np.mean(biases, axis=0)
 
     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(out_path), fourcc, fps, (w, h))
-    while True:
-        ok, frm = cap.read()
-        if not ok or frm is None:
-            break
-        writer.write(apply_lab_transfer(frm, mean_gain, mean_bias))
-    writer.release()
-    cap.release()
+    # Reattach audio. The previous VideoWriter-only output silently lost all dialogue.
+    try:
+        with tempfile.TemporaryDirectory(dir=out_path.parent) as folder:
+            tmp = Path(folder) / ("grade" + out_path.suffix)
+            cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                   "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-i", str(in_path),
+                   "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                   "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "256k", str(tmp)]
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE) as process:
+                try:
+                    while True:
+                        ok, frm = cap.read()
+                        if not ok:
+                            break
+                        process.stdin.write(apply_lab_transfer(frm, mean_gain, mean_bias).tobytes())
+                finally:
+                    process.stdin.close()
+                if process.wait() != 0 or not tmp.is_file():
+                    raise RuntimeError("Cannot encode color-matched video")
+            tmp.replace(out_path)
+    finally:
+        cap.release()
 
 
 def main() -> None:

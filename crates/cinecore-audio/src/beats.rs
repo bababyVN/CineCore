@@ -1,3 +1,4 @@
+pub use cinecore_ir::{Energy, EnergyPhase, MusicStructureMap};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;

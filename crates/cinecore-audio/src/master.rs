@@ -1,5 +1,5 @@
-use anyhow::{bail, Context, Result};
 use crate::prosody::{analyze_voice_prosody, VoiceProsodyProfile};
+use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -92,7 +92,17 @@ pub fn extract_room_tone_wav(
         .arg(format!("{dur_s:.3}"))
         .arg("-i")
         .arg(voice_path)
-        .args(["-vn", "-af", &filter, "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"])
+        .args([
+            "-vn",
+            "-af",
+            &filter,
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+        ])
         .arg(out_wav)
         .output()
         .context("Failed to spawn ffmpeg for room-tone extraction")?;
@@ -106,7 +116,7 @@ pub fn extract_room_tone_wav(
 }
 
 /// Apply 3-band dynamic EQ sidechain carving on `bgm_path` triggered by `voice_path`
-/// (`900 Hz - 3.8 kHz` vocal clarity band carved cleanly without pumping lows/highs),
+/// (`300 Hz - 3 kHz` vocal clarity band carved cleanly without pumping lows/highs),
 /// then normalize output to `target_lufs` (typically `-16.0` for BGM bed or `-14.0` program).
 pub fn carve_bgm_dynamic_eq(
     bgm_path: &Path,
@@ -130,13 +140,13 @@ pub fn carve_bgm_dynamic_eq(
 
     let filter = format!(
         "[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=3[b_low][b_mid][b_high];\
-         [b_low]lowpass=f=900[low];\
-         [b_mid]highpass=f=900,lowpass=f=3800[mid];\
-         [b_high]highpass=f=3800[high];\
+         [b_low]lowpass=f=300[low];\
+         [b_mid]highpass=f=300,lowpass=f=3000[mid];\
+         [b_high]highpass=f=3000[high];\
          [1:a]aformat=sample_rates=48000:channel_layouts=stereo,highpass=f=200,apad[sc];\
          [mid][sc]sidechaincompress=threshold=0.025:ratio=5:attack=15:release=180:makeup=1[mid_carved];\
          [low][mid_carved][high]amix=inputs=3:weights=1 1 1:normalize=0,\
-         loudnorm=I={lufs:.1}:TP=-1.5:LRA=11[out]"
+         loudnorm=I={lufs:.1}:TP=-1.8:LRA=11[out]"
     );
 
     let out = Command::new("ffmpeg")
@@ -155,6 +165,28 @@ pub fn carve_bgm_dynamic_eq(
             "ffmpeg carve_bgm_dynamic_eq failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
+    }
+    Ok(())
+}
+
+/// Master a rendered program (e.g. a review proxy), not the individual editable tracks.
+pub fn master_program(input: &Path, output: &Path) -> Result<()> {
+    if !input.is_file()
+        || input == output
+        || !output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+    {
+        bail!("Expected separate source and WAV destination");
+    }
+    if let Some(dir) = output.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let out = Command::new("ffmpeg").args(["-v","error","-y","-i"]).arg(input)
+        .args(["-vn","-af","loudnorm=I=-16:TP=-2.0:LRA=11,aresample=48000,alimiter=limit=0.80:level=false:latency=true",
+               "-c:a","pcm_s24le"]).arg(output).output()?;
+    if !out.status.success() {
+        bail!("Program master: {}", String::from_utf8_lossy(&out.stderr));
     }
     Ok(())
 }

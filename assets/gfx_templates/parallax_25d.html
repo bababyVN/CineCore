@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  [[bg_css]]
+  position: relative;
+}
+#glCanvas, #c2d { position: absolute; inset: 0; width: 1920px; height: 1080px; display: block; }
+.vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(circle at 50% 45%, transparent 52%, rgba(2, 6, 14, 0.72) 100%);
+}
+.cap {
+  position: absolute; left: 72px; bottom: 54px; max-width: 1200px;
+  padding: 14px 24px; border-left: 5px solid #facc15;
+  background: rgba(9, 13, 22, 0.78); border-radius: 0 10px 10px 0;
+  font-size: 28px; font-weight: 700; color: #f8fafc; letter-spacing: 0.3px;
+  opacity: 0;
+}
+</style></head>
+<body>
+<canvas id="glCanvas" width="1920" height="1080"></canvas>
+<canvas id="c2d" width="1920" height="1080" style="display:none"></canvas>
+<div class="vignette"></div>
+[[caption_block]]
+<script>
+const PHOTO_URI = [[photo_json]];
+const DEPTH_URI = [[depth_json]];
+const STRENGTH = [[strength]];
+
+let imgMain = new Image();
+let imgDepth = new Image();
+let readyMain = false;
+let readyDepth = false;
+imgMain.onload = () => { readyMain = true; };
+if (PHOTO_URI) imgMain.src = PHOTO_URI;
+imgDepth.onload = () => { readyDepth = true; };
+if (DEPTH_URI) imgDepth.src = DEPTH_URI;
+
+const glCanvas = document.getElementById('glCanvas');
+const c2d = document.getElementById('c2d');
+const gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true }) || glCanvas.getContext('experimental-webgl');
+
+let prog = null, texMain = null, texDepth = null, uOffset = null, uScale = null;
+if (gl) {
+  const vsSrc = `attribute vec2 aPos; varying vec2 vUv; void main() { vUv = vec2((aPos.x+1.0)*0.5, 1.0-(aPos.y+1.0)*0.5); gl_Position = vec4(aPos, 0.0, 1.0); }`;
+  const fsSrc = `precision mediump float; uniform sampler2D uImg; uniform sampler2D uDepth; uniform vec2 uOffset; uniform float uScale; varying vec2 vUv;
+    void main() {
+      vec2 baseUv = (vUv - 0.5) / uScale + 0.5;
+      float d = texture2D(uDepth, clamp(baseUv, 0.0, 1.0)).r;
+      vec2 dispUv = baseUv + (d - 0.45) * uOffset;
+      vec2 clamped = clamp(dispUv, 0.002, 0.998);
+      vec4 col = texture2D(uImg, clamped);
+      gl_FragColor = col;
+    }`;
+  const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.useProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    uOffset = gl.getUniformLocation(prog, 'uOffset');
+    uScale = gl.getUniformLocation(prog, 'uScale');
+  } else {
+    prog = null;
+  }
+}
+
+function ensureTextures() {
+  if (!gl || !prog || !readyMain) return false;
+  const mkTex = (imgObj, unit) => {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imgObj);
+    return t;
+  };
+  if (!texMain) {
+    texMain = mkTex(imgMain, 0);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uImg'), 0);
+  }
+  if (!texDepth) {
+    if (readyDepth) {
+      texDepth = mkTex(imgDepth, 1);
+    } else {
+      const g = document.createElement('canvas'); g.width = 64; g.height = 64;
+      const gctx = g.getContext('2d');
+      const gr = gctx.createLinearGradient(0, 0, 0, 64);
+      gr.addColorStop(0, '#333333'); gr.addColorStop(1, '#e6e6e6');
+      gctx.fillStyle = gr; gctx.fillRect(0, 0, 64, 64);
+      texDepth = mkTex(g, 1);
+    }
+    gl.uniform1i(gl.getUniformLocation(prog, 'uDepth'), 1);
+  }
+  return true;
+}
+
+window.renderFrame = function(tSec, p) {
+  const ease = t => 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, Math.min(1, t)));
+  const e = ease(p);
+  const ox = (e - 0.5) * STRENGTH * 1.4;
+  const oy = Math.sin(e * Math.PI) * STRENGTH * 0.45;
+  const sc = 1.08 + e * 0.06;
+
+  if (ensureTextures()) {
+    c2d.style.display = 'none';
+    glCanvas.style.display = 'block';
+    gl.viewport(0, 0, 1920, 1080);
+    gl.uniform2f(uOffset, ox, oy);
+    gl.uniform1f(uScale, sc);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  } else if (readyMain) {
+    glCanvas.style.display = 'none';
+    c2d.style.display = 'block';
+    const ctx = c2d.getContext('2d');
+    ctx.clearRect(0, 0, 1920, 1080);
+    const iw = imgMain.width || 1920, ih = imgMain.height || 1080;
+    const fit = Math.max(1920 / iw, 1080 / ih) * sc;
+    const dw = iw * fit, dh = ih * fit;
+    const dx = (1920 - dw) * 0.5 - ox * 900;
+    const dy = (1080 - dh) * 0.5 - oy * 500;
+    ctx.drawImage(imgMain, dx, dy, dw, dh);
+  }
+  const cap = document.getElementById('cap');
+  if (cap) {
+    const cp = Math.min(1, p / 0.18);
+    cap.style.opacity = String(cp);
+    cap.style.transform = `translateY(${(1 - cp) * 18}px)`;
+  }
+};
+window.renderFrame(0, 0);
+</script></body></html>

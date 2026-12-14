@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  [[bg_css]]
+  position: relative;
+}
+svg { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+.tag-box {
+  position: absolute; min-width: 240px; max-width: 440px;
+  padding: 14px 22px; border-radius: 12px;
+  background: rgba(9, 14, 26, 0.88);
+  border: 2px solid [[accent]];
+  box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+  opacity: 0;
+}
+.tag-sub { font-size: 14px; font-weight: 800; letter-spacing: 2.5px; color: [[accent]]; text-transform: uppercase; }
+.tag-lbl { font-size: 28px; font-weight: 800; color: #f8fafc; margin-top: 3px; }
+</style></head>
+<body>
+<svg viewBox="0 0 1920 1080">
+  <g id="reticle" stroke="[[accent]]" stroke-width="4" fill="none" stroke-linecap="round">
+    <path id="cTL" /><path id="cTR" /><path id="cBL" /><path id="cBR" />
+  </g>
+  <line id="leader" x1="0" y1="0" x2="0" y2="0" stroke="#facc15" stroke-width="3" stroke-dasharray="6 4" />
+  <circle id="dot" cx="960" cy="540" r="8" fill="#facc15" />
+</svg>
+<div class="tag-box" id="tagBox">
+  <div class="tag-sub">[[sublabel]]</div>
+  <div class="tag-lbl">[[label]]</div>
+</div>
+<script>
+const FRAMES = [[frames_json]];
+const lerp = (a, b, t) => a + (b - a) * t;
+window.renderFrame = function(tSec, p) {
+  if (!FRAMES.length) return;
+  const pos = Math.max(0, Math.min(1, p)) * (FRAMES.length - 1);
+  const i0 = Math.floor(pos);
+  const i1 = Math.min(FRAMES.length - 1, i0 + 1);
+  const f = pos - i0;
+  const a = FRAMES[i0], b = FRAMES[i1];
+  const ba = a.bbox || [0.35,0.25,0.28,0.42], bb = b.bbox || ba;
+  const bx = lerp(ba[0], bb[0], f) * 1920;
+  const by = lerp(ba[1], bb[1], f) * 1080;
+  const bw = Math.max(80, lerp(ba[2], bb[2], f) * 1920);
+  const bh = Math.max(80, lerp(ba[3], bb[3], f) * 1080);
+  const cx = lerp(a.cx || (ba[0]+ba[2]*0.5), b.cx || (bb[0]+bb[2]*0.5), f) * 1920;
+  const cy = lerp(a.cy || (ba[1]+ba[3]*0.5), b.cy || (bb[1]+bb[3]*0.5), f) * 1080;
+  const L = Math.max(20, Math.min(48, Math.min(bw, bh) * 0.25));
+  const x2 = bx + bw, y2 = by + bh;
+  document.getElementById('cTL').setAttribute('d', `M ${bx} ${by+L} L ${bx} ${by} L ${bx+L} ${by}`);
+  document.getElementById('cTR').setAttribute('d', `M ${x2-L} ${by} L ${x2} ${by} L ${x2} ${by+L}`);
+  document.getElementById('cBL').setAttribute('d', `M ${bx} ${y2-L} L ${bx} ${y2} L ${bx+L} ${y2}`);
+  document.getElementById('cBR').setAttribute('d', `M ${x2-L} ${y2} L ${x2} ${y2} L ${x2} ${y2-L}`);
+  document.getElementById('dot').setAttribute('cx', cx.toFixed(1));
+  document.getElementById('dot').setAttribute('cy', cy.toFixed(1));
+
+  const onLeft = x2 > 1440;
+  const tx = onLeft ? Math.max(40, bx - 360) : Math.min(1440, x2 + 52);
+  const ty = Math.max(48, Math.min(920, by));
+  const anchorX = onLeft ? (tx + 280) : tx;
+  const leader = document.getElementById('leader');
+  leader.setAttribute('x1', cx.toFixed(1));
+  leader.setAttribute('y1', cy.toFixed(1));
+  leader.setAttribute('x2', anchorX.toFixed(1));
+  leader.setAttribute('y2', (ty + 32).toFixed(1));
+
+  const tb = document.getElementById('tagBox');
+  tb.style.left = `${tx.toFixed(1)}px`;
+  tb.style.top = `${ty.toFixed(1)}px`;
+  tb.style.opacity = String(Math.min(1, p / 0.14));
+};
+window.renderFrame(0, 0);
+</script></body></html>

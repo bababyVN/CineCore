@@ -8,6 +8,7 @@ with deterministic local critique-to-patch generation as fallback.
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import os
 import time
@@ -180,7 +181,7 @@ def _run_local_critic(solved: dict, audit: dict) -> list[dict]:
         (sn["node"].get("pre_pause_ms", 0) > 0 or sn["node"].get("post_pause_ms", 0) > 0)
         for sn in nodes
     )
-    if not has_any_pause and len(nodes) >= 3:
+    if not has_any_pause and len(nodes) >= 3 and solved.get("timeline_mode") != "dialogue_montage":
         hook_sn = next((sn for sn in nodes if sn["node"].get("is_hook")), nodes[0])
         hn = hook_sn["node"]
         dur = int(hn.get("end_ms", 0)) - int(hn.get("start_ms", 0))
@@ -197,6 +198,47 @@ def _run_local_critic(solved: dict, audit: dict) -> list[dict]:
     return patches
 
 
+def review_windows(solved, duration):
+    windows = [(0, min(duration, 30000), "hook")]
+    ranked = []
+    drop = (solved.get("music_structure") or {}).get("drop_ms")
+    if isinstance(drop, int):
+        ranked.append((-2., drop, "drop"))
+    for sn in solved.get("nodes", []):
+        n = sn["node"]
+        top = next((c for c in sn.get("top_candidates", []) if c.get("atom_id") == sn.get("chosen_atom_id")), {})
+        score = re.search(r"SigLIP=(-?\d+(?:\.\d+)?)", top.get("reason", ""))
+        if not sn.get("chosen_atom_id") or sn.get("needs_refill") or (score and float(score[1]) < .12):
+            ranked.append((float(score[1]) if score else -1., (n["start_ms"]+n["end_ms"])//2, f"beat {n['id']}"))
+    for _, center, why in sorted(ranked):
+        if not 0 <= center < duration or any(a <= center < b for a, b, _ in windows):
+            continue
+        start = max(0, min(duration-5000, center-2500))
+        windows.append((start, min(duration, start+5000), why))
+        if len(windows) == 5:
+            break
+    return windows
+
+
+def targeted_review(video, solved, destination):
+    if __package__:
+        from .video_read import read_video, probe, summary
+    else:
+        from video_read import read_video, probe, summary
+    duration, _ = probe(video)
+    nodes = solved.get("nodes", [])
+    index, keep = [], set()
+    for a, b, why in review_windows(solved, duration):
+        beats = [sn["node"] for sn in nodes if sn["node"]["start_ms"] < b and sn["node"]["end_ms"] > a]
+        keep.update(n["id"] for n in beats)
+        folder, report = read_video(video, destination, a, b, "overview" if why == "hook" else "zoom",
+                                    fps=8, cuts=[n["start_ms"] for n in beats])
+        index.append(dict(reason=why, manifest=str(folder/"review.json"), **summary(report)))
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination/"windows.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {**solved, "nodes": [sn for sn in nodes if sn["node"]["id"] in keep]}, index
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="CineCore Autonomous Watch-Listen-Patch Critic")
     ap.add_argument("--video", required=True)
@@ -204,6 +246,7 @@ def main() -> int:
     ap.add_argument("--audit", required=True)
     ap.add_argument("--out-patches", required=True)
     ap.add_argument("--backend", default="auto", choices=["auto", "gemini", "local"])
+    ap.add_argument("--targeted", action="store_true")
     ap.add_argument("--model", default="gemini-2.5-flash")
     args = ap.parse_args()
 
@@ -216,7 +259,19 @@ def main() -> int:
 
     used_mode = "local"
     patches: list[dict] = []
-    if use_gemini and api_key and video_p.is_file():
+    if args.targeted:
+        selected, windows = targeted_review(video_p, solved, Path(args.out_patches).parent / "review")
+        patches = _run_local_critic(selected, audit)
+        used_mode = "targeted:local"
+        if args.backend == "gemini":
+            # A user explicitly selecting Gemini may submit the bounded, time-labelled reel only.
+            if not api_key:
+                raise ValueError("Missing GEMINI_API_KEY")
+            from targeted_reel import build_reel
+            reel = build_reel(video_p, windows, Path(args.out_patches).parent)
+            patches = _run_gemini_video_critic(reel, selected, audit, args.model, api_key)
+            used_mode = "targeted:gemini"
+    elif use_gemini and api_key and video_p.is_file():
         try:
             patches = _run_gemini_video_critic(video_p, solved, audit, args.model, api_key)
             used_mode = f"gemini:{args.model}"

@@ -42,7 +42,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         &bgm,
     )?;
     println!(
-        "Initialized CineCore 5.0 project [{}] -> {} (blueprint={})",
+        "Initialized CineCore project [{}] -> {} (blueprint={})",
         plugin,
         project_dir.display(),
         bp_path.display()

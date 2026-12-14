@@ -6,7 +6,7 @@ pub mod prosody;
 pub mod sfx_pack;
 pub mod stem;
 
-pub use beats::{detect_bgm_downbeats, detect_pcm_beats, snap_time_to_downbeat, BgmBeatGrid};
+pub use beats::{detect_bgm_downbeats, detect_pcm_beats, snap_time_to_downbeat, BgmBeatGrid, MusicStructureMap};
 pub use foley::{ensure_foley_pack, match_diegetic_foley, FoleyCue, FoleyKind, FoleyPack};
 pub use master::{carve_bgm_dynamic_eq, extract_room_tone_wav};
 pub use planner::{

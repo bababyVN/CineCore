@@ -414,7 +414,7 @@ pub fn build_sound_design_plan_with_grid(
     for (idx, sn) in tl.nodes.iter().enumerate() {
         let n = &sn.node;
         let ns = n.start_ms;
-        let ne = n.end_ms.max(ns + 500);
+        let ne = n.end_ms;
         total_duration_ms = total_duration_ms.max(ne);
 
         if ns > cursor_ms {
@@ -478,7 +478,7 @@ pub fn build_sound_design_plan_with_grid(
             }
         }
         for sc in &mut sfx_cues {
-            if sc.track == "A4_ImpactAndRiserSFX" {
+            if sc.track == "A4_ImpactAndRiserSFX" && sc.kind != SfxKind::RiserTension {
                 if let Some(snapped) = snap_time_to_downbeat(sc.start_ms, grid, 180) {
                     sc.start_ms = snapped;
                 }
@@ -486,13 +486,52 @@ pub fn build_sound_design_plan_with_grid(
         }
     }
 
+    if let Some(map) = &tl.music_structure {
+        // Split the bed at exact millisecond boundaries. Silence must be an explicit
+        // zero-volume clip, otherwise CapCut's gap-filler will restore the music.
+        for stop in &map.hard_stops {
+            if stop.start_ms >= total_duration_ms { continue; }
+            let mut split = Vec::new();
+            for cue in bgm_segments.drain(..) {
+                if cue.end_ms <= stop.start_ms || cue.start_ms >= stop.end_ms {
+                    split.push(cue);
+                    continue;
+                }
+                if cue.start_ms < stop.start_ms {
+                    split.push(BgmCue{end_ms:stop.start_ms,..cue.clone()});
+                }
+                split.push(BgmCue{start_ms:cue.start_ms.max(stop.start_ms),end_ms:cue.end_ms.min(stop.end_ms),
+                        volume:0.0,reason:"music_map_hard_stop".into(), ..cue.clone()});
+                if cue.end_ms > stop.end_ms {
+                    split.push(BgmCue{start_ms:stop.end_ms,..cue});
+                }
+            }
+            bgm_segments=split;
+            let id=tl.nodes.iter().find(|n|n.node.end_ms>stop.start_ms).map_or(0,|s|s.node.id);
+            music_drops.push(MusicDrop{start_ms:stop.start_ms,end_ms:stop.end_ms.min(total_duration_ms),
+                target_beat_id:id,trigger_reason:"music_map_hard_stop".into()});
+            sfx_cues.retain(|s|s.start_ms < stop.start_ms || s.start_ms>=stop.end_ms);
+            foley_cues.retain(|s|s.start_ms < stop.start_ms || s.start_ms>=stop.end_ms);
+        }
+        if let Some(drop) = map.drop_ms.filter(|&d|d>0 && d<total_duration_ms) {
+            let id=tl.nodes.iter().find(|n|n.node.end_ms>drop).map_or(0,|s|s.node.id);
+            let length = SfxKind::RiserTension.default_duration_ms().min(drop);
+            sfx_cues.retain(|s|s.track!="A4_ImpactAndRiserSFX" ||
+                             s.start_ms+s.duration_ms <= drop-length || s.start_ms>=drop+1350);
+            for (kind, start_ms, duration_ms) in [(SfxKind::RiserTension,drop-length,length),
+                    (SfxKind::SubBoom,drop,1350.min(total_duration_ms-drop))] {
+                sfx_cues.push(SfxCue{track:"A4_ImpactAndRiserSFX".into(), kind, start_ms,duration_ms,
+                    volume:0.35,beat_id:id,reason:"audiomap_drop".into()});
+            }
+        }
+    }
     sfx_cues.sort_by_key(|c| (c.start_ms, if c.track == "A3_TransitionSFX" { 0 } else { 1 }));
 
     let a3_micro_sfx = sfx_cues.iter().filter(|c| c.track == "A3_TransitionSFX").count();
     let a4_impact_risers = sfx_cues.iter().filter(|c| c.track == "A4_ImpactAndRiserSFX").count();
     let mins = (total_duration_ms as f64 / 60_000.0).max(0.01);
     let sfx_per_minute = (sfx_cues.len() as f64) / mins;
-    let ambience_volume = if !music_drops.is_empty() { 0.08 } else { 0.04 };
+    let ambience_volume = 0.04; // approximately -28 dB
 
     let stats = AudioMixStats {
         total_duration_ms,

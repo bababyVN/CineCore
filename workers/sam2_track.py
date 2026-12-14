@@ -470,6 +470,7 @@ def mode_track(
     out_json: Path,
     out_video: Path | None,
     fps: int,
+    cutout: Path | None = None,
 ) -> int:
     frames_bgr, eff_fps = _decode_clip_frames(video_path, start_ms, duration_ms, fps)
     masks, boxes, model_tag = _track_with_sam2_or_fallback(frames_bgr, target)
@@ -487,6 +488,19 @@ def mode_track(
         "model": model_tag,
         "frames": boxes,
     }
+    if cutout:
+        if cutout.suffix.lower() != ".png":
+            raise ValueError("--cutout must name a PNG")
+        valid = [(i, np.count_nonzero(mask)) for i, mask in enumerate(masks) if mask.any()]
+        if not valid:
+            raise ValueError("No foreground mask found")
+        best = max(valid, key=lambda x: x[1])[0]
+        rgba = cv2.cvtColor(frames_bgr[best], cv2.COLOR_BGR2BGRA)
+        rgba[:, :, 3] = cv2.GaussianBlur(masks[best], (3, 3), 0)
+        cutout.parent.mkdir(parents=True, exist_ok=True)
+        cutout.write_bytes(cv2.imencode(".png", rgba)[1].tobytes())
+        payload["cutout_path"] = str(cutout.resolve())
+        payload["cutout_frame"] = int(best)
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -515,6 +529,7 @@ def main() -> int:
     ap.add_argument("--text-behind", default="")
     ap.add_argument("--out-json")
     ap.add_argument("--out-video")
+    ap.add_argument("--cutout", type=Path, help="Save best subject as an RGBA PNG")
     ap.add_argument("--fps", type=int, default=15)
     args = ap.parse_args()
 
@@ -536,6 +551,7 @@ def main() -> int:
         Path(args.out_json),
         Path(args.out_video) if args.out_video else None,
         args.fps,
+        args.cutout,
     )
 
 

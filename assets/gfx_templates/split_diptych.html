@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  [[bg_css]]
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px;
+}
+.title { font-size: 46px; font-weight: 800; letter-spacing: 1px; color: #f8fafc; }
+.row { display: grid; grid-template-columns: 780px 780px; gap: 36px; }
+.pane {
+  position: relative; height: 740px; border-radius: 20px; overflow: hidden;
+  border: 2px solid rgba(56,189,248,0.45); background: #0b1220; opacity: 0;
+  box-shadow: 0 32px 80px rgba(0,0,0,0.65);
+}
+.pane.right { border-color: rgba(250,204,21,0.65); }
+.pane img { width: 100%; height: 100%; object-fit: cover; }
+.tag {
+  position: absolute; top: 24px; left: 24px; padding: 10px 22px; border-radius: 999px;
+  font-size: 22px; font-weight: 800; letter-spacing: 3px;
+  background: rgba(15,23,42,0.88); color: #38bdf8; border: 1.5px solid #38bdf8;
+}
+.pane.right .tag { color: #facc15; border-color: #facc15; }
+</style></head>
+<body><div id="year" style="position:absolute;bottom:5%;left:50%;transform:translateX(-50%);font:bold 55px monospace;color:#facc15;z-index:12"></div>
+<div class="title" id="ttl">[[title]]</div>
+<div class="row">
+  <div class="pane left" id="pL"><img id="imgL" alt=""><div class="tag">[[left_lbl]]</div></div>
+  <div class="pane right" id="pR"><img id="imgR" alt=""><div class="tag">[[right_lbl]]</div></div>
+</div>
+<script>
+const L_URI = [[l_json]];
+const R_URI = [[r_json]];
+if (L_URI) document.getElementById('imgL').src = L_URI;
+if (R_URI) document.getElementById('imgR').src = R_URI;
+const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+window.renderFrame = function(tSec, p) {
+  const from=[[year_start]], to=[[year_end]];
+  if(from && to)document.getElementById("year").textContent=Math.round(from+(to-from)*Math.min(1,p*1.5));
+  const l = easeOut(p / 0.28);
+  const r = easeOut((p - 0.14) / 0.28);
+  const pL = document.getElementById('pL');
+  const pR = document.getElementById('pR');
+  pL.style.opacity = String(l);
+  pL.style.transform = `translateX(${(1 - l) * -50}px)`;
+  pR.style.opacity = String(r);
+  pR.style.transform = `translateX(${(1 - r) * 50}px)`;
+};
+window.renderFrame(0, 0);
+</script></body></html>

@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8">
+<style>
+body{margin:0;overflow:hidden;[[bg_css]] color:white;font:bold 3.8vw Arial,sans-serif}
+main{position:absolute;bottom:12%;left:9%;width:82%;text-align:center;line-height:1.4;text-shadow:1px 3px 10px #000}
+span{display:inline-block;margin:0 9px;padding:0 10px}span.hot{color:#101824;background:#ffd96a;text-shadow:none}
+</style><main></main><script>
+const data=[[data]];
+window.renderFrame=(t,p,i,total,events=[])=>{
+ const el=document.querySelector('main'),ms=t*1000, words=events.length?events:(data.words||[]);
+ el.replaceChildren();
+ const active=words.findIndex(w=>w.start_ms<=ms&&w.end_ms>ms);
+ if(active<0)return;
+ const base=Math.floor(active/6)*6,amp=(data.energy_curve||[])[Math.floor(ms/(data.energy_step_ms||100))]||0;
+ for(let j=base;j<Math.min(words.length,base+6);j++){
+   const span=document.createElement('span');span.textContent=words[j].word;
+   if(j===active){span.className='hot';span.style.transform='scale('+(1+.09*Math.max(0,Math.min(1,amp)))+')';}
+   el.append(span);
+ }
+};window.renderFrame(0,0);
+</script>

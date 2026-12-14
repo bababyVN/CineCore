@@ -1,4 +1,3 @@
-
 use super::*;
 use cinecore_ir::{BeatTier, MediaAtom, MediaMode, Mood, ShotSize, StoryNode};
 

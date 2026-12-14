@@ -75,7 +75,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         std::fs::write(&gen_html, html_str)?;
         gen_html
     } else {
-        bail!("Provide either --html <path> or --template <stat_bar|timeline|quote_card|comparison|map_route|headline_card|kinetic_metaphor>");
+        bail!("Provide either --html <path> or --template <name> (see assets/gfx_templates)");
     };
 
     let rep = render_html_to_video(
@@ -100,7 +100,7 @@ pub(super) fn run(args: Options) -> Result<()> {
             MotionGfxPlan::load(&gp_path)?
         } else {
             MotionGfxPlan {
-                project_name: "CineCore5".into(),
+                project_name: "CineCore".into(),
                 punch_ins: Vec::new(),
                 kinetic_callouts: Vec::new(),
                 split_screens: Vec::new(),

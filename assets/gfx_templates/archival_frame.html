@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
+  [[bg_css]]
+  position: relative; display: flex; align-items: center; justify-content: center;
+}
+.bg-blur {
+  position: absolute; inset: -60px;
+  background-size: cover; background-position: center;
+  filter: blur(36px) brightness(0.32) saturate(1.15);
+  transform: scale(1.12);
+}
+.crt-scan {
+  position: absolute; inset: 0; pointer-events: none; z-index: 4;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,0.22) 0px, rgba(0,0,0,0.22) 2px, transparent 2px, transparent 5px);
+}
+.stage {
+  position: relative; z-index: 2; width: 1720px; height: 920px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+}
+.frame-box {
+  position: relative; height: 760px; max-width: 1560px; padding: 18px;
+  border-radius: 20px; background: rgba(15, 23, 42, 0.78);
+  border: 2px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 36px 90px rgba(0,0,0,0.72);
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.frame-box.crt {
+  border: 8px solid #1e293b; border-radius: 34px;
+  box-shadow: 0 0 0 2px rgba(56,189,248,0.25), 0 40px 100px rgba(0,0,0,0.85);
+}
+.main-img { max-height: 720px; max-width: 1500px; border-radius: 10px; object-fit: contain; }
+.meta-bar {
+  width: 1320px; display: flex; justify-content: space-between; align-items: center;
+  padding: 16px 28px; border-radius: 14px;
+  background: rgba(15, 23, 42, 0.88); border: 1px solid rgba(250, 204, 21, 0.35);
+}
+.badge {
+  font-size: 18px; font-weight: 800; letter-spacing: 3px; color: #facc15;
+  text-transform: uppercase;
+}
+.ttl { font-size: 28px; font-weight: 700; color: #f8fafc; }
+.src { font-size: 20px; color: #94a3b8; font-weight: 600; }
+</style></head>
+<body><div style="position:absolute;right:7%;bottom:10%;color:#ea6654;font:bold 46px monospace;letter-spacing:5px;transform:rotate(-9deg);z-index:10">[[stamp]]</div>
+<div class="bg-blur" id="bgBlur"></div>
+[[crt_overlay]]
+<div class="stage">
+  <div class="[[bezel_cls]]" id="fbox">
+    <img class="main-img" id="mainImg" alt="">
+  </div>
+  <div class="meta-bar" id="meta">
+    <span class="badge">[[date]]</span>
+    <span class="ttl">[[title]]</span>
+    <span class="src">[[source]]</span>
+  </div>
+</div>
+<script>
+const URI = [[uri_json]];
+if (URI) {
+  document.getElementById('bgBlur').style.backgroundImage = `url("${URI}")`;
+  document.getElementById('mainImg').src = URI;
+}
+const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+window.renderFrame = function(tSec, p) {
+  const intro = easeOut(p / 0.20);
+  const fbox = document.getElementById('fbox');
+  fbox.style.opacity = String(intro);
+  const creep = 0.96 + intro * 0.04 + p * 0.02;
+  fbox.style.transform = `scale(${creep.toFixed(4)})`;
+  document.getElementById('bgBlur').style.transform = `scale(${(1.12 + p * 0.06).toFixed(4)})`;
+  const meta = document.getElementById('meta');
+  meta.style.opacity = String(easeOut((p - 0.10) / 0.25));
+};
+window.renderFrame(0, 0);
+</script></body></html>

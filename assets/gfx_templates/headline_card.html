@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 1920px; height: 1080px; overflow: hidden;
+  font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', 'Arial', sans-serif; color: #0f172a;
+  [[bg_css]]
+  display: flex; align-items: center; justify-content: center;
+}
+.paper {
+  position: relative; width: 1480px; padding: 72px 92px;
+  background: #faf6ed; border-radius: 18px;
+  border-top: 12px solid #b91c1c;
+  box-shadow: 0 42px 110px rgba(0, 0, 0, 0.62);
+  opacity: 0;
+}
+.top-meta {
+  display: flex; justify-content: space-between; align-items: center;
+  padding-bottom: 24px; margin-bottom: 34px;
+  border-bottom: 2px solid #cbd5e1;
+}
+.outlet-group { display: flex; align-items: center; gap: 20px; }
+.outlet {
+  background: #b91c1c; color: #ffffff;
+  font-size: 22px; font-weight: 800; letter-spacing: 3px;
+  padding: 10px 20px; border-radius: 8px; text-transform: uppercase;
+}
+.date { font-size: 24px; font-weight: 700; color: #475569; }
+.badge {
+  font-size: 20px; font-weight: 800; letter-spacing: 3px;
+  color: #991b1b; border: 2px solid rgba(185, 28, 28, 0.4);
+  padding: 8px 18px; border-radius: 999px;
+}
+.headline {
+  font-size: 54px; font-weight: 900; line-height: 1.24; color: #0f172a;
+  margin-bottom: 28px;
+}
+.snippet {
+  font-size: 31px; line-height: 1.5; font-weight: 500; color: #334155;
+  margin-bottom: 34px;
+}
+.hl-sweep {
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.72) 100%, transparent 0%);
+  background-repeat: no-repeat;
+  background-size: 0% 100%;
+  padding: 2px 8px;
+  border-radius: 6px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.bottom-rule {
+  padding-top: 22px; border-top: 1px solid #cbd5e1;
+  display: flex; justify-content: space-between; font-size: 20px; font-weight: 700; color: #64748b;
+  letter-spacing: 2px;
+}
+</style></head>
+<body>
+<div class="paper" id="paper" data-hl="[[phrase_attr]]">
+  <div class="top-meta">
+    <div class="outlet-group">
+      <div class="outlet">[[outlet]]</div>
+      <div class="date">[[date]]</div>
+    </div>
+    <div class="badge">[[badge]]</div>
+  </div>
+  <div class="headline">[[headline_html]]</div>
+  [[snippet_block]]
+  <div class="bottom-rule"><span>DOCUMENTARY ARCHIVE RECORD</span><span>CINECORE EVIDENCE DESK</span></div>
+</div>
+<script>
+const easeOut = t => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+const findCueSec = (txt, wordEvents) => {
+  if (!Array.isArray(wordEvents) || !wordEvents.length || !txt) return null;
+  const toks = txt.toLowerCase().split(/[^a-z0-9\u00C0-\u1EF9]+/).filter(w => w.length >= 2);
+  if (!toks.length) return null;
+  for (const ev of wordEvents) {
+    const w = String(ev.word || '').toLowerCase().replace(/[^a-z0-9\u00C0-\u1EF9]+/g, '');
+    if (w && toks.includes(w)) return (Number(ev.start_ms) || 0) / 1000.0;
+  }
+  return null;
+};
+window.renderFrame = function(tSec, p, _idx, _tot, wordEvents) {
+  const paper = document.getElementById('paper');
+  const intro = easeOut(p / 0.24);
+  paper.style.opacity = String(intro);
+  const creep = 0.95 + intro * 0.05 + p * 0.015;
+  paper.style.transform = `translateY(${(1 - intro) * 28}px) scale(${creep.toFixed(4)})`;
+  const hlPhrase = paper.dataset.hl || (document.querySelector('.hl-sweep') ? document.querySelector('.hl-sweep').textContent : '');
+  const hitSec = findCueSec(hlPhrase, wordEvents);
+  const hl = hitSec !== null ? easeOut((tSec - hitSec) / 0.55) : easeOut((p - 0.20) / 0.48);
+  const pct = (hl * 100).toFixed(1) + '% 100%';
+  document.querySelectorAll('.hl-sweep').forEach(el => {
+    el.style.backgroundSize = pct;
+  });
+};
+window.renderFrame(0, 0, 0, 1, []);
+</script></body></html>

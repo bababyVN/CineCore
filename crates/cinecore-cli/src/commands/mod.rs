@@ -66,6 +66,7 @@ mod build_sfx_pack;
 mod catalog_import;
 mod cdp_sniff;
 mod critique;
+mod dialogue_montage;
 mod cut;
 mod dense_slice;
 mod design_audio;
@@ -91,6 +92,7 @@ mod init;
 mod inspect_clip;
 mod inventory;
 mod list_plugins;
+mod master_program;
 mod materialize_solved;
 mod materialize_v3;
 mod missing_report;
@@ -99,6 +101,7 @@ mod polish_v3;
 mod preview_render;
 mod probe_ram;
 mod promote_internet;
+mod quote_stem;
 mod refill;
 mod render_proof;
 mod render_vlm_sheets;
@@ -114,6 +117,7 @@ mod track_object;
 mod understand;
 mod validate;
 mod vault_ingest;
+mod video_read;
 mod virtual_ingest;
 mod virtual_materialize;
 mod virtual_search;
@@ -136,6 +140,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Build a four-act tribute blueprint, vault and solved edit from a local film, subtitles and audiomap.
+    DialogueMontage(dialogue_montage::Options),
+    /// Normalize the final audio mix to a local PCM WAV.
+    MasterProgram(master_program::Options),
+    /// Extract dialogue from the center channel or use a stereo fallback.
+    QuoteStem(quote_stem::Options),
+    /// Generate local contact sheets and a synchronized audio chart, or refine a cut.
+    VideoRead(video_read::Options),
     /// Compile a DirectorBlueprint automatically from SRT (or Whisper-transcribe voice audio first)
     PlanBlueprint(plan_blueprint::Options),
     /// Hunt clean multi-tier sources (Local + Wikimedia/Wikipedia/Openverse/TMDB/Pexels + yt-dlp slices)
@@ -144,7 +156,7 @@ enum Commands {
     HuntGaps(hunt_gaps::Options),
     /// Paste any public URL(s) -> Zero-Download Stream Inspection + precision slice + global cache + optional incremental vault ingest
     IngestUrls(ingest_urls::Options),
-    /// Hunt CC0 / Public Domain royalty-free background music from Internet Archive
+    /// Select indexed local music by mood and distance to the requested climax
     HuntBgm(hunt_bgm::Options),
     /// Slice curated sources via scdet & deep-analyze with Whisper + OpenCV + SigLIP2-So400m (incremental by default)
     VaultIngest(vault_ingest::Options),
@@ -261,6 +273,10 @@ enum Commands {
 
 pub(crate) fn run() -> Result<()> {
     match Cli::parse().cmd {
+        Commands::DialogueMontage(args) => dialogue_montage::run(args),
+        Commands::MasterProgram(args) => master_program::run(args),
+        Commands::QuoteStem(args) => quote_stem::run(args),
+        Commands::VideoRead(args) => video_read::run(args),
         Commands::PlanBlueprint(args) => plan_blueprint::run(args),
         Commands::HuntSources(args) => hunt_sources::run(args),
         Commands::HuntGaps(args) => hunt_gaps::run(args),

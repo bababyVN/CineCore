@@ -4,6 +4,9 @@ use super::*;
 pub(super) struct Options {
     #[arg(long)]
     blueprint: PathBuf,
+    /// Local audiomap.json. Enables music-aware pacing without altering the VO clock.
+    #[arg(long)]
+    music_map: Option<PathBuf>,
     #[arg(long)]
     vault: PathBuf,
     #[arg(long, default_value = "top15_docu")]
@@ -29,6 +32,7 @@ pub(super) struct Options {
 pub(super) fn run(args: Options) -> Result<()> {
     let Options {
         blueprint,
+        music_map,
         vault,
         plugin,
         plugins_dir,
@@ -42,6 +46,13 @@ pub(super) fn run(args: Options) -> Result<()> {
     } = args;
     apply_cookie_env(cookies, cookies_browser);
     let mut bp = DirectorBlueprint::load(&blueprint)?;
+    if let Some(map) = music_map {
+        let m = cinecore_ir::MusicStructureMap::load(&map)?;
+        if bp.bgm_path.is_empty() {
+            bp.bgm_path = m.path.clone();
+        }
+        bp.music_structure = Some(m);
+    }
     let mut vs = VaultStore::load(&vault)?;
     let spec = resolve_cartridge_or_plugin(None, Some(plugin), &plugins_dir)?;
     let work = out.parent().unwrap_or(Path::new(".")).join("solver_tmp");
@@ -51,6 +62,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         let (pinned, rejected) = pre_apply_lock_before_solve(&mut bp, &mut vs, &lock_val);
         println!("Cut Lock Pre-Applied: pinned={pinned}, rejected_atoms={rejected}");
     }
+    cinecore_ir::pacing::arrange(&mut bp)?;
     let has_embs = bp.nodes.len() > 0 && vs.atoms.iter().any(|a| !a.embedding.is_empty());
     let embs_opt = if has_embs {
         encode_blueprint_cues(&bp, &work, &vs.model_id).ok()

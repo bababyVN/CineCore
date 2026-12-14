@@ -1279,6 +1279,7 @@ pub fn enrich_vault_deep(
 
 pub fn run_source_hunter(args: &[String]) -> Result<String> {
     let out = Command::new(python_gpu_exe())
+        .env("PYTHONUTF8", "1")
         .env("HF_HOME", hf_home_dir())
         .arg(source_hunter_script_path())
         .args(args)

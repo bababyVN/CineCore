@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
+import sys
 import io
 import json
 import os
@@ -20,12 +22,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+if __package__:
+    from .source_windows import clean_query, select_query, section, transcript_window, words
+else:
+    from source_windows import clean_query, select_query, section, transcript_window, words
+
 import cv2
 import numpy as np
-import torch
-import torch.nn.functional as F
 from PIL import Image
-from transformers import AutoModel, AutoProcessor
 
 GLOBAL_CACHE_DIR = Path(os.environ.get("CINECORE_CACHE_ROOT") or Path(__file__).resolve().parents[1] / "global_cache")
 
@@ -453,6 +457,12 @@ def search_youtube_api(query: str, limit: int = 4) -> list[dict]:
 
 def gather_photo_candidates(query: str, limit: int = 12) -> list[dict]:
     cands: list[dict] = []
+    article_index = os.environ.get("CINECORE_ARTICLE_INDEX")
+    if article_index:
+        entries = json.loads(Path(article_index).read_text(encoding="utf-8-sig")).get("images", [])
+        tokens = set(words(query.casefold()))
+        scores = [(len(tokens.intersection(words(c.get("context_text", "").casefold()))), c) for c in entries]
+        cands.extend(c for score, c in sorted(scores, key=lambda item: -item[0]) if score)
     cands.extend(search_tmdb_images(query, limit=4))
     cands.extend(search_wikimedia_photos(query, limit=4))
     cands.extend(search_wikipedia_photos(query, limit=4))
@@ -471,15 +481,46 @@ def gather_photo_candidates(query: str, limit: int = 12) -> list[dict]:
 
 
 # ------------------------------------------------------------------ SigLIP2 Pre-Filter on Small Thumbs
+def quality_gate(path, cand, query=None):
+    query = query or {}
+    if _is_watermarked_url(cand.get("hd_url", "")):
+        return False
+    with Image.open(path) as im:
+        w, h = im.size
+        if min(w, h) < 720 or max(w, h) > 3*min(w, h) or w*h > 42_000_000:
+            return False
+        if query.get("kind") == "photo_article" or cand.get("source") == "article":
+            if shutil.which("tesseract"):
+                import pytesseract
+                preview = im.copy()
+                preview.thumbnail((1024, 1024))
+                ocr = pytesseract.image_to_string(preview, timeout=5)[:1000]
+                if re.search(r"getty\s*images|shutterstock|alamy|istockphoto", ocr, re.I):
+                    return False
+                cand["context_text"] = (cand.get("context_text", "")+" "+ocr).strip()
+            elif os.environ.get("CINECORE_REQUIRE_OCR") == "1":
+                return False
+    entity = query.get("entity")
+    if query.get("kind") == "photo_celeb" and entity:
+        if __package__:
+            from .face_verify import verify
+        else:
+            from face_verify import verify
+        return verify(path, entity, query.get("era") or "")
+    return True
+
+
 class SigLIPPreFilter:
     def __init__(self, model_id: str = "google/siglip2-so400m-patch14-384") -> None:
+        import torch
+        from transformers import AutoModel, AutoProcessor
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.processor = AutoProcessor.from_pretrained(model_id, local_files_only=True)
         dtype = torch.float16 if self.device == "cuda" else torch.float32
         self.model = AutoModel.from_pretrained(model_id, local_files_only=True, torch_dtype=dtype).to(self.device).eval()
 
-    def rank_candidates(self, cue_text: str, candidates: list[dict], existing_phashes: list[str], top_k: int = 2) -> list[tuple[float, dict, str]]:
-        if not candidates:
+    def rank_candidates(self, cue_text: str, candidates: list[dict], existing_phashes: list[str], top_k: int = 2, query: dict | None = None) -> list[tuple[float, dict, str]]:
+        if not candidates or top_k <= 0:
             return []
         with tempfile.TemporaryDirectory(prefix="cc_prefilter_") as tmpd:
             tmp_path = Path(tmpd)
@@ -487,6 +528,8 @@ class SigLIPPreFilter:
             for i, cand in enumerate(candidates):
                 tp = tmp_path / f"th_{i:02d}.jpg"
                 try:
+                    if _is_watermarked_url(cand.get("hd_url", "")):
+                        continue
                     _download_file(cand["thumb_url"], tp, timeout=12.0)
                     ph = _compute_phash_file(tp)
                     if not ph:
@@ -501,28 +544,22 @@ class SigLIPPreFilter:
             if not valid:
                 return []
 
-            with torch.no_grad():
-                t_inp = self.processor(text=[cue_text[:280]], padding="max_length", truncation=True, return_tensors="pt").to(self.device)
-                t_feat = self.model.get_text_features(**t_inp)
-                if hasattr(t_feat, "pooler_output"):
-                    t_feat = t_feat.pooler_output
-                t_feat = F.normalize(t_feat.float(), p=2, dim=-1)
-
-                imgs = [x[1] for x in valid]
-                i_inp = self.processor(images=imgs, return_tensors="pt").to(self.device)
-                i_feat = self.model.get_image_features(**i_inp)
-                if hasattr(i_feat, "pooler_output"):
-                    i_feat = i_feat.pooler_output
-                i_feat = F.normalize(i_feat.float(), p=2, dim=-1)
-
-                sims = (i_feat @ t_feat.T).squeeze(-1).cpu().tolist()
-                if isinstance(sims, float):
-                    sims = [sims]
-
+            sims = self.score_pil_images(cue_text, [x[1] for x in valid])
             ranked = sorted(zip(sims, [x[0] for x in valid], [x[2] for x in valid]), key=lambda r: -r[0])
             chosen: list[tuple[float, dict, str]] = []
             for sc, cand, ph in ranked:
+                if not math.isfinite(sc) or sc < .085:
+                    continue
                 if any(_phash_hamming(ph, cp) <= 8 for _, _, cp in chosen):
+                    continue
+                full = tmp_path / "candidate.img"
+                try:
+                    _download_file(cand["hd_url"], full, timeout=18)
+                    if not quality_gate(full, cand, query):
+                        continue
+                    cand["_verified_bytes"] = full.read_bytes()
+                except (OSError, RuntimeError, ValueError, ImportError) as exc:
+                    print(f"Candidate not verified: {exc}", file=sys.stderr)
                     continue
                 chosen.append((float(sc), cand, ph))
                 existing_phashes.append(ph)
@@ -533,6 +570,8 @@ class SigLIPPreFilter:
     def score_pil_images(self, cue_text: str, images: list[Image.Image]) -> list[float]:
         if not images:
             return []
+        import torch
+        import torch.nn.functional as F
         with torch.no_grad():
             t_inp = self.processor(text=[cue_text[:280]], padding="max_length", truncation=True, return_tensors="pt").to(self.device)
             t_feat = self.model.get_text_features(**t_inp)
@@ -646,20 +685,21 @@ def inspect_stream_and_clip_best(
     prefilter: SigLIPPreFilter | None,
     dest_mp4: Path,
     slice_sec: int = 12,
-    min_siglip: float = 0.04,
+    min_siglip: float = 0.085,
+    window=None,
 ) -> dict | None:
-    """SOTA Zero-Download Stream Inspection:
+    """Seek inside a subtitle-selected window or sample the full time range sparsely.
     Samples up to 8 lightweight JPEG keyframes in RAM via ffmpeg pipe, scores with SigLIP2,
-    and downloads ONLY a tight precision slice (`slice_sec`) around the highest-scoring moment.
+    and requests a bounded slice (`slice_sec`) around the highest-scoring moment.
     """
     best_ts = 0.0
     best_siglip = 0.0
     sampled_frames = 0
 
-    if duration_s > 20.0 and prefilter is not None and cue_text.strip():
+    if duration_s > 0 and prefilter is not None and cue_text.strip():
         n_pts = min(8, max(4, int(duration_s // 15)))
-        lo = max(2.0, duration_s * 0.08)
-        hi = max(lo + 4.0, duration_s * 0.88)
+        lo, hi = window[:2] if window else (duration_s*.08, duration_s*.88)
+        hi = max(lo, hi-.1)
         timestamps = [lo + (hi - lo) * (i / max(1, n_pts - 1)) for i in range(n_pts)]
         imgs: list[Image.Image] = []
         valid_ts: list[float] = []
@@ -688,11 +728,16 @@ def inspect_stream_and_clip_best(
             best_idx = max(range(len(scores)), key=lambda idx: scores[idx])
             best_ts = float(valid_ts[best_idx])
             best_siglip = float(scores[best_idx])
-            if best_siglip < min_siglip:
+            if not math.isfinite(best_siglip) or best_siglip < min_siglip:
                 return None
 
-    clip_start = max(0.0, best_ts - max(1.0, slice_sec * 0.3)) if sampled_frames > 0 else (min(12.0, duration_s * 0.1) if duration_s > slice_sec + 15 else 0.0)
-    clip_dur = min(float(slice_sec), max(6.0, duration_s - clip_start)) if duration_s > 0 else float(slice_sec)
+    if min_siglip >= 0 and not sampled_frames:
+        return None
+    if not sampled_frames:
+        best_ts = (window[0]+window[1])/2 if window else min(duration_s*.1,12.)
+    clip_start, clip_dur = section(duration_s, best_ts, slice_sec, window)
+    if clip_dur <= 0:
+        return None
 
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
     part = dest_mp4.with_suffix(".tmp.mp4")
@@ -712,6 +757,7 @@ def inspect_stream_and_clip_best(
             part.replace(dest_mp4)
             return {
                 "sampled_frames": sampled_frames,
+                "window": window,
                 "best_ts": round(best_ts, 2),
                 "best_siglip": round(best_siglip, 4),
                 "clip_start": round(clip_start, 2),
@@ -740,7 +786,8 @@ def _resolve_ytdlp_stream(
     url: str,
     cookies_file: Path | None = None,
     cookies_browser: str | None = None,
-) -> tuple[str | None, float, str]:
+    cue_text: str = "",
+) -> tuple[str | None, float, str, tuple | None]:
     import yt_dlp
 
     opts: dict = {
@@ -760,10 +807,12 @@ def _resolve_ytdlp_stream(
         with yt_dlp.YoutubeDL(opts) as ydl:
             meta = ydl.extract_info(url, download=False)
         if not meta:
-            return None, 0.0, ""
-        return meta.get("url"), float(meta.get("duration") or 0), str(meta.get("title") or "")
+            return None, 0.0, "", None
+        duration = float(meta.get("duration") or 0)
+        window = transcript_window(meta, cue_text, duration)
+        return meta.get("url"), duration, str(meta.get("title") or ""), window
     except Exception:
-        return None, 0.0, ""
+        return None, 0.0, "", None
 
 
 def _snipe_url_to_dest(
@@ -777,27 +826,29 @@ def _snipe_url_to_dest(
     cookies_file: Path | None = None,
     cookies_browser: str | None = None,
     direct_mp4: bool = False,
-    min_siglip: float = 0.04,
+    min_siglip: float = 0.085,
 ) -> tuple[Path, dict] | None:
-    hit = cache.lookup(url, slice_sec)
+    cache_key = json.dumps([url, cue_text.strip().casefold(), min_siglip, "transcript-v1"])
+    hit = cache.lookup(cache_key, slice_sec)
     if hit:
         dest_mp4.parent.mkdir(parents=True, exist_ok=True)
         if Path(hit["path"]).resolve() != dest_mp4.resolve():
             shutil.copy2(hit["path"], dest_mp4)
         return dest_mp4, {**hit, "cache_hit": True}
 
+    window = None
     if direct_mp4:
         stream_url = url
         dur_s = _probe_remote_duration_s(url)
     else:
-        stream_url, dur_s, y_title = _resolve_ytdlp_stream(url, cookies_file=cookies_file, cookies_browser=cookies_browser)
+        stream_url, dur_s, y_title, window = _resolve_ytdlp_stream(url, cookies_file=cookies_file, cookies_browser=cookies_browser, cue_text=cue_text)
         if y_title and not title:
             title = y_title
 
     if not stream_url:
         return None
 
-    fid = _safe_id("cache", f"{url}_{slice_sec}")
+    fid = _safe_id("cache", f"{cache_key}_{slice_sec}")
     cached_mp4 = cache.clips_dir / f"{fid}.mp4"
     telem = inspect_stream_and_clip_best(
         stream_url=stream_url,
@@ -806,13 +857,13 @@ def _snipe_url_to_dest(
         prefilter=prefilter,
         dest_mp4=cached_mp4,
         slice_sec=slice_sec,
-        min_siglip=min_siglip,
+        min_siglip=min_siglip, window=window,
     )
     if not telem:
         return None
 
     telem["title"] = title[:80]
-    cache.put(url, slice_sec, cached_mp4, telem)
+    cache.put(cache_key, slice_sec, cached_mp4, telem)
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
     if cached_mp4.resolve() != dest_mp4.resolve():
         shutil.copy2(cached_mp4, dest_mp4)
@@ -869,7 +920,7 @@ def hunt_ytdlp_clip(
                 url = f"https://www.youtube.com/watch?v={ent['id']}"
             title = str(ent.get("title") or "")
             dur = float(ent.get("duration") or 0)
-            if url and not _SPAM_TITLE_RE.search(title) and not (dur and (dur < 10 or dur > 480)):
+            if url and not _SPAM_TITLE_RE.search(title) and not (dur and (dur < 10 or dur > 14400)):
                 candidates.append({"title": title, "url": url, "duration": dur, "source": "yt_search", "direct_mp4": False})
     except Exception:
         pass
@@ -883,7 +934,7 @@ def hunt_ytdlp_clip(
         url = c["url"]
         if url in used_urls or _SPAM_TITLE_RE.search(c.get("title", "")):
             continue
-        fid = _safe_id("vid", url)
+        fid = _safe_id("vid", url + "|" + effective_cue)
         mp4 = dest_dir / f"{fid}.mp4"
         sniped = _snipe_url_to_dest(
             url=url,
@@ -896,33 +947,27 @@ def hunt_ytdlp_clip(
             cookies_file=cookies_file,
             cookies_browser=browser,
             direct_mp4=bool(c.get("direct_mp4", False)),
-            min_siglip=0.03,
+            min_siglip=0.085,
         )
         if sniped:
             _, telem = sniped
             used_urls.add(url)
-            words = [w for w in re.split(r"[^a-z0-9]+", f"{query} {c.get('title','')}".lower()) if len(w) >= 3][:8]
+            video_tags = words(f"{query} {c.get('title','')}".casefold())[:8]
             return [{
                 "id": fid,
                 "title": (telem.get("title") or c.get("title") or query)[:80],
                 "path": str(mp4.resolve()),
                 "phase": "then",
-                "tags": words,
+                "tags": video_tags,
                 "stream_telemetry": telem,
             }]
     return []
 
 
 # ------------------------------------------------------------------ Query Builder & Modes
-def _build_clean_query(topic: str, cue: str, narration: str, is_photo: bool) -> str:
-    raw = re.sub(r"^(Wide exterior shot of|Close-up of|Portrait of|Present day[^:]*:)\s*", "", cue or narration, flags=re.IGNORECASE)
-    stop = {"with", "from", "that", "this", "into", "their", "warm", "cozy", "emotional", "present", "candid", "editorial", "style"}
-    words = [w for w in re.findall(r"[A-Za-z0-9]{3,}", raw) if w.lower() not in stop]
-    twords = [w for w in re.findall(r"[A-Za-z0-9]{3,}", topic)][:3]
-    core = " ".join((twords + words)[:7])
-    if is_photo:
-        return core
-    return f"{core} movie scene"
+def _build_clean_query(topic: str, cue: str, narration: str, is_photo: bool,
+                       search_queries=(), era="", entity="") -> str:
+    return clean_query(topic, cue, narration, is_photo, search_queries, era, entity)
 
 
 def _load_manifest(path: Path, topic: str) -> dict:
@@ -984,14 +1029,18 @@ def mode_hunt_gaps(
     added: list[dict] = []
 
     for prev_sc, node in weak_nodes:
-        cue = node.get("visual_cue") or node.get("narration") or ""
+        cue = node.get("visual_subtext") or node.get("visual_cue") or node.get("narration") or ""
         is_photo = node.get("media_mode") == "photo"
-        q = _build_clean_query(topic, cue, node.get("narration", ""), is_photo)
+        era = node.get("required_phase") or ""
+        queries = node.get("search_queries", [])
+        q = _build_clean_query(topic, cue, node.get("narration", ""), False, queries, era)
 
         # 1. Hunt clean photos via Wikimedia/Wikipedia/Openverse + optional TMDB/Pexels -> SigLIP2 pre-filter
         if is_photo or no_video or prev_sc < 0.055:
-            raw_cands = gather_photo_candidates(q, limit=10)
-            picks = prefilter.rank_candidates(cue or q, raw_cands, existing_phashes, top_k=1)
+            photo_query = select_query(queries, True, era)
+            photo_q = _build_clean_query(topic, cue, node.get("narration", ""), True, queries, era)
+            raw_cands = gather_photo_candidates(photo_q, limit=10)
+            picks = prefilter.rank_candidates(photo_q, raw_cands, existing_phashes, top_k=1, query=photo_query)
             for sc, cand, _ in picks:
                 ext = ".png" if cand["hd_url"].lower().endswith(".png") else ".jpg"
                 sid = _safe_id("hunt_ph", cand["hd_url"])
@@ -999,17 +1048,21 @@ def mode_hunt_gaps(
                     continue
                 dest = (photos_dir / f"{sid}{ext}").resolve()
                 try:
-                    _download_file(cand["hd_url"], dest)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(cand.pop("_verified_bytes"))
                     if str(dest) in existing_paths:
                         continue
-                    tags = [w for w in re.findall(r"[a-z0-9]{3,}", q.lower())][:8]
+                    tags = [w for w in words(photo_q.casefold())][:8]
                     if node.get("required_scope") and node["required_scope"] not in tags:
                         tags.insert(0, node["required_scope"])
                     entry = {
                         "id": sid,
                         "title": cand["title"][:80],
+                        "context_text": cand.get("context_text", ""),
+                        "source_url": cand["hd_url"],
+                        "page_url": cand.get("page_url", ""),
                         "path": str(dest),
-                        "phase": node.get("required_phase") or ("now" if is_photo else "then"),
+                        "phase": era or photo_query.get("era") or ("now" if is_photo else "then"),
                         "tags": tags,
                     }
                     mf["sources"].append(entry)
@@ -1026,7 +1079,7 @@ def mode_hunt_gaps(
                 videos_dir,
                 cookies_file=cookies_file,
                 used_urls=used_yt_urls,
-                cue_text=cue,
+                cue_text=q,
                 prefilter=prefilter,
                 cookies_browser=cookies_browser,
             )
@@ -1082,13 +1135,17 @@ def mode_hunt_topic(
             ext = ".png" if cand["hd_url"].lower().endswith(".png") else ".jpg"
             dest = (media_dir / "photos" / f"{sid}{ext}").resolve()
             try:
-                _download_file(cand["hd_url"], dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(cand.pop("_verified_bytes"))
                 entry = {
                     "id": sid,
                     "title": cand["title"][:80],
+                    "context_text": cand.get("context_text", ""),
+                    "source_url": cand["hd_url"],
+                    "page_url": cand.get("page_url", ""),
                     "path": str(dest),
                     "phase": "now",
-                    "tags": [w for w in re.findall(r"[a-z0-9]{3,}", topic.lower())][:8],
+                    "tags": [w for w in words(topic.casefold())][:8],
                 }
                 mf["sources"].append(entry)
                 existing_paths.add(str(dest))
@@ -1184,7 +1241,7 @@ def mode_ingest_urls(
             continue
 
         is_direct_vid = clean_path.endswith((".mp4", ".mov", ".webm", ".mkv", ".m3u8"))
-        fid = _safe_id("url_vid", f"{url}_{slice_sec}")
+        fid = _safe_id("url_vid", f"{url}_{slice_sec}_{cue_text}")
         mp4 = (media_dir / "videos" / f"{fid}.mp4").resolve()
         sniped = _snipe_url_to_dest(
             url=url,
@@ -1218,25 +1275,16 @@ def mode_ingest_urls(
     return {"urls_requested": len(urls), "added_sources": added}
 
 
-def mode_hunt_bgm(mood: str, out_dir: Path) -> dict:
+def mode_hunt_bgm(mood: str, out_dir: Path, index_path=None, climax_ms=None) -> dict:
+    if __package__:
+        from .music_index import select
+    else:
+        from music_index import select
+    index_path = index_path or os.environ.get("CINECORE_MUSIC_INDEX") or "music_vault/music_vault.json"
+    result = {"mood": mood, "tracks": select(index_path, mood, climax_ms)}
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Only CC0 / Public Domain audio from Archive.org so YouTube never triggers Content ID claims
-    mood_q = {
-        "nostalgic": "piano ambient instrumental cc0",
-        "tense": "cinematic suspense ambient instrumental",
-        "warm": "acoustic guitar gentle instrumental cc0",
-        "neutral": "documentary background instrumental music",
-    }.get(mood.lower(), f"{mood} instrumental music")
-    items = search_archive_org(mood_q, mediatype="audio", limit=3)
-    saved = []
-    for it in items:
-        dest = (out_dir / f"{it['id']}{it['ext']}").resolve()
-        try:
-            _download_file(it["url"], dest, timeout=35.0)
-            saved.append({"title": it["title"], "path": str(dest), "licence": "Archive.org CC0/PD"})
-        except Exception:
-            continue
-    return {"mood": mood, "tracks": saved}
+    (out_dir / "selection.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
 
 
 def main() -> None:
@@ -1262,6 +1310,8 @@ def main() -> None:
     ap.add_argument("--cookies", default="")
     ap.add_argument("--cookies-from-browser", default="")
     ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--music-index", type=Path)
+    ap.add_argument("--climax-ms", type=int)
     args = ap.parse_args()
 
     cookie_path = args.cookies or os.environ.get("CINECORE_YTDLP_COOKIES")
@@ -1304,7 +1354,7 @@ def main() -> None:
             browser,
         )
     else:
-        res = mode_hunt_bgm(args.mood, Path(args.out_dir))
+        res = mode_hunt_bgm(args.mood, Path(args.out_dir), args.music_index, args.climax_ms)
 
     print(json.dumps(res, ensure_ascii=False))
 

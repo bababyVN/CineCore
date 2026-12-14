@@ -18,6 +18,14 @@ pub(super) struct Options {
     out_dir: PathBuf,
     #[arg(long, default_value = "auto")]
     backend: String,
+    /// Review only the hook, drop and weak beats. Auto stays local in this mode.
+    #[arg(long)]
+    targeted: bool,
+    #[arg(long)]
+    model: Option<String>,
+    /// Inspect a finished mix instead of rendering a proxy.
+    #[arg(long)]
+    video: Option<PathBuf>,
     #[arg(long)]
     max_seconds: Option<f64>,
     #[arg(long, default_value_t = true, num_args = 0..=1, default_missing_value = "true")]
@@ -34,24 +42,32 @@ pub(super) fn run(args: Options) -> Result<()> {
         plugins_dir,
         out_dir,
         backend,
+        targeted,
+        model,
+        video,
         max_seconds,
         apply,
     } = args;
     std::fs::create_dir_all(&out_dir)?;
-    let preview_mp4 = out_dir.join("preview_480p.mp4");
+    let render = video.is_none();
+    let preview_mp4 = video.unwrap_or_else(|| out_dir.join("preview_480p.mp4"));
     let audit_before_dir = out_dir.join("audit_before");
     let patches_json = out_dir.join("critic_patches.json");
 
-    run_preview_render(
-        &solved,
-        &vault,
-        &preview_mp4,
-        gfx_plan.as_deref(),
-        15,
-        480,
-        false,
-        max_seconds,
-    )?;
+    if render {
+        run_preview_render(
+            &solved,
+            &vault,
+            &preview_mp4,
+            gfx_plan.as_deref(),
+            15,
+            480,
+            false,
+            max_seconds,
+        )?;
+    } else if !preview_mp4.is_file() {
+        bail!("Missing review video");
+    }
     let (rep_before, _) = run_audit_verb(
         &solved,
         &vault,
@@ -69,8 +85,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         .parent()
         .map(|d| d.join("watch_critic.py"))
         .unwrap_or_else(|| PathBuf::from("workers/watch_critic.py"));
-    let wc_out = Command::new(&py)
-        .arg(&wc_script)
+    let mut wc = Command::new(&py);
+    wc.arg(&wc_script)
         .arg("--video")
         .arg(&preview_mp4)
         .arg("--solved")
@@ -79,8 +95,14 @@ pub(super) fn run(args: Options) -> Result<()> {
         .arg(&audit_json)
         .arg("--out-patches")
         .arg(&patches_json)
-        .args(["--backend", &backend])
-        .output()?;
+        .args(["--backend", &backend]);
+    if targeted {
+        wc.arg("--targeted");
+    }
+    if let Some(id) = model {
+        wc.arg("--model").arg(id);
+    }
+    let wc_out = wc.output()?;
     if !wc_out.status.success() {
         bail!(
             "watch_critic.py failed: {}",

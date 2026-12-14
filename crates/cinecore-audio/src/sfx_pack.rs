@@ -74,6 +74,7 @@ impl SfxKind {
 #[derive(Debug, Clone)]
 pub struct SfxPack {
     pub files: HashMap<SfxKind, PathBuf>,
+    pub gains: HashMap<SfxKind, f64>,
 }
 
 impl SfxPack {
@@ -358,12 +359,55 @@ fn synthesize_sfx_samples(kind: SfxKind) -> Vec<f64> {
     }
 }
 
+#[derive(Deserialize)]
+struct Recording {
+    key: String,
+    file: PathBuf,
+    default_volume: Option<f64>,
+}
+
+fn library() -> Result<HashMap<SfxKind, (PathBuf, f64)>> {
+    use SfxKind::*;
+    let manifest = std::env::var_os("CINECORE_SFX_MANIFEST")
+        .map(PathBuf::from).unwrap_or_else(|| "assets/sfx/manifest.json".into());
+    let mut result = HashMap::new();
+    if !manifest.is_file() { return Ok(result); }
+    let records: Vec<Recording> = serde_json::from_slice(&fs::read(&manifest)?)?;
+    for item in records {
+        let key = item.key.as_str();
+        let kind = match key {
+            "riser" => RiserTension,
+            "impact-bass-1" | "impact-bass-2" | "braaam" => SubBoom,
+            "whoosh-short" => WhooshFast, "whoosh-cinematic" => WhooshDeep,
+            "shutter" => CameraShutter, "paper" | "marker-sweep" => PaperSlide,
+            "click-soft" => PopTick, "pop" => ComedyPop, "chime" | "radar-ping" => CuriosityDing,
+            "ambience" => AmbienceCinemaBed,
+            _ => match SfxKind::ALL.into_iter().find(|k| k.file_stem()==key) {
+                Some(k) => k, None => continue,
+            }
+        };
+        let file = manifest.parent().unwrap_or(Path::new(".")).join(item.file);
+        if file.is_file() {
+            let path = fs::canonicalize(&file)?.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+            result.entry(kind).or_insert((PathBuf::from(path),item.default_volume.unwrap_or(0.35).clamp(0.0,1.0)));
+        }
+    }
+    Ok(result)
+}
+
 /// Resolve user custom SFX files (`<stem>.{wav,mp3,m4a}`) or synthesize clean procedural studio WAVs.
 pub fn ensure_sfx_pack(sfx_dir: &Path) -> Result<SfxPack> {
     fs::create_dir_all(sfx_dir)?;
     let mut files = HashMap::new();
+    let mut gains = HashMap::new();
+    let recordings = library()?;
 
     for kind in SfxKind::ALL {
+        if let Some((path,gain))=recordings.get(&kind) {
+            files.insert(kind,path.clone());
+            gains.insert(kind,*gain);
+            continue;
+        }
         let stem = kind.file_stem();
         let mut custom_found: Option<PathBuf> = None;
         for ext in ["mp3", "m4a", "wav"] {
@@ -384,5 +428,5 @@ pub fn ensure_sfx_pack(sfx_dir: &Path) -> Result<SfxPack> {
         files.insert(kind, path);
     }
 
-    Ok(SfxPack { files })
+    Ok(SfxPack { files, gains })
 }
