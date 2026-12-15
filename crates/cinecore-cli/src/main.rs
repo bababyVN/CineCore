@@ -15,8 +15,9 @@ use cinecore_export::{
     validate_solved_timeline, CapCutExportOptions,
 };
 use cinecore_gfx::{
-    build_motion_gfx_plan, detect_image_focal_point, render_gfx_plan_assets, render_html_to_video,
-    render_template_html, GfxStats, HtmlGfxCue, HtmlRenderOptions, MotionGfxPlan, WordEvent,
+    build_motion_gfx_plan, detect_image_focal_point, render_gfx_plan_assets,
+    render_html_preview_strip, render_html_to_video, render_template_html, GfxStats, HtmlGfxCue,
+    HtmlRenderOptions, MotionGfxPlan, WordEvent,
 };
 use cinecore_hunter::{
     build_virtual_internet_atoms, cdp_sniff_page_media, filter_ram_frames_with_gpu,
@@ -221,6 +222,14 @@ enum Commands {
         master_audio: bool,
         #[arg(long)]
         studio_visuals: bool,
+        #[arg(long, default_value = "")]
+        aspect: String,
+        #[arg(long, default_value = "auto")]
+        theme: String,
+        #[arg(long)]
+        pro_overlays: bool,
+        #[arg(long)]
+        kinetic_captions: bool,
     },
     RenderProof {
         #[arg(long)]
@@ -820,7 +829,7 @@ enum Commands {
         #[arg(long, default_value = "{}")]
         data: String,
         #[arg(long)]
-        out: PathBuf,
+        out: Option<PathBuf>,
         #[arg(long, default_value_t = 1920)]
         width: u32,
         #[arg(long, default_value_t = 1080)]
@@ -831,6 +840,14 @@ enum Commands {
         fps: u32,
         #[arg(long)]
         transparent: bool,
+        #[arg(long, default_value = "16:9")]
+        aspect: String,
+        #[arg(long, default_value = "auto")]
+        theme: String,
+        #[arg(long)]
+        preview_strip: Option<PathBuf>,
+        #[arg(long)]
+        preview_only: bool,
         #[arg(long)]
         gfx_plan: Option<PathBuf>,
         #[arg(long)]
@@ -968,6 +985,14 @@ enum Commands {
         master_audio: bool,
         #[arg(long)]
         studio_visuals: bool,
+        #[arg(long, default_value = "")]
+        aspect: String,
+        #[arg(long, default_value = "auto")]
+        theme: String,
+        #[arg(long)]
+        pro_overlays: bool,
+        #[arg(long)]
+        kinetic_captions: bool,
     },
     /// Autonomous Watch-Listen-Patch loop: render 480p proxy -> audit -> multimodal/local critic -> apply patches -> re-audit
     WatchCritic {
@@ -2901,7 +2926,7 @@ fn main() -> Result<()> {
                 rep.timeline_gaps_ms, rep.repeated_atoms, rep.hero_mismatches, rep.missing_assets
             );
         }
-        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan, separate_quote_stems, master_audio, studio_visuals } => {
+        Commands::ExportCapcut { solved, vault, cartridge, plugin, plugins_dir, draft_name, register_in_capcut, strict, sound_plan, gfx_plan, separate_quote_stems, master_audio, studio_visuals, aspect, theme, pro_overlays, kinetic_captions } => {
             let tl = SolvedTimeline::load(&solved)?;
             let vs = VaultStore::load(&vault)?;
             let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
@@ -2919,6 +2944,10 @@ fn main() -> Result<()> {
                 master_audio,
                 studio_visuals,
                 max_studio_renders: 12,
+                aspect_ratio: aspect,
+                theme,
+                pro_overlays,
+                kinetic_captions,
             };
             let res = export_capcut_v9_studio(
                 &tl,
@@ -4309,11 +4338,27 @@ fn main() -> Result<()> {
             duration,
             fps,
             transparent,
+            aspect,
+            theme,
+            preview_strip,
+            preview_only,
             gfx_plan,
             beat_id,
             start_ms,
             word_events,
         } => {
+            if !preview_only && out.is_none() {
+                bail!("Provide --out <path> (or pass --preview-only --preview-strip <png>)");
+            }
+            let aspect_norm = aspect.trim().to_ascii_lowercase();
+            let (eff_w, eff_h) = if (aspect_norm == "9:16" || aspect_norm == "vertical" || aspect_norm == "shorts")
+                && width == 1920
+                && height == 1080
+            {
+                (1080u32, 1920u32)
+            } else {
+                (width, height)
+            };
             let parsed_word_events: Vec<WordEvent> = if let Some(we_raw) = word_events {
                 let wt = we_raw.trim();
                 if Path::new(wt).is_file() {
@@ -4325,74 +4370,96 @@ fn main() -> Result<()> {
             } else {
                 Vec::new()
             };
+            let html_base_path = out
+                .as_ref()
+                .or(preview_strip.as_ref())
+                .cloned()
+                .unwrap_or_else(|| std::env::temp_dir().join("cinecore_gfx_preview.html"));
             let html_path = if let Some(h) = html {
                 h
             } else if let Some(tpl) = template {
                 let trimmed = data.trim();
-                let data_val: serde_json::Value = if Path::new(trimmed).is_file() {
+                let mut data_val: serde_json::Value = if Path::new(trimmed).is_file() {
                     let raw = std::fs::read_to_string(trimmed)?;
                     serde_json::from_str(raw.trim_start_matches('\u{feff}'))?
                 } else {
                     serde_json::from_str(trimmed)?
                 };
+                if let Some(obj) = data_val.as_object_mut() {
+                    if !obj.contains_key("aspect") && !aspect.trim().is_empty() {
+                        obj.insert("aspect".into(), serde_json::json!(aspect));
+                    }
+                    if !obj.contains_key("theme") && !theme.trim().is_empty() && theme != "auto" {
+                        obj.insert("theme".into(), serde_json::json!(theme));
+                    }
+                }
                 let html_str = render_template_html(&tpl, &data_val, transparent)?;
-                let gen_html = out.with_extension("html");
+                let gen_html = html_base_path.with_extension("html");
                 if let Some(p) = gen_html.parent() {
                     std::fs::create_dir_all(p)?;
                 }
                 std::fs::write(&gen_html, html_str)?;
                 gen_html
             } else {
-                bail!("Provide either --html <path> or --template <stat_bar|timeline|quote_card|comparison|map_route|headline_card|kinetic_metaphor>");
+                bail!("Provide either --html <path> or --template <name>");
             };
 
-            let rep = render_html_to_video(
-                &html_path,
-                &out,
-                &HtmlRenderOptions {
-                    width,
-                    height,
-                    fps,
-                    duration_s: duration,
-                    transparent,
-                    word_events: parsed_word_events,
-                },
-            )?;
-            println!(
-                "HTML5/SVG GFX Rendered -> {} ({}x{} @ {}fps, {} frames, alpha={})",
-                rep.out_path, rep.width, rep.height, rep.fps, rep.frames, rep.transparent
-            );
+            let render_opts = HtmlRenderOptions {
+                width: eff_w,
+                height: eff_h,
+                fps,
+                duration_s: duration,
+                transparent,
+                word_events: parsed_word_events,
+            };
 
-            if let Some(gp_path) = gfx_plan {
-                let mut gp = if gp_path.is_file() {
-                    MotionGfxPlan::load(&gp_path)?
-                } else {
-                    MotionGfxPlan {
-                        project_name: "CineCore5".into(),
-                        punch_ins: Vec::new(),
-                        kinetic_callouts: Vec::new(),
-                        split_screens: Vec::new(),
-                        newspaper_cards: Vec::new(),
-                        html_overlays: Vec::new(),
-                        stats: GfxStats {
-                            total_punch_ins: 0,
-                            total_kinetic_callouts: 0,
-                            total_split_screens: 0,
-                            total_newspaper_cards: 0,
-                            visual_interrupts_per_min: 0.0,
-                        },
-                    }
-                };
-                gp.html_overlays.push(HtmlGfxCue {
-                    beat_id: beat_id.unwrap_or(1),
-                    start_ms,
-                    duration_ms: (duration * 1000.0).round() as u64,
-                    html_path: html_path.to_string_lossy().to_string(),
-                    transparent,
-                    rendered_path: out.to_string_lossy().to_string(),
-                });
-                gp.save(&gp_path)?;
-                println!("Registered HtmlGfxCue -> {}", gp_path.display());
+            if let Some(strip_path) = preview_strip {
+                let srep = render_html_preview_strip(&html_path, &strip_path, &render_opts)?;
+                println!(
+                    "HTML5/SVG GFX Preview Strip -> {} ({}x{}, alpha={})",
+                    srep.out_path, srep.width, srep.height, srep.transparent
+                );
+            }
+
+            if !preview_only {
+                let out_path = out.expect("checked above");
+                let rep = render_html_to_video(&html_path, &out_path, &render_opts)?;
+                println!(
+                    "HTML5/SVG GFX Rendered -> {} ({}x{} @ {}fps, {} frames, alpha={})",
+                    rep.out_path, rep.width, rep.height, rep.fps, rep.frames, rep.transparent
+                );
+
+                if let Some(gp_path) = gfx_plan {
+                    let mut gp = if gp_path.is_file() {
+                        MotionGfxPlan::load(&gp_path)?
+                    } else {
+                        MotionGfxPlan {
+                            project_name: "CineCore9".into(),
+                            punch_ins: Vec::new(),
+                            kinetic_callouts: Vec::new(),
+                            split_screens: Vec::new(),
+                            newspaper_cards: Vec::new(),
+                            html_overlays: Vec::new(),
+                            stats: GfxStats {
+                                total_punch_ins: 0,
+                                total_kinetic_callouts: 0,
+                                total_split_screens: 0,
+                                total_newspaper_cards: 0,
+                                visual_interrupts_per_min: 0.0,
+                            },
+                        }
+                    };
+                    gp.html_overlays.push(HtmlGfxCue {
+                        beat_id: beat_id.unwrap_or(1),
+                        start_ms,
+                        duration_ms: (duration * 1000.0).round() as u64,
+                        html_path: html_path.to_string_lossy().to_string(),
+                        transparent,
+                        rendered_path: out_path.to_string_lossy().to_string(),
+                    });
+                    gp.save(&gp_path)?;
+                    println!("Registered HtmlGfxCue -> {}", gp_path.display());
+                }
             }
         }
         Commands::Cut {
@@ -4905,6 +4972,10 @@ fn main() -> Result<()> {
             separate_quote_stems,
             master_audio,
             studio_visuals,
+            aspect,
+            theme,
+            pro_overlays,
+            kinetic_captions,
         } => {
             std::fs::create_dir_all(&out_dir)?;
             let tl = SolvedTimeline::load(&solved)?;
@@ -4946,6 +5017,10 @@ fn main() -> Result<()> {
                 master_audio,
                 studio_visuals,
                 max_studio_renders: if max_render == 0 { 12 } else { max_render },
+                aspect_ratio: aspect,
+                theme,
+                pro_overlays,
+                kinetic_captions,
             };
             let exp = export_capcut_v9_studio(
                 &tl,

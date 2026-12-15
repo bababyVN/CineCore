@@ -8,7 +8,8 @@ use cinecore_audio::{
 };
 use cinecore_gfx::{
     detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
-    render_html_to_video, render_template_html, HtmlRenderOptions, MotionGfxPlan, PunchInCue,
+    render_html_to_video, render_template_html, resolve_theme_name, HtmlRenderOptions,
+    MotionGfxPlan, PunchInCue, WordEvent,
 };
 use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, SolvedTimeline, SpeedProfile, VaultStore};
 use cinecore_vault::{probe_media, python_gpu_exe, worker_script_path};
@@ -561,6 +562,10 @@ pub struct CapCutExportOptions {
     pub master_audio: bool,
     pub studio_visuals: bool,
     pub max_studio_renders: usize,
+    pub aspect_ratio: String,
+    pub theme: String,
+    pub pro_overlays: bool,
+    pub kinetic_captions: bool,
 }
 
 pub fn export_capcut_v9_full_with_master(
@@ -585,6 +590,7 @@ pub fn export_capcut_v9_full_with_master(
         master_audio,
         studio_visuals: env_studio,
         max_studio_renders: 12,
+        ..Default::default()
     };
     export_capcut_v9_studio(
         tl,
@@ -617,6 +623,21 @@ pub fn export_capcut_v9_studio(
     let separate_quote_stems = opts.separate_quote_stems;
     let master_audio = opts.master_audio;
     let studio_visuals = opts.studio_visuals;
+    let raw_aspect = if !opts.aspect_ratio.trim().is_empty() {
+        opts.aspect_ratio.trim()
+    } else {
+        tl.aspect_ratio.trim()
+    };
+    let is_vertical = matches!(
+        raw_aspect.to_ascii_lowercase().as_str(),
+        "9:16" | "vertical" | "shorts" | "portrait"
+    );
+    let (eff_aspect, canvas_w, canvas_h, canvas_ratio) = if is_vertical {
+        ("9:16", 1080u32, 1920u32, "9:16")
+    } else {
+        ("16:9", 1920u32, 1080u32, "original")
+    };
+    let eff_theme = resolve_theme_name(&json!({ "theme": opts.theme }), Some(&cartridge.name));
     let max_studio_renders = if opts.max_studio_renders == 0 {
         12
     } else {
@@ -725,6 +746,70 @@ pub fn export_capcut_v9_studio(
     let mut color_cache: HashMap<String, String> = HashMap::new();
     let mut studio_renders_used = 0usize;
     let mut pending_sam2_overlays: Vec<(u64, u64, String)> = Vec::new();
+    let pro_overlays_dir = overlays_dir.join("pro_overlays");
+    let mut pending_kinetic_captions: Vec<(u64, u64, String)> = Vec::new();
+    let mut upgraded_l3_beats: HashSet<usize> = HashSet::new();
+    let mut v6_caption_segs: Vec<Value> = Vec::new();
+
+    let render_pro_2d_cached = |tpl: &str,
+                                mut data: Value,
+                                custom_theme: Option<&str>,
+                                dur_ms: u64,
+                                word_events: Vec<WordEvent>,
+                                tag: &str|
+     -> Option<String> {
+        if let Some(obj) = data.as_object_mut() {
+            if !obj.contains_key("aspect") {
+                obj.insert("aspect".into(), json!(eff_aspect));
+            }
+            let th = custom_theme
+                .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
+                .unwrap_or(eff_theme);
+            if !obj.contains_key("theme") {
+                obj.insert("theme".into(), json!(th));
+            }
+        }
+        let key_blob = format!(
+            "{}:{}:{}:{}:{}x{}:{}:{}",
+            tpl,
+            data,
+            dur_ms,
+            eff_aspect,
+            canvas_w,
+            canvas_h,
+            word_events.len(),
+            tag
+        );
+        let kh = stable_hash_str(&key_blob);
+        let out_webm = pro_overlays_dir.join(format!("{tag}_{kh:016x}.webm"));
+        if out_webm.is_file() {
+            return Some(out_webm.to_string_lossy().to_string());
+        }
+        if let Ok(html) = render_template_html(tpl, &data, true) {
+            let _ = fs::create_dir_all(&pro_overlays_dir);
+            let html_p = pro_overlays_dir.join(format!("{tag}_{kh:016x}.html"));
+            if fs::write(&html_p, html).is_ok() {
+                if render_html_to_video(
+                    &html_p,
+                    &out_webm,
+                    &HtmlRenderOptions {
+                        width: canvas_w,
+                        height: canvas_h,
+                        fps: 24,
+                        duration_s: (dur_ms as f64 / 1000.0).clamp(0.8, 20.0),
+                        transparent: true,
+                        word_events,
+                    },
+                )
+                .is_ok()
+                    && out_webm.is_file()
+                {
+                    return Some(out_webm.to_string_lossy().to_string());
+                }
+            }
+        }
+        None
+    };
 
     let mut v1_segs: Vec<Value> = Vec::new();
     let mut v2_grain_segs: Vec<Value> = Vec::new();
@@ -1169,7 +1254,89 @@ pub fn export_capcut_v9_studio(
             }
         }
 
-        if cartridge.show_lower_thirds && !n.lower_third_label.is_empty() && !n.is_section_start {
+        if opts.pro_overlays {
+            for (o_idx, oe) in n.overlay_elements.iter().enumerate() {
+                let st_ms = n.start_ms.saturating_add(oe.start_offset_ms);
+                let du_ms = oe.duration_ms.unwrap_or_else(|| n.duration_ms().saturating_sub(oe.start_offset_ms)).max(600);
+                let we: Vec<WordEvent> = n
+                    .words
+                    .iter()
+                    .map(|w| WordEvent {
+                        word: w.word.clone(),
+                        start_ms: w.start_ms,
+                        end_ms: w.end_ms,
+                    })
+                    .collect();
+                let data_val = if oe.data.is_object() {
+                    oe.data.clone()
+                } else {
+                    json!({})
+                };
+                if let Some(p_webm) = render_pro_2d_cached(
+                    &oe.template,
+                    data_val,
+                    oe.theme.as_deref(),
+                    du_ms,
+                    we,
+                    &format!("b{:03}_oe{}", n.id, o_idx),
+                ) {
+                    pending_sam2_overlays.push((st_ms, du_ms, p_webm));
+                }
+            }
+            if cartridge.show_lower_thirds
+                && !n.lower_third_label.is_empty()
+                && !n.is_section_start
+                && n.overlay_elements.is_empty()
+            {
+                let l3_dur = n.duration_ms().min(3200).max(900);
+                if let Some(l3_webm) = render_pro_2d_cached(
+                    "lower_third_pro",
+                    json!({
+                        "badge": if n.section_title.is_empty() { "BRIEF" } else { n.section_title.as_str() },
+                        "title": n.lower_third_label,
+                        "subtitle": "",
+                    }),
+                    None,
+                    l3_dur,
+                    Vec::new(),
+                    &format!("b{:03}_l3", n.id),
+                ) {
+                    pending_sam2_overlays.push((n.start_ms, l3_dur, l3_webm));
+                    upgraded_l3_beats.insert(n.id);
+                }
+            }
+        }
+
+        if opts.kinetic_captions && !n.narration.trim().is_empty() && !n.channel.eq_ignore_ascii_case("gfx") {
+            let cap_dur = n.duration_ms().max(700);
+            let we: Vec<WordEvent> = n
+                .words
+                .iter()
+                .map(|w| WordEvent {
+                    word: w.word.clone(),
+                    start_ms: w.start_ms,
+                    end_ms: w.end_ms,
+                })
+                .collect();
+            if let Some(cap_webm) = render_pro_2d_cached(
+                "kinetic_caption",
+                json!({
+                    "text": n.narration,
+                }),
+                None,
+                cap_dur,
+                we,
+                &format!("b{:03}_cap", n.id),
+            ) {
+                pending_kinetic_captions.push((n.start_ms, cap_dur, cap_webm));
+            }
+        }
+
+        if cartridge.show_lower_thirds
+            && !n.lower_third_label.is_empty()
+            && !n.is_section_start
+            && !upgraded_l3_beats.contains(&n.id)
+        {
             let tmat = make_text_material(&n.lower_third_label, 6.2, [0.06, 0.06, 0.08], true, 0);
             let tid = tmat["id"].as_str().unwrap().to_string();
             text_mats.push(tmat);
@@ -1268,6 +1435,22 @@ pub fn export_capcut_v9_studio(
         let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
         v5_gfx_segs.push(make_video_segment(&gid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
         prev_v5_end_us = st_us + td;
+    }
+
+    let mut prev_v6_end_us = 0u64;
+    for (st_ms, du_ms, path_str) in &pending_kinetic_captions {
+        if path_str.is_empty() || !Path::new(path_str).is_file() {
+            continue;
+        }
+        let st_us = st_ms * MS_TO_US;
+        if st_us >= total_end_us || st_us < prev_v6_end_us {
+            continue;
+        }
+        let (cid, cdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
+        let td = (du_ms * MS_TO_US).min(cdur_us).min(total_end_us - st_us).max(300_000);
+        let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
+        v6_caption_segs.push(make_video_segment(&cid, st_us, td, 0, td, 0.0, 1.0, 1.0, Vec::new(), refs));
+        prev_v6_end_us = st_us + td;
     }
 
     let mut attach_audio_refs = || -> Vec<String> {
@@ -1603,7 +1786,7 @@ pub fn export_capcut_v9_studio(
         }
     }
 
-    let tracks = vec![
+    let mut tracks = vec![
         json!({ "id": new_id(), "name": "V1_MainFootage", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v1_segs }),
         json!({ "id": new_id(), "name": "V2_FilmGrain", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v2_grain_segs }),
         json!({ "id": new_id(), "name": "V3_Vignette", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v3_vig_segs }),
@@ -1618,6 +1801,9 @@ pub fn export_capcut_v9_studio(
         json!({ "id": new_id(), "name": "V5_MotionGfxOverlay", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v5_gfx_segs }),
         json!({ "id": new_id(), "name": "T3_KineticCallouts", "type": "text", "flag": 0, "attribute": 0, "is_default_name": false, "segments": t3_kinetic_segs }),
     ];
+    if !v6_caption_segs.is_empty() {
+        tracks.push(json!({ "id": new_id(), "name": "V6_KineticCaptions", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v6_caption_segs }));
+    }
 
     let timeline_id = new_uuid_upper();
     let draft_id = new_uuid_upper();
@@ -1648,7 +1834,7 @@ pub fn export_capcut_v9_studio(
             "subtitle_recognition_id": "", "subtitle_sync": true,
             "system_font_list": [], "video_mute": false, "zoom_info_params": null
         },
-        "canvas_config": { "width": 1920, "height": 1080, "ratio": "original" },
+        "canvas_config": { "width": canvas_w, "height": canvas_h, "ratio": canvas_ratio },
         "tracks": tracks,
         "group_container": null,
         "materials": {
@@ -2266,6 +2452,110 @@ mod tests {
             .unwrap();
         assert!(!a3.is_empty(), "Expected diegetic foley cue on A3_TransitionSFX");
         assert!(base.join("overlays").join("foley_pack").join("foley_radar_sonar.wav").is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_v9_vertical_export_pro_overlays_and_kinetic_captions_track() {
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = env::temp_dir().join(format!("cinecore_v9_exp_{uniq}"));
+        fs::create_dir_all(&base).unwrap();
+        let vid = base.join("v.mp4");
+        assert!(Command::new("ffmpeg")
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=navy:s=720x1280:d=3:r=24",
+                "-c:v", "libx264", "-preset", "ultrafast",
+            ])
+            .arg(&vid)
+            .status()
+            .unwrap()
+            .success());
+
+        let atom = MediaAtom {
+            atom_id: "v1".into(),
+            source_id: "v1".into(),
+            source_title: "vertical test".into(),
+            uri: vid.to_string_lossy().to_string(),
+            kind: "video".into(),
+            phase: "now".into(),
+            start_ms: 0,
+            end_ms: 3000,
+            width: 720,
+            height: 1280,
+            shot_size: ShotSize::MS,
+            clean: true,
+            ..Default::default()
+        };
+        let n1 = StoryNode {
+            id: 1,
+            start_ms: 0,
+            end_ms: 1400,
+            narration: "Luật đầu tiên trong thị trấn.".into(),
+            lower_third_label: "QUY TẮC 01".into(),
+            overlay_elements: vec![cinecore_ir::OverlayElementSpec {
+                template: "counter_ticker".into(),
+                data: serde_json::json!({ "label": "SỐ NGƯỜI", "from": 0, "to": 100 }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let tl = SolvedTimeline {
+            project_name: "Shorts916".into(),
+            video_title: "Shorts916".into(),
+            cartridge_name: "top15_docu".into(),
+            aspect_ratio: "9:16".into(),
+            nodes: vec![SolvedNode {
+                node: n1,
+                chosen_atom_id: Some("v1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let vault = VaultStore {
+            topic: "t".into(),
+            model_id: "m".into(),
+            atoms: vec![atom],
+            ..Default::default()
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu"}"#).unwrap();
+        let res = export_capcut_v9_studio(
+            &tl,
+            &vault,
+            &spec,
+            &base.join("overlays"),
+            Some(&base.join("drafts")),
+            Some("Shorts916Draft"),
+            false,
+            true,
+            None,
+            None,
+            &CapCutExportOptions {
+                aspect_ratio: "9:16".into(),
+                theme: "high_energy".into(),
+                pro_overlays: true,
+                kinetic_captions: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let dc: Value = serde_json::from_str(
+            &fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dc["canvas_config"]["width"], 1080);
+        assert_eq!(dc["canvas_config"]["height"], 1920);
+        assert_eq!(dc["canvas_config"]["ratio"], "9:16");
+        let tracks = dc["tracks"].as_array().unwrap();
+        let v5 = tracks.iter().find(|t| t["name"] == "V5_MotionGfxOverlay").unwrap()["segments"]
+            .as_array()
+            .unwrap();
+        let v6 = tracks.iter().find(|t| t["name"] == "V6_KineticCaptions").unwrap()["segments"]
+            .as_array()
+            .unwrap();
+        assert!(!v5.is_empty(), "Expected pro overlay WebM on V5_MotionGfxOverlay");
+        assert!(!v6.is_empty(), "Expected kinetic caption WebM on V6_KineticCaptions");
         let _ = fs::remove_dir_all(&base);
     }
 }

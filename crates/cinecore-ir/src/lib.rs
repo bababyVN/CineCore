@@ -145,6 +145,43 @@ pub enum VisualStrategy {
     IronicContrast,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WordTiming {
+    pub word: String,
+    #[serde(default)]
+    pub start_ms: u64,
+    #[serde(default)]
+    pub end_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverlayElementSpec {
+    pub template: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub start_offset_ms: u64,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default = "default_true")]
+    pub transparent: bool,
+}
+
+impl Default for OverlayElementSpec {
+    fn default() -> Self {
+        Self {
+            template: String::new(),
+            data: serde_json::Value::Null,
+            theme: None,
+            start_offset_ms: 0,
+            duration_ms: None,
+            transparent: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoryNode {
     pub id: usize,
@@ -231,6 +268,10 @@ pub struct StoryNode {
     pub overlay_track_mode: String,
     #[serde(default)]
     pub text_behind_subject: Option<String>,
+    #[serde(default)]
+    pub words: Vec<WordTiming>,
+    #[serde(default)]
+    pub overlay_elements: Vec<OverlayElementSpec>,
 }
 
 impl StoryNode {
@@ -263,6 +304,8 @@ pub struct DirectorBlueprint {
     pub bgm_by_mood: HashMap<String, String>,
     #[serde(default)]
     pub language: String,
+    #[serde(default)]
+    pub aspect_ratio: String,
     pub nodes: Vec<StoryNode>,
 }
 
@@ -561,6 +604,8 @@ pub struct SolvedTimeline {
     pub bgm_by_mood: HashMap<String, String>,
     #[serde(default = "default_watermark")]
     pub watermark_label: String,
+    #[serde(default)]
+    pub aspect_ratio: String,
     pub nodes: Vec<SolvedNode>,
 }
 

@@ -1060,6 +1060,7 @@ pub fn solve_sequence(
         bgm_path: bp.bgm_path.clone(),
         bgm_by_mood: bp.bgm_by_mood.clone(),
         watermark_label: bp.watermark_label.clone(),
+        aspect_ratio: bp.aspect_ratio.clone(),
         nodes: solved_nodes,
     })
 }

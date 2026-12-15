@@ -1,15 +1,17 @@
 pub mod html_renderer;
 pub mod keyframes;
 pub mod planner;
+pub mod pro_overlays;
 pub mod renderer;
 pub mod saliency;
 pub mod templates;
 
 pub use html_renderer::{
-    decode_base64, render_html_to_video, resolve_chrome_bin, HtmlRenderOptions, HtmlRenderReport,
-    WordEvent,
+    decode_base64, render_html_preview_strip, render_html_to_video, resolve_chrome_bin,
+    HtmlRenderOptions, HtmlRenderReport, WordEvent,
 };
 pub use keyframes::{make_punch_in_keyframes, make_smart_ken_burns_keyframes};
+pub use pro_overlays::resolve_theme_name;
 pub use planner::{
     build_motion_gfx_plan, GfxStats, HtmlGfxCue, KineticCallout, MotionGfxPlan, NewspaperCardCue,
     PunchInCue, SplitScreenCue,

@@ -375,19 +375,21 @@ fn to_file_url(path: &Path) -> Result<String> {
     }
 }
 
-/// Pure-Rust Headless Chrome CDP -> FFmpeg image2pipe renderer for deterministic HTML5/SVG 1080p60 motion graphics.
-pub fn render_html_to_video(
-    html_path: &Path,
-    out_path: &Path,
-    opts: &HtmlRenderOptions,
-) -> Result<HtmlRenderReport> {
+struct CdpSession {
+    _guard: ChromeGuard,
+    ws: TcpStream,
+    msg_id: u64,
+    width: u32,
+    height: u32,
+    fps: u32,
+    dur_s: f64,
+    total_frames: usize,
+}
+
+fn open_cdp_session(html_path: &Path, opts: &HtmlRenderOptions) -> Result<CdpSession> {
     if !html_path.is_file() {
         bail!("HTML scene file missing: {}", html_path.display());
     }
-    if let Some(p) = out_path.parent() {
-        fs::create_dir_all(p)?;
-    }
-
     let w = opts.width.clamp(320, 3840);
     let h = opts.height.clamp(240, 2160);
     let fps = opts.fps.clamp(1, 60);
@@ -424,7 +426,7 @@ pub fn render_html_to_video(
     let child = chrome_cmd.spawn().with_context(|| {
         format!("Failed to launch Headless Chrome: {}", chrome_bin.display())
     })?;
-    let _guard = ChromeGuard {
+    let guard = ChromeGuard {
         child,
         user_data_dir,
     };
@@ -459,7 +461,6 @@ pub fn render_html_to_video(
     let url = to_file_url(html_path)?;
     cdp_call(&mut ws, &mut msg_id, "Page.navigate", json!({ "url": url }))?;
 
-    // Wait for DOM load & fonts ready
     for _ in 0..50 {
         let r = cdp_call(
             &mut ws,
@@ -496,6 +497,142 @@ pub fn render_html_to_video(
             "returnByValue": true
         }),
     );
+
+    Ok(CdpSession {
+        _guard: guard,
+        ws,
+        msg_id,
+        width: w,
+        height: h,
+        fps,
+        dur_s,
+        total_frames,
+    })
+}
+
+fn capture_cdp_frame_png(
+    sess: &mut CdpSession,
+    t_sec: f64,
+    progress: f64,
+    idx: usize,
+    total_frames: usize,
+) -> Result<Vec<u8>> {
+    let t_ms = t_sec * 1000.0;
+    let step_js = format!(
+        "(async () => {{\
+           const tMs = {t_ms:.4}, tSec = {t_sec:.6}, p = {progress:.6};\
+           for (const a of document.getAnimations()) {{ a.pause(); a.currentTime = tMs; }}\
+           if (typeof window.renderFrame === 'function') {{ await window.renderFrame(tSec, p, {idx}, {total_frames}, window.__CINECORE_WORD_EVENTS__ || []); }}\
+           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
+           return true;\
+         }})()"
+    );
+    cdp_call(
+        &mut sess.ws,
+        &mut sess.msg_id,
+        "Runtime.evaluate",
+        json!({
+            "expression": step_js,
+            "awaitPromise": true,
+            "returnByValue": true
+        }),
+    )?;
+    let shot = cdp_call(
+        &mut sess.ws,
+        &mut sess.msg_id,
+        "Page.captureScreenshot",
+        json!({ "format": "png", "fromSurface": true }),
+    )?;
+    let b64 = shot["data"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Missing screenshot data from Chrome CDP"))?;
+    decode_base64(b64)
+}
+
+/// Render a fast 3-frame `[Start 15% | Mid 55% | End 88%]` visual QC strip PNG via Chrome CDP (~1-2s).
+pub fn render_html_preview_strip(
+    html_path: &Path,
+    out_png: &Path,
+    opts: &HtmlRenderOptions,
+) -> Result<HtmlRenderReport> {
+    if let Some(p) = out_png.parent() {
+        fs::create_dir_all(p)?;
+    }
+    let mut sess = open_cdp_session(html_path, opts)?;
+    let sample_ps = [0.15f64, 0.55f64, 0.88f64];
+    let uniq = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let scratch = env::temp_dir().join(format!("cinecore_strip_{uniq}"));
+    fs::create_dir_all(&scratch)?;
+
+    let total_f = sess.total_frames;
+    let dur_s = sess.dur_s;
+    let mut frame_paths = Vec::with_capacity(3);
+    for (k, p) in sample_ps.iter().enumerate() {
+        let t_sec = dur_s * *p;
+        let idx = ((total_f.saturating_sub(1)) as f64 * *p).round() as usize;
+        let png = capture_cdp_frame_png(&mut sess, t_sec, *p, idx, total_f)?;
+        let fp = scratch.join(format!("f{k}.png"));
+        fs::write(&fp, png)?;
+        frame_paths.push(fp);
+    }
+
+    let strip_w = if sess.height > sess.width { 1200 } else { 1920 };
+    let filter = if opts.transparent {
+        format!(
+            "[0:v][1:v][2:v]hstack=inputs=3,scale={strip_w}:-2:flags=lanczos[fg];\
+             color=c=#0f172a:s=64x64:d=1[bg0];\
+             [bg0][fg]scale2ref[bg][fgr];\
+             [bg]drawgrid=width=28:height=28:color=#1e293b@0.9:t=1[grid];\
+             [grid][fgr]overlay=0:0:shortest=1"
+        )
+    } else {
+        format!("[0:v][1:v][2:v]hstack=inputs=3,scale={strip_w}:-2:flags=lanczos")
+    };
+
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&frame_paths[0])
+        .arg("-i")
+        .arg(&frame_paths[1])
+        .arg("-i")
+        .arg(&frame_paths[2])
+        .args(["-filter_complex", &filter, "-frames:v", "1"])
+        .arg(out_png)
+        .output()
+        .context("Failed to spawn ffmpeg for 3-frame preview strip")?;
+    let _ = fs::remove_dir_all(&scratch);
+    if !out.status.success() {
+        bail!(
+            "FFmpeg 3-frame strip failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    Ok(HtmlRenderReport {
+        out_path: out_png.to_string_lossy().to_string(),
+        width: sess.width,
+        height: sess.height,
+        fps: sess.fps,
+        frames: 3,
+        transparent: opts.transparent,
+    })
+}
+
+/// Pure-Rust Headless Chrome CDP -> FFmpeg image2pipe renderer for deterministic HTML5/SVG 1080p60 motion graphics.
+pub fn render_html_to_video(
+    html_path: &Path,
+    out_path: &Path,
+    opts: &HtmlRenderOptions,
+) -> Result<HtmlRenderReport> {
+    if let Some(p) = out_path.parent() {
+        fs::create_dir_all(p)?;
+    }
+
+    let mut sess = open_cdp_session(html_path, opts)?;
+    let w = sess.width;
+    let h = sess.height;
+    let fps = sess.fps;
+    let total_frames = sess.total_frames;
 
     let mut ff_cmd = Command::new("ffmpeg");
     ff_cmd.args([
@@ -558,43 +695,13 @@ pub fn render_html_to_video(
 
     for idx in 0..total_frames {
         let t_sec = idx as f64 / fps as f64;
-        let t_ms = t_sec * 1000.0;
         let progress = if total_frames > 1 {
             idx as f64 / (total_frames - 1) as f64
         } else {
             1.0
         };
 
-        let step_js = format!(
-            "(async () => {{\
-               const tMs = {t_ms:.4}, tSec = {t_sec:.6}, p = {progress:.6};\
-               for (const a of document.getAnimations()) {{ a.pause(); a.currentTime = tMs; }}\
-               if (typeof window.renderFrame === 'function') {{ await window.renderFrame(tSec, p, {idx}, {total_frames}, window.__CINECORE_WORD_EVENTS__ || []); }}\
-               await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
-               return true;\
-             }})()"
-        );
-        cdp_call(
-            &mut ws,
-            &mut msg_id,
-            "Runtime.evaluate",
-            json!({
-                "expression": step_js,
-                "awaitPromise": true,
-                "returnByValue": true
-            }),
-        )?;
-
-        let shot = cdp_call(
-            &mut ws,
-            &mut msg_id,
-            "Page.captureScreenshot",
-            json!({ "format": "png", "fromSurface": true }),
-        )?;
-        let b64 = shot["data"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Missing screenshot data from Chrome CDP"))?;
-        let png_bytes = decode_base64(b64)?;
+        let png_bytes = capture_cdp_frame_png(&mut sess, t_sec, progress, idx, total_frames)?;
         ff_stdin.write_all(&png_bytes)?;
     }
 

@@ -100,8 +100,26 @@ pub fn render_template_html(
         }
         "split_diptych" | "diptych" => Ok(build_split_diptych_html(data, bg_css)),
         "tracked_callout" | "callout" => Ok(build_tracked_callout_html(data, bg_css)),
+        "kinetic_caption" | "caption" | "subtitles" => {
+            Ok(crate::pro_overlays::build_kinetic_caption_html(data, bg_css))
+        }
+        "lower_third_pro" | "lower_third" | "l3" => {
+            Ok(crate::pro_overlays::build_lower_third_pro_html(data, bg_css))
+        }
+        "svg_annotator" | "annotator" | "arrow" | "circle_callout" => {
+            Ok(crate::pro_overlays::build_svg_annotator_html(data, bg_css))
+        }
+        "highlighter_doc" | "doc_highlight" | "news_highlight" => {
+            Ok(crate::pro_overlays::build_highlighter_doc_html(data, bg_css))
+        }
+        "counter_ticker" | "counter" | "metric_hud" => {
+            Ok(crate::pro_overlays::build_counter_ticker_html(data, bg_css))
+        }
+        "chat_social_card" | "chat_card" | "social_card" | "notification" => {
+            Ok(crate::pro_overlays::build_chat_social_card_html(data, bg_css))
+        }
         other => bail!(
-            "Unknown HTML GFX template '{other}'. Expected: stat_bar | timeline | quote_card | comparison | map_route | headline_card | kinetic_metaphor | parallax_25d | archival_frame | split_diptych | tracked_callout"
+            "Unknown HTML GFX template '{other}'. Expected: stat_bar | timeline | quote_card | comparison | map_route | headline_card | kinetic_metaphor | parallax_25d | archival_frame | split_diptych | tracked_callout | kinetic_caption | lower_third_pro | svg_annotator | highlighter_doc | counter_ticker | chat_social_card"
         ),
     }
 }
@@ -1621,5 +1639,99 @@ mod tests {
         assert!(html.contains("RADAR ECHO"));
         assert!(html.contains("background: transparent;"));
         assert!(html.contains("cTL"));
+    }
+
+    #[test]
+    fn test_v9_pro_2d_overlays_themes_and_aspects() {
+        for theme in ["editorial_dark", "paper_archive", "high_energy"] {
+            for aspect in ["16:9", "9:16"] {
+                let cap = render_template_html(
+                    "kinetic_caption",
+                    &serde_json::json!({
+                        "theme": theme,
+                        "aspect": aspect,
+                        "style": "pop_highlight",
+                        "text": "Tín hiệu radar biến mất trên Biển Đông"
+                    }),
+                    true,
+                )
+                .unwrap();
+                assert!(cap.contains("window.renderFrame"));
+                assert!(cap.contains("Biển Đông"));
+                assert!(cap.contains("background: transparent;"));
+
+                let l3 = render_template_html(
+                    "lower_third_pro",
+                    &serde_json::json!({
+                        "theme": theme,
+                        "aspect": aspect,
+                        "badge": "CHƯƠNG 1",
+                        "title": "ĐÊM ĐỊNH MỆNH",
+                        "subtitle": "Kuala Lumpur • 00:41 AM"
+                    }),
+                    true,
+                )
+                .unwrap();
+                assert!(l3.contains("ĐÊM ĐỊNH MỆNH"));
+
+                let ann = render_template_html(
+                    "svg_annotator",
+                    &serde_json::json!({
+                        "theme": theme,
+                        "aspect": aspect,
+                        "shapes": [{ "kind": "circle", "x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2, "label": "VỊ TRÍ CUỐI" }]
+                    }),
+                    true,
+                )
+                .unwrap();
+                assert!(ann.contains("VỊ TRÍ CUỐI"));
+                assert!(ann.contains("stroke-dashoffset"));
+
+                let doc = render_template_html(
+                    "highlighter_doc",
+                    &serde_json::json!({
+                        "theme": theme,
+                        "aspect": aspect,
+                        "headline": "Báo cáo mật",
+                        "excerpt": "Dữ liệu vệ tinh Inmarsat ghi nhận tín hiệu bắt tay cuối cùng.",
+                        "highlight": "tín hiệu bắt tay cuối cùng",
+                        "stamp": "VERIFIED"
+                    }),
+                    true,
+                )
+                .unwrap();
+                assert!(doc.contains("hlMark"));
+                assert!(doc.contains("VERIFIED"));
+
+                let cnt = render_template_html(
+                    "counter_ticker",
+                    &serde_json::json!({
+                        "theme": theme,
+                        "aspect": aspect,
+                        "label": "ĐỘ SÂU ĐÁY BIỂN",
+                        "from": 0,
+                        "to": 4500,
+                        "suffix": "m",
+                        "delta": "+4.5 KM"
+                    }),
+                    true,
+                )
+                .unwrap();
+                assert!(cnt.contains("ĐỘ SÂU ĐÁY BIỂN"));
+                assert!(cnt.contains("+4.5 KM"));
+
+                let chat = render_template_html(
+                    "chat_social_card",
+                    &serde_json::json!({
+                        "theme": theme,
+                        "aspect": aspect,
+                        "variant": "chat"
+                    }),
+                    true,
+                )
+                .unwrap();
+                assert!(chat.contains("MH370 Cockpit"));
+            }
+        }
     }
 }
