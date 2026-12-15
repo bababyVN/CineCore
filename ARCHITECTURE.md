@@ -1,6 +1,6 @@
-# Kiến trúc Hệ thống CineCore v0.5.1-alpha (LLM-Readable Architecture Guide)
+# Kiến trúc Hệ thống CineCore v9.0 (LLM-Readable Architecture Guide)
 
-Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v0.5.1-alpha**, được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)** điều khiển hệ thống qua CLI.
+Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v9.0** (gồm **CLI hợp nhất + MCP Server 13 tools**), được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)**.
 
 ---
 
@@ -232,30 +232,29 @@ $env:CINECORE_YTDLP_COOKIES = "C:\path\to\www.youtube.com_cookies.txt" # nếu d
 python workers\deep_analyze.py --mode transcribe-srt --input voice.mp3 --output projects\demo\script.srt
 .\target\release\cinecore.exe init --project-dir projects\demo --topic "<Chủ đề>" --title "<Tiêu đề>" --plugin top15_docu --srt projects\demo\script.srt --voice voice.mp3
 
-# 2. Thu thập nguồn Internet (zero-key + Mixkit + CDP Network Sniffer + SearXNG optional)
-.\target\release\cinecore.exe hunt-v3 --blueprint projects\demo\blueprint.json --materialize --manifest projects\demo\sources.json --media-dir projects\demo\hunted_media --max-videos 3 --max-photos 2 --out-index projects\demo\hunt.json
-.\target\release\cinecore.exe cdp-sniff --url "https://mixkit.co/free-stock-video/discover/ocean/" --timeout 12
+# 2. Thu thập nguồn Internet + trích bài báo (`extract-web` + `hunt-v3` Smart Seek & Face Gate)
+.\target\release\cinecore.exe extract-web --url "https://..." --out projects\demo\article.json
+.\target\release\cinecore.exe hunt-v3 --blueprint projects\demo\blueprint.json --article-index projects\demo\article.json --materialize --manifest projects\demo\sources.json --media-dir projects\demo\hunted_media --max-videos 3 --max-photos 2 --out-index projects\demo\hunt.json
 
-# 3. Render HTML5 GFX cho các beat đồ họa (lấy start_ms & duration từ blueprint.json)
-.\target\release\cinecore.exe gfx --template map_route --data '<json>' --out projects\demo\gfx\b05.mp4 --duration 4.2 --gfx-plan projects\demo\gfx_plan.json --beat-id 5 --start-ms 13500
+# 3. Render HTML5 GFX / Pro Overlays (16:9 hoặc 9:16, kiểm tra nhanh --preview-strip trước khi xuất)
+.\target\release\cinecore.exe gfx --template highlighter_doc --data '<json>' --aspect 16:9 --theme editorial_dark --preview-strip projects\demo\gfx\b05_preview.png --preview-only
+.\target\release\cinecore.exe gfx --template map_route --data '<json>' --out projects\demo\gfx\b05.mp4 --aspect 16:9 --theme auto --duration 4.2 --gfx-plan projects\demo\gfx_plan.json --beat-id 5 --start-ms 13500
 
-# 4. Ingest -> GroundingDINO Object Telemetry -> Story Bible -> Unified Context Graph -> Global Vault
+# 4. Ingest tự đóng mạch (scdet <=16s + story_embedding + scene_card) -> Object Telemetry -> Story Bible
 .\target\release\cinecore.exe vault-ingest --manifest projects\demo\sources.json --vault-dir projects\demo\vault
 .\target\release\cinecore.exe detect-objects --vault projects\demo\vault\vault.json
 .\target\release\cinecore.exe understand --vault projects\demo\vault\vault.json --out-bible projects\demo\story_bible.json
-.\target\release\cinecore.exe graph-index --vault projects\demo\vault\vault.json
 .\target\release\cinecore.exe global-sync --vault projects\demo\vault\vault.json
 
-# 5. Pha 1 (3-Vector Recall) -> EditPack -> Pha 2 (LLM xem batch_XX_sheet.jpg + viết lock.json) -> Cut cuối
-.\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --out projects\demo\solved_stage1.json
-.\target\release\cinecore.exe edit-pack --solved projects\demo\solved_stage1.json --vault projects\demo\vault\vault.json --out-dir projects\demo\edit_packs --smart
-# (LLM đọc batch_XX_sheet.jpg + batch_XX_brief.md -> xuất lock.json)
+# 5. Pha 1 (3-Vector Recall + Top-5 Diverse Rerank Sheet + Auto-Pace + Cut-on-Action Refine)
+.\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --rerank none --auto-pace --refine-cuts --out projects\demo\solved_stage1.json
+# (LLM đọc rerank_sheets\rerank_batch_01.jpg hoặc gọi MCP cinecore_rerank_sheets -> lock.json)
 .\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --lock projects\demo\lock.json --materialize-dir projects\demo\media --out projects\demo\solved.json
 
-# 6. Watch-Listen-Patch Tự động (1 lệnh) -> Export CapCut Studio Complete
-.\target\release\cinecore.exe watch-critic --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --blueprint projects\demo\blueprint.json --gfx-plan projects\demo\gfx_plan.json --plugin top15_docu --out-dir projects\demo\watch_critic --backend auto --apply
+# 6. Watch-Listen-Patch (auto / gemini / openai gpt-6.3-astra / ollama) -> Export CapCut v9.0
+.\target\release\cinecore.exe watch-critic --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --blueprint projects\demo\blueprint.json --gfx-plan projects\demo\gfx_plan.json --plugin top15_docu --out-dir projects\demo\watch_critic --backend openai --apply
 Get-Process CapCut -ErrorAction SilentlyContinue | Stop-Process -Force
-.\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --draft-name My_Project --separate-quote-stems --master-audio --studio-visuals --register-in-capcut
+.\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --aspect 16:9 --theme auto --pro-overlays --master-look cinematic_warm --separate-quote-stems --master-audio --studio-visuals --register-in-capcut
 ```
 
 ### Các Bẫy Kỹ thuật & Quy tắc Bắt buộc Tránh

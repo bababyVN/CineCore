@@ -39,7 +39,7 @@ def valid_patches(raw, selected):
             ):
                 continue
             patch.update(strategy=strategy, visual_cue=cue.strip()[:200])
-        elif op == "shift_gfx_cue":
+        elif op == "shift_gfx_cue" or op == "refine_cut":
             delta = entry.get("delta_ms")
             if type(delta) is not int or not (0 < abs(delta) <= 500):
                 continue

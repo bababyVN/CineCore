@@ -59,18 +59,45 @@ pub(super) fn run(args: Options) -> Result<()> {
         let dst = out_blueprint.as_ref().unwrap_or(src_p);
         bp.save(dst)?;
     }
+    let mut missing_dest: Option<PathBuf> = None;
     if let (Some(tl), Some(src_p)) = (tl_opt.as_ref(), solved.as_ref()) {
         let dst = out_solved.as_ref().unwrap_or(src_p);
         tl.save(dst)?;
+        missing_dest = Some(dst.with_file_name("missing_beats.json"));
     }
     if let (Some(gp), Some(src_p)) = (gp_opt.as_ref(), gfx_plan.as_ref()) {
         let dst = out_gfx_plan.as_ref().unwrap_or(src_p);
         gp.save(dst)?;
     }
+    if !report.missing_beats.is_empty() {
+        let missing_p = missing_dest.unwrap_or_else(|| patches.with_file_name("missing_beats.json"));
+        let json = serde_json::to_string_pretty(&report.missing_beats)?;
+        std::fs::write(&missing_p, json)?;
+        println!(
+            "MissingBeats flagged for refill ({}) -> {}",
+            report.missing_beats.len(),
+            missing_p.display()
+        );
+    }
     println!(
-        "ApplyPatches Complete | total={} applied={} skipped={}",
-        report.total_ops, report.applied, report.skipped
+        "ApplyPatches Complete | total={} applied={} skipped={} missing_beats={}",
+        report.total_ops,
+        report.applied,
+        report.skipped,
+        report.missing_beats.len()
     );
+    for &beat_id in &report.missing_beats {
+        if let Some(tl) = tl_opt.as_ref() {
+            if let Some(sn) = tl.nodes.iter().find(|sn| sn.node.id == beat_id) {
+                println!(
+                    "  * REFILL beat={} rejected={:?} query={:?}",
+                    beat_id, sn.chosen_atom_id, sn.node.visual_cue
+                );
+                continue;
+            }
+        }
+        println!("  * REFILL beat={beat_id}");
+    }
     for note in &report.notes {
         println!("  - {note}");
     }

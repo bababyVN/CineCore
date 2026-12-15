@@ -36,6 +36,12 @@ pub enum CriticPatchOp {
         #[serde(default)]
         reason: String,
     },
+    RefineCut {
+        beat: usize,
+        delta_ms: i64,
+        #[serde(default)]
+        reason: String,
+    },
     SetVisualStrategy {
         beat: usize,
         strategy: VisualStrategy,
@@ -53,6 +59,8 @@ pub struct PatchApplyReport {
     pub total_ops: usize,
     pub applied: usize,
     pub skipped: usize,
+    #[serde(default)]
+    pub missing_beats: Vec<usize>,
     pub notes: Vec<String>,
 }
 
@@ -266,15 +274,21 @@ pub fn apply_critic_patches(
 
                 if let Some(new_id) = next_atom {
                     sn.chosen_atom_id = Some(new_id.clone());
+                    sn.needs_refill = false;
                     report.applied += 1;
                     report.notes.push(format!(
                         "reject_and_reswap beat {}: {} -> {} ({})",
                         beat, prev_atom, new_id, reason
                     ));
                 } else {
+                    sn.needs_refill = true;
+                    sn.refill_reason = format!("critic_rejected: {reason}");
+                    if !report.missing_beats.contains(beat) {
+                        report.missing_beats.push(*beat);
+                    }
                     report.skipped += 1;
                     report.notes.push(format!(
-                        "SKIP reject_and_reswap beat {}: no valid alternate candidate",
+                        "MISSING reject_and_reswap beat {}: flagged needs_refill (no valid alternate candidate)",
                         beat
                     ));
                 }
@@ -335,6 +349,40 @@ pub fn apply_critic_patches(
                         beat
                     ));
                 }
+            }
+            CriticPatchOp::RefineCut {
+                beat,
+                delta_ms,
+                reason,
+            } => {
+                let Some(tl) = solved.as_deref_mut() else {
+                    report.skipped += 1;
+                    report.notes.push(format!("SKIP refine_cut beat {}: no SolvedTimeline", beat));
+                    continue;
+                };
+                let Some(sn) = tl.nodes.iter_mut().find(|sn| sn.node.id == *beat) else {
+                    report.skipped += 1;
+                    report.notes.push(format!("SKIP refine_cut: beat {} not found", beat));
+                    continue;
+                };
+                let clamp_delta = (*delta_ms).clamp(-160, 160);
+                let max_off = sn
+                    .chosen_atom_id
+                    .as_deref()
+                    .and_then(|aid| vault.and_then(|v| v.atoms.iter().find(|a| a.atom_id == aid)))
+                    .map(|a| a.duration_ms().saturating_sub(sn.node.duration_ms()))
+                    .unwrap_or(500);
+                let new_off = if clamp_delta >= 0 {
+                    sn.best_in_offset_ms.saturating_add(clamp_delta as u64).min(max_off)
+                } else {
+                    sn.best_in_offset_ms.saturating_sub(clamp_delta.unsigned_abs())
+                };
+                sn.best_in_offset_ms = new_off;
+                report.applied += 1;
+                report.notes.push(format!(
+                    "refine_cut beat {} {:+}ms -> in_offset={}ms ({})",
+                    beat, clamp_delta, new_off, reason
+                ));
             }
             CriticPatchOp::SetVisualStrategy {
                 beat,

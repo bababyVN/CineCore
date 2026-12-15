@@ -144,7 +144,7 @@ fn extract_json3_url_from_track_arr(arr: &[Value]) -> Option<&str> {
         .and_then(|u| u.as_str())
 }
 
-fn fetch_transcript_from_entry(entry: &Value) -> Vec<TranscriptLine> {
+pub(crate) fn fetch_transcript_from_entry(entry: &Value) -> Vec<TranscriptLine> {
     let prio_langs = ["en", "vi", "zh-Hans", "zh-Hant", "zh-CN", "zh", "ja", "ko", "fr", "es"];
     for root_key in ["subtitles", "automatic_captions"] {
         let Some(obj) = entry.get(root_key).and_then(|v| v.as_object()) else {
@@ -1194,6 +1194,43 @@ pub fn resolve_remote_stream_for_scdet(url: &str) -> Result<(String, f64)> {
         .filter(|d| *d > 1.0)
         .unwrap_or_else(|| ffprobe_remote_duration_s(&stream_url));
     Ok((stream_url, dur_s))
+}
+
+/// Fetch lightweight yt-dlp single-entry JSON metadata (chapters, subtitles, duration, direct stream) with 0 MB video downloaded.
+pub fn fetch_youtube_entry_metadata(url: &str) -> Result<Value> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        bail!("Expected http(s) URL for fetch_youtube_entry_metadata");
+    }
+    let ytdlp = resolve_ytdlp_bin();
+    let mut cmd = Command::new(&ytdlp);
+    append_ytdlp_auth_args(&mut cmd, true);
+    cmd.args([
+        "--dump-single-json",
+        "--skip-download",
+        "--no-warnings",
+        "--no-playlist",
+        trimmed,
+    ]);
+    let output = run_command_with_timeout(&mut cmd, Duration::from_secs(30))?;
+    if !output.status.success() {
+        bail!(
+            "yt-dlp metadata fetch failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let root: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(root
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .and_then(|arr| arr.first())
+        .cloned()
+        .unwrap_or(root))
+}
+
+/// Resolve direct best-effort stream URL from a yt-dlp entry JSON object.
+pub(crate) fn pick_stream_url_from_entry(entry: &Value) -> Option<String> {
+    pick_lightweight_remote_stream_url(entry)
 }
 
 /// Universal 0-MB Internet Video Virtual Ingest: routes YouTube/search queries to storyboard sprites

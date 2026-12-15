@@ -159,12 +159,32 @@ def select(index_file, mood, climax_ms=None, limit=3):
     return available[:limit]
 
 
+def index_single_track(track_path: Path, output: Path, use_librosa=False):
+    track_path = track_path.resolve(strict=True)
+    if track_path.suffix.lower() not in AUDIO:
+        raise ValueError(f"Unsupported audio format: {track_path}")
+    pcm = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(track_path), "-vn", "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"],
+        capture_output=True, check=True, timeout=180
+    ).stdout
+    t = structure(np.frombuffer(pcm, dtype="<f4"), use_librosa=use_librosa)
+    uid = hashlib.sha256(str(track_path).encode()).hexdigest()[:16]
+    t.update(track_id=uid, path=str(track_path), mood=track_path.parent.name or "neutral")
+    save(output, t)
+    return t
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--librosa", action="store_true", help="Use librosa for beat tracking")
     options = parser.parse_args()
+    if options.folder.is_file():
+        out_p = options.out or options.folder.with_suffix(".audiomap.json")
+        res = index_single_track(options.folder, out_p, options.librosa)
+        print(json.dumps({"audiomap": str(out_p), "duration_ms": res["duration_ms"], "bpm": res["bpm"]}, ensure_ascii=False))
+        raise SystemExit(0)
     result = index(options.folder, options.out or options.folder / "music_vault.json", options.librosa)
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1 if result["errors"] or not result["tracks"] else 0)

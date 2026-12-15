@@ -42,6 +42,11 @@ pub(super) fn composite_subject(
         if mode_fx == "callout" {
             if !track_json.is_file() {
                 let mut cmd = Command::new(&py_exe);
+                if let Ok(hf) = env::var("HF_HOME") {
+                    cmd.env("HF_HOME", hf);
+                } else {
+                    cmd.env("HF_HOME", cinecore_ir::cache_root().join("hf"));
+                }
                 cmd.arg(&sam2_script)
                     .args(["--mode", "track", "--video"])
                     .arg(&effective_uri)
@@ -109,6 +114,11 @@ pub(super) fn composite_subject(
             let sam2_mp4 = sam2_dir.join(format!("sam2_b{:03}_{:016x}.mp4", n.id, sam2_key));
             if !sam2_mp4.is_file() {
                 let mut cmd = Command::new(&py_exe);
+                if let Ok(hf) = env::var("HF_HOME") {
+                    cmd.env("HF_HOME", hf);
+                } else {
+                    cmd.env("HF_HOME", cinecore_ir::cache_root().join("hf"));
+                }
                 cmd.arg(&sam2_script)
                     .args(["--mode", "track", "--video"])
                     .arg(&effective_uri)

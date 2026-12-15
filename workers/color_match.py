@@ -19,6 +19,10 @@ LOOK_BIBLES: dict[str, tuple[float, float, float, float, float, float]] = {
     "phephim_recap": (112.0, 56.0, 130.0, 13.5, 131.0, 18.0),
     "investigative_news": (126.0, 48.0, 127.0, 10.0, 126.0, 14.0),
     "tstudio_tribute": (122.0, 50.0, 129.5, 11.5, 135.0, 18.5),
+    "neutral": (124.0, 50.0, 128.0, 11.0, 128.0, 13.0),
+    "cinematic_warm": (116.0, 55.0, 130.0, 13.0, 134.0, 17.5),
+    "investigative_cold": (122.0, 49.0, 126.5, 10.5, 124.0, 14.0),
+    "tribute_film": (120.0, 52.0, 129.5, 12.0, 136.0, 19.0),
 }
 
 
@@ -43,14 +47,24 @@ PRINT_LUT = np.stack([np.interp(np.arange(256), _X, curve) for curve in (
 )], axis=1).round().astype(np.uint8).reshape(256, 1, 3)
 
 
-def apply_lab_transfer(img_bgr: np.ndarray, gain: np.ndarray, bias: np.ndarray) -> np.ndarray:
+def apply_lab_transfer(img_bgr: np.ndarray, gain: np.ndarray, bias: np.ndarray, grain: float = 0.0) -> np.ndarray:
     lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     lab = np.clip(lab * gain + bias, 0.0, 255.0).astype(np.uint8)
-    return cv2.LUT(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), PRINT_LUT)
+    out = cv2.LUT(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), PRINT_LUT)
+    if grain > 0.005:
+        sigma = min(8.0, grain * 18.0)
+        noise = np.random.normal(0.0, sigma, (out.shape[0] // 2, out.shape[1] // 2, 1)).astype(np.float32)
+        noise_up = cv2.resize(noise, (out.shape[1], out.shape[0]), interpolation=cv2.INTER_LINEAR)
+        out = np.clip(out.astype(np.float32) + noise_up[:, :, None], 0.0, 255.0).astype(np.uint8)
+    return out
 
 
-def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float) -> None:
+def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float, grain: float = 0.0) -> None:
     target = LOOK_BIBLES.get(look, LOOK_BIBLES["top15_docu"])
+    if grain <= 0.0 and look in ("tribute_film", "tstudio_tribute"):
+        grain = 0.14
+    elif grain <= 0.0 and look == "cinematic_warm":
+        grain = 0.08
     alpha = float(np.clip(alpha, 0.0, 0.85))
     ext = in_path.suffix.lower()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +74,7 @@ def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float) ->
         if img is None:
             raise FileNotFoundError(f"Cannot read image: {in_path}")
         gain, bias = compute_lab_gain_bias(img, target, alpha)
-        matched = apply_lab_transfer(img, gain, bias)
+        matched = apply_lab_transfer(img, gain, bias, grain)
         if not cv2.imwrite(str(out_path), matched):
             raise RuntimeError(f"Could not save {out_path}")
         return
@@ -107,7 +121,7 @@ def color_match_media(in_path: Path, out_path: Path, look: str, alpha: float) ->
                         ok, frm = cap.read()
                         if not ok:
                             break
-                        process.stdin.write(apply_lab_transfer(frm, mean_gain, mean_bias).tobytes())
+                        process.stdin.write(apply_lab_transfer(frm, mean_gain, mean_bias, grain).tobytes())
                 finally:
                     process.stdin.close()
                 if process.wait() != 0 or not tmp.is_file():
@@ -123,9 +137,10 @@ def main() -> None:
     ap.add_argument("--output", required=True)
     ap.add_argument("--look", default="top15_docu")
     ap.add_argument("--alpha", type=float, default=0.38)
+    ap.add_argument("--grain", type=float, default=0.0)
     args = ap.parse_args()
-    color_match_media(Path(args.input), Path(args.output), args.look, args.alpha)
-    print(f"COLOR_MATCH OK (look={args.look}, alpha={args.alpha}) -> {args.output}")
+    color_match_media(Path(args.input), Path(args.output), args.look, args.alpha, args.grain)
+    print(f"COLOR_MATCH OK (look={args.look}, alpha={args.alpha}, grain={args.grain}) -> {args.output}")
 
 
 if __name__ == "__main__":

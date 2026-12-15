@@ -1,6 +1,8 @@
 use super::*;
 use anyhow::ensure;
-use cinecore_ir::{BreatherBlock, Energy, MusicStructureMap, SrtCue, StoryNode, TimelineMode};
+use cinecore_ir::{
+    BreatherBlock, Energy, Mood, MusicStructureMap, ShotSize, SrtCue, StoryNode, TimelineMode,
+};
 
 #[derive(clap::Args)]
 pub(super) struct Options {
@@ -25,6 +27,42 @@ pub(super) struct Options {
     cue_ids: Vec<usize>,
     #[arg(long, default_value_t = 16)]
     quotes: usize,
+    /// Optional pre-ingested Vault JSON to avoid re-scanning the source film
+    #[arg(long)]
+    vault: Option<PathBuf>,
+}
+
+fn score_dialogue_quote(cue: &SrtCue) -> i64 {
+    let len_ms = cue.end_ms.saturating_sub(cue.start_ms);
+    let txt = cue.text.trim();
+    let low = txt.to_lowercase();
+    let words = txt.split_whitespace().count();
+    let mut score = 0i64;
+    if (2000..=5800).contains(&len_ms) {
+        score += 20;
+    } else if (1400..=7000).contains(&len_ms) {
+        score += 8;
+    }
+    if txt.contains('?') || txt.contains('!') || txt.contains("...") || txt.contains('…') {
+        score += 16;
+    }
+    if words >= 4 && words <= 18 {
+        score += 10;
+    } else if words <= 2 {
+        score -= 15;
+    }
+    const THEME_WORDS: &[&str] = &[
+        "never", "remember", "why", "believe", "dream", "world", "death", "love", "truth",
+        "fate", "hope", "lost", "fear", "time", "soul", "home", "everything", "nothing",
+        "không", "tại sao", "thế giới", "hy vọng", "sự thật", "nhớ", "định mệnh", "mất",
+    ];
+    let mut hits = 0i64;
+    for tw in THEME_WORDS {
+        if low.contains(tw) {
+            hits += 8;
+        }
+    }
+    score + hits.min(24)
 }
 
 fn local_path(p: &Path) -> Result<String> {
@@ -92,8 +130,8 @@ fn plan(map: &MusicStructureMap, lines: &[SrtCue], limit: usize) -> Result<Vec<S
             })
             .collect();
         candidates.sort_by_key(|l| {
-            let len = l.text.chars().count();
-            (len.abs_diff(42), l.index)
+            let sal = score_dialogue_quote(l);
+            (-sal, l.text.chars().count().abs_diff(48), l.index)
         });
         if let Some(line) = candidates.first() {
             used.insert(line.index);
@@ -221,7 +259,6 @@ pub(super) fn run(a: Options) -> Result<()> {
         .collect();
     reserved.sort();
     let quotes = reserved.len();
-    let mut source_cursor = 0;
     let mut bp = DirectorBlueprint {
         project_name: a
             .project_dir
@@ -237,23 +274,71 @@ pub(super) fn run(a: Options) -> Result<()> {
         watermark_label: "CINECORE".into(),
         ..Default::default()
     };
-    let mut vault = VaultStore {
-        topic: bp.video_title.clone(),
-        model_id: "local-srt".into(),
-        ..Default::default()
+
+    std::fs::create_dir_all(&a.project_dir)?;
+    for name in ["blueprint.json", "vault.json", "solved.json"] {
+        ensure!(
+            !a.project_dir.join(name).exists(),
+            "Project already contains {name}. Choose another project directory"
+        );
+    }
+
+    // Build or reuse real Vault with natural scdet shots so B-roll beats use Solve + lip-flap guardrails
+    let mut vault = if let Some(vp) = a.vault.filter(|p| p.is_file()) {
+        VaultStore::load(&vp)?
+    } else {
+        let windows = cinecore_vault::detect_shot_windows(&a.source, info, 96);
+        let mut scdet_atoms = Vec::new();
+        for (i, (ws, we)) in windows.into_iter().enumerate() {
+            let overlaps_quote = reserved.iter().any(|&(qa, qb)| ws < qb && qa < we);
+            let approx_center = (ws + we) as f64 / 2.0 / info.duration_ms.max(1) as f64;
+            scdet_atoms.push(MediaAtom {
+                atom_id: format!("film_s{:03}", i + 1),
+                source_id: "film".into(),
+                source_title: bp.video_title.clone(),
+                uri: film.clone(),
+                kind: "video".into(),
+                phase: "then".into(),
+                width: info.width,
+                height: info.height,
+                start_ms: ws,
+                end_ms: we,
+                motion_energy: if (0.25..=0.80).contains(&approx_center) { 0.11 } else { 0.05 },
+                shot_size: [ShotSize::WS, ShotSize::MS, ShotSize::CU][i % 3],
+                clean: true,
+                has_lip_flap: overlaps_quote,
+                crop_zoom: 1.0,
+                focal_x: 0.5,
+                focal_y: 0.5,
+                ..Default::default()
+            });
+        }
+        VaultStore {
+            topic: bp.video_title.clone(),
+            model_id: "scdet-montage".into(),
+            atoms: scdet_atoms,
+            ..Default::default()
+        }
     };
+
+    let broll_pool_len = vault.atoms.iter().filter(|at| at.clean && !at.has_lip_flap).count();
+    let mut fallback_cursor = 0u64;
     let mut last_act = 0;
     for slot in slots {
         let id = bp.nodes.len() + 1;
         let length = slot.end - slot.start;
-        let aid = format!("montage_{id:04}");
         let act = (slot.start * 4 / map.duration_ms).min(3) as u32 + 1;
+        let phase_lvl = map.at(slot.start).map(|p| p.level).unwrap_or(Energy::Low);
         let mut n = StoryNode {
             id,
             start_ms: slot.start,
             end_ms: slot.end,
             media_mode: MediaMode::Film,
-            pinned_atom_id: Some(aid.clone()),
+            mood: match phase_lvl {
+                Energy::Climax => Mood::Action,
+                Energy::Rolling => Mood::Tense,
+                Energy::HardStop | Energy::Low => Mood::Reflective,
+            },
             is_breather: slot.silence,
             is_hook: id == 1,
             section_number: Some(act),
@@ -262,13 +347,34 @@ pub(super) fn run(a: Options) -> Result<()> {
             ..Default::default()
         };
         last_act = act;
-        let source_start = if let Some(q) = slot.line {
+        if let Some(q) = slot.line {
+            let aid = format!("montage_q_{id:04}");
+            let source_start = q.start_ms + 600;
             n.tier = BeatTier::Quote;
             n.narration = q.text;
+            n.pinned_atom_id = Some(aid.clone());
             n.quote_source_ms = Some(q.start_ms);
             n.quote_duration_ms = Some(q.end_ms - q.start_ms);
             n.j_cut_ms = 600;
-            q.start_ms + 600
+            vault.atoms.push(MediaAtom {
+                atom_id: aid,
+                source_id: "film_quote".into(),
+                source_title: bp.video_title.clone(),
+                uri: film.clone(),
+                kind: "video".into(),
+                phase: "then".into(),
+                width: info.width,
+                height: info.height,
+                start_ms: source_start,
+                end_ms: source_start + length,
+                clean: true,
+                has_lip_flap: true,
+                transcript: n.narration.clone(),
+                crop_zoom: 1.0,
+                focal_x: 0.5,
+                focal_y: 0.5,
+                ..Default::default()
+            });
         } else {
             if slot.silence {
                 bp.breather_blocks.push(BreatherBlock {
@@ -277,51 +383,44 @@ pub(super) fn run(a: Options) -> Result<()> {
                     reason: "music hard stop".into(),
                 });
             }
-            for &(a, b) in &reserved {
-                if source_cursor < b && source_cursor + length > a {
-                    source_cursor = b;
+            if broll_pool_len == 0 {
+                // Emergency sequential fallback only if source had 0 scdet B-roll shots
+                let aid = format!("montage_{id:04}");
+                for &(ra, rb) in &reserved {
+                    if fallback_cursor < rb && fallback_cursor + length > ra {
+                        fallback_cursor = rb;
+                    }
                 }
+                let pos = fallback_cursor;
+                fallback_cursor += length;
+                ensure!(fallback_cursor <= info.duration_ms, "Not enough unused footage for shot {id}");
+                n.pinned_atom_id = Some(aid.clone());
+                vault.atoms.push(MediaAtom {
+                    atom_id: aid,
+                    source_id: "film".into(),
+                    source_title: bp.video_title.clone(),
+                    uri: film.clone(),
+                    kind: "video".into(),
+                    phase: "then".into(),
+                    width: info.width,
+                    height: info.height,
+                    start_ms: pos,
+                    end_ms: pos + length,
+                    clean: true,
+                    has_lip_flap: false,
+                    crop_zoom: 1.0,
+                    focal_x: 0.5,
+                    focal_y: 0.5,
+                    ..Default::default()
+                });
             }
-            let pos = source_cursor;
-            source_cursor += length;
-            ensure!(
-                source_cursor <= info.duration_ms,
-                "Not enough unused footage for shot {id}"
-            );
-            pos
-        };
-        vault.atoms.push(MediaAtom {
-            atom_id: aid,
-            source_id: "film".into(),
-            source_title: bp.video_title.clone(),
-            uri: film.clone(),
-            kind: "video".into(),
-            phase: "then".into(),
-            width: info.width,
-            height: info.height,
-            start_ms: source_start,
-            end_ms: source_start + length,
-            clean: true,
-            has_lip_flap: n.tier == BeatTier::Quote,
-            transcript: n.narration.clone(),
-            crop_zoom: 1.0,
-            focal_x: 0.5,
-            focal_y: 0.5,
-            ..Default::default()
-        });
+        }
         bp.nodes.push(n);
     }
     cinecore_ir::pacing::arrange(&mut bp)?;
     let spec = resolve_cartridge_or_plugin(None, Some(a.plugin), &a.plugins_dir)?;
     let solved = solve_sequence(&bp, &vault, &spec, None, 8)?;
     validate_solved_timeline(&solved, &vault, true)?;
-    std::fs::create_dir_all(&a.project_dir)?;
-    for name in ["blueprint.json", "vault.json", "solved.json"] {
-        ensure!(
-            !a.project_dir.join(name).exists(),
-            "Project already contains {name}. Choose another project directory"
-        );
-    }
     bp.save(&a.project_dir.join("blueprint.json"))?;
     vault.save(&a.project_dir.join("vault.json"))?;
     solved.save(&a.project_dir.join("solved.json"))?;

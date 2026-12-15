@@ -8,6 +8,7 @@ with deterministic local critique-to-patch generation as fallback.
 from __future__ import annotations
 
 import argparse
+import base64
 import re
 import json
 import os
@@ -109,6 +110,7 @@ def _run_gemini_video_critic(
         '- {"op":"insert_breather","after_beat":1,"duration_ms":1200,"reason":"..."}\n'
         '- {"op":"reject_and_reswap","beat":4,"atom_id":"old","reason":"..."}\n'
         '- {"op":"shift_gfx_cue","beat":5,"delta_ms":-300,"reason":"..."}\n'
+        '- {"op":"refine_cut","beat":4,"delta_ms":-120,"reason":"..."}\n'
         '- {"op":"set_visual_strategy","beat":6,"strategy":"metaphor","visual_cue":"...","reason":"..."}\n\n'
         f"Audit summary: {json.dumps(audit.get('actionable_summary', []))}\n"
         f"Beats: {json.dumps(beat_summary)}"
@@ -138,6 +140,80 @@ def _run_gemini_video_critic(
     ops = _extract_json_array(text)
     if ops is None:
         raise RuntimeError("Gemini output did not parse into JSON patch array")
+    return ops
+
+
+def _run_openai_video_critic(
+    selected: dict,
+    windows: list[dict],
+    audit: dict,
+    model: str,
+    api_key: str,
+) -> list[dict]:
+    beat_summary = [
+        {
+            "id": sn["node"]["id"],
+            "start_ms": sn["node"]["start_ms"],
+            "end_ms": sn["node"]["end_ms"],
+            "tier": sn["node"].get("tier"),
+            "narration": sn["node"].get("narration", "")[:120],
+            "chosen_atom_id": sn.get("chosen_atom_id"),
+            "alternates": [c["atom_id"] for c in sn.get("top_candidates", [])[1:4]],
+        }
+        for sn in selected.get("nodes", [])[:40]
+    ]
+    prompt = (
+        "You are a Senior Creative Director screening contact sheets and audio rhythm X-rays.\n"
+        "Check: (1) Hook 15s impact; (2) Burned-in subtitles, corner streamer boxes, lip-flap, "
+        "or visual mismatches; (3) Overly literal visuals; (4) Cut/GFX timing alignment (±160ms refine_cut).\n"
+        "Return ONLY a JSON array of patch ops:\n"
+        '- {"op":"reject_and_reswap","beat":4,"atom_id":"old","replacement_atom_id":"alt","reason":"..."}\n'
+        '- {"op":"shift_gfx_cue","beat":5,"delta_ms":-300,"reason":"..."}\n'
+        '- {"op":"refine_cut","beat":4,"delta_ms":-120,"reason":"..."}\n'
+        '- {"op":"set_visual_strategy","beat":6,"strategy":"metaphor","visual_cue":"...","reason":"..."}\n\n'
+        f"Windows: {json.dumps(windows, ensure_ascii=False)}\n"
+        f"Audit summary: {json.dumps(audit.get('actionable_summary', []), ensure_ascii=False)}\n"
+        f"Beats: {json.dumps(beat_summary, ensure_ascii=False)}"
+    )
+    content: list[dict] = [{"type": "input_text", "text": prompt}]
+    seen_imgs: set[Path] = set()
+    for win in windows[:5]:
+        manifest = Path(win["manifest"])
+        if not manifest.is_file():
+            continue
+        media = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        for fname in media.get("images", [])[:3]:
+            img_p = (manifest.parent / fname).resolve()
+            if not img_p.is_file() or img_p in seen_imgs or len(seen_imgs) >= 10:
+                continue
+            seen_imgs.add(img_p)
+            mime = "image/png" if img_p.suffix.lower() == ".png" else "image/jpeg"
+            b64 = base64.b64encode(img_p.read_bytes()).decode("ascii")
+            content.append({"type": "input_image", "image_url": f"data:{mime};base64,{b64}"})
+
+    payload = json.dumps(
+        {"model": model, "input": [{"role": "user", "content": content}], "temperature": 0.2}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/responses",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        res_json = json.loads(resp.read().decode("utf-8"))
+    text = res_json.get("output_text") or ""
+    if not text:
+        chunks = [
+            c.get("text", "")
+            for item in res_json.get("output", [])
+            for c in item.get("content", [])
+            if isinstance(c, dict)
+        ]
+        text = "".join(chunks)
+    ops = _extract_json_array(text)
+    if ops is None:
+        raise RuntimeError("OpenAI critic output did not parse into JSON patch array")
     return ops
 
 
@@ -245,13 +321,20 @@ def main() -> int:
     ap.add_argument("--solved", required=True)
     ap.add_argument("--audit", required=True)
     ap.add_argument("--out-patches", required=True)
-    ap.add_argument("--backend", default="auto", choices=["auto", "gemini", "local", "ollama"])
+    ap.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "gemini", "openai", "local", "ollama"],
+    )
     ap.add_argument("--targeted", action="store_true")
     ap.add_argument("--model")
     args = ap.parse_args()
     if args.backend == "ollama":
         args.targeted = True
         args.model = args.model or "qwen2.5vl:3b"
+    elif args.backend == "openai":
+        args.targeted = True
+        args.model = args.model or "gpt-6.3-astra"
     elif not args.model:
         args.model = "gemini-2.5-flash"
 
@@ -260,7 +343,13 @@ def main() -> int:
     video_p = Path(args.video)
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
     use_gemini = args.backend == "gemini" or (args.backend == "auto" and bool(api_key))
+    use_openai_auto = args.backend == "auto" and not api_key and bool(openai_key) and not args.targeted
+    if use_openai_auto:
+        args.targeted = True
+        if args.model == "gemini-2.5-flash":
+            args.model = "gpt-6.3-astra"
 
     used_mode = "local"
     patches: list[dict] = []
@@ -276,7 +365,18 @@ def main() -> int:
             reel = build_reel(video_p, windows, Path(args.out_patches).parent)
             patches = _run_gemini_video_critic(reel, selected, audit, args.model, api_key)
             used_mode = "targeted:gemini"
-        if args.backend == "ollama":
+        elif args.backend == "openai" or use_openai_auto:
+            if not openai_key:
+                raise ValueError("Missing OPENAI_API_KEY")
+            try:
+                patches = _run_openai_video_critic(selected, windows, audit, args.model, openai_key)
+                used_mode = f"targeted:openai:{args.model}"
+            except Exception as exc:
+                if args.backend == "openai":
+                    raise
+                print(f"WATCH_CRITIC WARN: OpenAI critic failed ({exc}), retaining local checks")
+                used_mode = "targeted:local_fallback"
+        elif args.backend == "ollama":
             try:
                 if __package__:
                     from .local_critic import review

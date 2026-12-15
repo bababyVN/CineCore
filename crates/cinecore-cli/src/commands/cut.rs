@@ -27,6 +27,21 @@ pub(super) struct Options {
     cookies: Option<PathBuf>,
     #[arg(long = "cookies-from-browser")]
     cookies_browser: Option<String>,
+    /// Disable automatic BGM music indexing + beat re-pacing when --music-map is omitted
+    #[arg(long)]
+    no_repace: bool,
+    /// Enable music-free idea pacing (split >6.5s B-roll & merge <1.1s fragments) when no BGM exists
+    #[arg(long)]
+    auto_pace: bool,
+    /// Post-solve ±160ms frame-exact trim refinement via workers/video_read.py --refine-ms
+    #[arg(long)]
+    refine_cuts: bool,
+    /// Stage-2 Top-5 visual reranker backend: none (sheets only) | ollama | gemini | openai
+    #[arg(long)]
+    rerank: Option<String>,
+    /// Optional VLM model override for --rerank
+    #[arg(long)]
+    rerank_model: Option<String>,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
@@ -43,6 +58,11 @@ pub(super) fn run(args: Options) -> Result<()> {
         pad_sec,
         cookies,
         cookies_browser,
+        no_repace,
+        auto_pace,
+        refine_cuts,
+        rerank,
+        rerank_model,
     } = args;
     apply_cookie_env(cookies, cookies_browser);
     let mut bp = DirectorBlueprint::load(&blueprint)?;
@@ -52,6 +72,29 @@ pub(super) fn run(args: Options) -> Result<()> {
             bp.bgm_path = m.path.clone();
         }
         bp.music_structure = Some(m);
+    } else if !no_repace && bp.music_structure.is_none() && !bp.bgm_path.trim().is_empty() {
+        let bgm_p = Path::new(bp.bgm_path.trim());
+        if bgm_p.is_file() {
+            let auto_map_p = out.parent().unwrap_or(Path::new(".")).join("audiomap.json");
+            if !auto_map_p.is_file() {
+                let py = python_gpu_exe();
+                let mi_script = worker_script_path().with_file_name("music_index.py");
+                if mi_script.is_file() {
+                    let _ = std::process::Command::new(&py)
+                        .arg(&mi_script)
+                        .arg(bgm_p)
+                        .args(["--out"])
+                        .arg(&auto_map_p)
+                        .status();
+                }
+            }
+            if auto_map_p.is_file() {
+                if let Ok(m) = cinecore_ir::MusicStructureMap::load(&auto_map_p) {
+                    println!("Auto-Indexed MusicStructureMap -> {} (BPM={:.1})", auto_map_p.display(), m.bpm);
+                    bp.music_structure = Some(m);
+                }
+            }
+        }
     }
     let mut vs = VaultStore::load(&vault)?;
     let spec = resolve_cartridge_or_plugin(None, Some(plugin), &plugins_dir)?;
@@ -62,14 +105,61 @@ pub(super) fn run(args: Options) -> Result<()> {
         let (pinned, rejected) = pre_apply_lock_before_solve(&mut bp, &mut vs, &lock_val);
         println!("Cut Lock Pre-Applied: pinned={pinned}, rejected_atoms={rejected}");
     }
-    cinecore_ir::pacing::arrange(&mut bp)?;
-    let has_embs = bp.nodes.len() > 0 && vs.atoms.iter().any(|a| !a.embedding.is_empty());
+    if !no_repace {
+        cinecore_ir::pacing::arrange_with_options(&mut bp, auto_pace)?;
+    }
+    let has_embs = !bp.nodes.is_empty() && vs.atoms.iter().any(|a| !a.embedding.is_empty());
     let embs_opt = if has_embs {
         encode_blueprint_cues(&bp, &work, &vs.model_id).ok()
     } else {
         None
     };
-    let solved = solve_sequence(&bp, &vs, &spec, embs_opt.as_deref(), beam_width)?;
+    let mut solved = solve_sequence(&bp, &vs, &spec, embs_opt.as_deref(), beam_width)?;
+    if let Some(rr_backend) = rerank {
+        let rr_script = worker_script_path().with_file_name("rerank_candidates.py");
+        if rr_script.is_file() {
+            let out_base = out.parent().unwrap_or(Path::new("."));
+            let tmp_solved = out_base.join("solved_pre_rerank.json");
+            let rr_dir = out_base.join("rerank_sheets");
+            let rr_lock = out_base.join("rerank_lock.json");
+            solved.save(&tmp_solved)?;
+            let mut cmd = std::process::Command::new(python_gpu_exe());
+            cmd.env("PYTHONUTF8", "1")
+                .arg(&rr_script)
+                .args(["--solved"])
+                .arg(&tmp_solved)
+                .args(["--vault"])
+                .arg(&vault)
+                .args(["--out-dir"])
+                .arg(&rr_dir)
+                .args(["--out-lock"])
+                .arg(&rr_lock)
+                .args(["--backend", rr_backend.trim()]);
+            if let Some(mdl) = rerank_model.as_deref().filter(|s| !s.trim().is_empty()) {
+                cmd.args(["--model", mdl.trim()]);
+            }
+            if cmd.status().is_ok_and(|s| s.success()) && rr_lock.is_file() {
+                if !rr_backend.eq_ignore_ascii_case("none") {
+                    if let Ok(raw_lk) = std::fs::read_to_string(&rr_lock) {
+                        if let Ok(lk_val) = serde_json::from_str::<serde_json::Value>(raw_lk.trim_start_matches('\u{feff}')) {
+                            let (pinned, rejected) = pre_apply_lock_before_solve(&mut bp, &mut vs, &lk_val);
+                            if pinned > 0 || rejected > 0 {
+                                println!("Visual Rerank [{rr_backend}] applied: pinned={pinned}, rejected={rejected}");
+                                solved = solve_sequence(&bp, &vs, &spec, embs_opt.as_deref(), beam_width)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if refine_cuts {
+        let vr_script = worker_script_path().with_file_name("video_read.py");
+        let n_ref = cinecore_solver::refine_solved_cuts_with_video_read(&mut solved, &vs, &python_gpu_exe(), &vr_script);
+        if n_ref > 0 {
+            println!("Frame-Exact Cut Refinement: tuned {n_ref} Hero/Hook cut(s) within ±160ms");
+        }
+    }
 
     if let Some(mdir) = materialize_dir {
         std::fs::create_dir_all(&mdir)?;

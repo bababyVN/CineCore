@@ -16,7 +16,7 @@ pub(super) struct Options {
     plugins_dir: PathBuf,
     #[arg(long)]
     out_dir: PathBuf,
-    /// auto, local, ollama (installed model only) or gemini.
+    /// auto, local, ollama (installed model only), gemini or openai (gpt-6.3-astra).
     #[arg(long, default_value = "auto")]
     backend: String,
     /// Review only the hook, drop and weak beats. Auto stays local in this mode.
@@ -152,6 +152,16 @@ pub(super) fn run(args: Options) -> Result<()> {
             gfx_plan.as_deref(),
             8.5,
         )?;
+        if !pat_rep.missing_beats.is_empty() {
+            let missing_p = out_dir.join("missing_beats.json");
+            let json = serde_json::to_string_pretty(&pat_rep.missing_beats)?;
+            std::fs::write(&missing_p, json)?;
+            println!(
+                "WatchCritic Refill Needed: {} beat(s) flagged in {}",
+                pat_rep.missing_beats.len(),
+                missing_p.display()
+            );
+        }
         println!(
                     "WatchCritic Applied {}/{} patches | Score Before={:.2} (Grade {}) -> After={:.2} (Grade {})",
                     pat_rep.applied,

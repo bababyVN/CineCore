@@ -1,20 +1,72 @@
-<!doctype html><meta charset="utf-8">
-<style>
-body{margin:0;width:100vw;height:100vh;overflow:hidden;[[bg_css]] color:white;font:bold 3.8vw Arial,sans-serif}
-main{position:absolute;bottom:12%;left:9%;width:82%;text-align:center;line-height:1.4;text-shadow:1px 3px 10px #000}
-span{display:inline-block;margin:0 9px;padding:0 10px}span.hot{color:#101824;background:#ffd96a;text-shadow:none}
-</style><main></main><script>
-const data=[[data]];
-window.renderFrame=(t,p,i,total,events=[])=>{
- const el=document.querySelector('main'),ms=t*1000, words=events.length?events:(data.words||[]);
- el.replaceChildren();
- const active=words.findIndex(w=>w.start_ms<=ms&&w.end_ms>ms);
- if(active<0)return;
- const base=Math.floor(active/6)*6,amp=(data.energy_curve||[])[Math.floor(ms/(data.energy_step_ms||100))]||0;
- for(let j=base;j<Math.min(words.length,base+6);j++){
-   const span=document.createElement('span');span.textContent=words[j].word;
-   if(j===active){span.className='hot';span.style.transform='scale('+(1+.09*Math.max(0,Math.min(1,amp)))+')';}
-   el.append(span);
- }
-};window.renderFrame(0,0);
-</script>
+<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100vw; height: 100vh; overflow: hidden;
+  [[bg_css]]
+  font-family: 'Segoe UI', 'Inter', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  position: fixed; left: 8%; right: 8%; bottom: 11%;
+  display: flex; justify-content: center; align-items: center; flex-wrap: wrap;
+  gap: 10px 14px; text-align: center;
+}
+@media (max-aspect-ratio: 1/1) { main { bottom: 23%; left: 7%; right: 11%; } }
+.pill {
+  display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline;
+  gap: 8px 12px; padding: 14px 26px; border-radius: 16px;
+  background: rgba(9, 13, 24, 0.72);
+  border: 1.5px solid rgba(56, 189, 248, 0.34);
+  box-shadow: 0 18px 44px rgba(0,0,0,0.62);
+}
+.w {
+  display: inline-block; padding: 3px 9px; border-radius: 8px;
+  font-size: clamp(32px, 3.6vw, 58px); font-weight: 900; line-height: 1.25;
+  color: #f8fafc;
+  text-shadow: 0 3px 12px rgba(0,0,0,0.9), -1.5px -1.5px 0 rgba(0,0,0,0.75);
+}
+.w.past { color: #cbd5e1; opacity: 0.85; }
+.w.hot {
+  color: #09090b;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  text-shadow: none;
+  box-shadow: 0 0 24px rgba(250, 204, 21, 0.55);
+}
+.w.marker { border-bottom: 4px solid #38bdf8; }
+</style></head><body><main><div class="pill" id="pill"></div></main><script>
+const data = [[data]];
+const pill = document.getElementById('pill');
+window.renderFrame = (t, p, i, total, events = []) => {
+  const ms = t * 1000;
+  const words = (events && events.length) ? events : (data.words || []);
+  pill.replaceChildren();
+  if (!words.length) {
+    pill.style.opacity = '0';
+    return;
+  }
+  let active = words.findIndex(w => w.start_ms <= ms && w.end_ms > ms);
+  if (active < 0) {
+    for (let k = words.length - 1; k >= 0; k--) {
+      if (words[k].start_ms <= ms) { active = k; break; }
+    }
+  }
+  if (active < 0) active = 0;
+  pill.style.opacity = '1';
+  const pageSize = 6;
+  const base = Math.floor(active / pageSize) * pageSize;
+  const stepMs = data.energy_step_ms || 100;
+  const amp = Math.max(0, Math.min(1, ((data.energy_curve || [])[Math.floor(ms / stepMs)] || 0)));
+  for (let j = base; j < Math.min(words.length, base + pageSize); j++) {
+    const span = document.createElement('span');
+    const txt = String(words[j].word || '');
+    span.textContent = txt;
+    span.className = 'w' + (j === active ? ' hot' : (j < active ? ' past' : '')) + (/^[A-Z0-9]{3,}$/.test(txt) ? ' marker' : '');
+    if (j === active) {
+      const s = 1 + 0.08 + 0.08 * amp;
+      span.style.transform = `scale(${s.toFixed(3)}) translateY(-2px)`;
+    }
+    pill.appendChild(span);
+  }
+};
+window.renderFrame(0, 0);
+</script></body></html>

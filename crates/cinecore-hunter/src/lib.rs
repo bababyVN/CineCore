@@ -4,6 +4,7 @@ pub mod firewall;
 pub mod net;
 pub mod providers;
 pub mod ram_probe;
+pub mod smart_seek;
 pub mod sniffer;
 pub mod sniper;
 
@@ -41,9 +42,14 @@ pub use sniffer::{parse_html_evidence, sniff_webpage};
 pub use sniper::{
     append_ytdlp_auth_args, build_virtual_internet_atoms, build_virtual_remote_video_atoms,
     build_virtual_youtube_atoms, download_youtube_source_native, encode_stream5_spec,
-    encode_stream_spec, inspect_clip_filmstrip, is_youtube_query_or_url, plan_remote_sample_windows,
-    resolve_remote_stream_for_scdet, scout_youtube_storyboard, sniper_download_clip,
-    trim_local_clip_fast, InspectClipReport, StoryboardScoutResult, TranscriptLine,
+    encode_stream_spec, fetch_youtube_entry_metadata, inspect_clip_filmstrip, is_youtube_query_or_url,
+    plan_remote_sample_windows, resolve_remote_stream_for_scdet, scout_youtube_storyboard,
+    sniper_download_clip, trim_local_clip_fast, InspectClipReport, StoryboardScoutResult,
+    TranscriptLine,
+};
+pub use smart_seek::{
+    find_best_youtube_window_s, load_article_index_candidates, pick_best_window_from_metadata,
+    select_direct_stream_offset_s, verify_candidate_in_ram, verify_face_if_gallery_exists,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -625,22 +631,33 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
 
     if !cache_file.is_file() || fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0) < 50_000 {
         if cand.media_url.contains("youtube.com") || cand.media_url.contains("youtu.be") {
-            let ok = sniper::sniper_download_clip(&cand.media_url, 15.0, 27.0, &cache_file)
-                .or_else(|_| sniper::sniper_download_clip(&cand.media_url, 2.0, 14.0, &cache_file))
-                .is_ok();
+            let smart_win = smart_seek::find_best_youtube_window_s(&cand.media_url, &cand.query, 14.0);
+            let ok = if let Some((st_s, en_s, _why)) = smart_win {
+                sniper::sniper_download_clip(&cand.media_url, st_s, en_s.max(st_s + 6.0), &cache_file)
+                    .or_else(|_| sniper::sniper_download_clip(&cand.media_url, 15.0, 27.0, &cache_file))
+                    .is_ok()
+            } else {
+                sniper::sniper_download_clip(&cand.media_url, 15.0, 27.0, &cache_file)
+                    .or_else(|_| sniper::sniper_download_clip(&cand.media_url, 2.0, 14.0, &cache_file))
+                    .is_ok()
+            };
             if !ok {
                 let _ = fs::remove_file(&cache_file);
                 return Ok(false);
             }
         } else if is_direct_video_url(&cand.media_url) {
+            if !smart_seek::verify_candidate_in_ram(cand, &cand.query) {
+                return Ok(false);
+            }
             let stream_url = cand.media_url.clone();
-            let (ss_arg, dur_arg) = if cand.provider == "mixkit_video"
-                || cand.media_url.contains("assets.mixkit.co")
-            {
-                ("0.3", "10.0")
-            } else {
-                ("2.0", "12.0")
-            };
+            let (st_s, dur_s) = smart_seek::select_direct_stream_offset_s(
+                &stream_url,
+                &cand.query,
+                &cand.provider,
+                12.0,
+            );
+            let ss_arg = format!("{st_s:.2}");
+            let dur_arg = format!("{dur_s:.2}");
 
             let mut ff_cmd = Command::new("ffmpeg");
             ff_cmd
@@ -654,9 +671,9 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
                     "-rw_timeout",
                     "10000000",
                     "-ss",
-                    ss_arg,
+                    &ss_arg,
                     "-t",
-                    dur_arg,
+                    &dur_arg,
                     "-i",
                     &stream_url,
                     "-c:v",
@@ -775,6 +792,14 @@ pub fn materialize_index(
                 report.rejected_quality += 1;
                 continue;
             }
+            if !cand.scope.is_empty()
+                && smart_seek::verify_face_if_gallery_exists(&dest, false, &cand.scope, &cand.phase)
+                    == Some(false)
+            {
+                let _ = fs::remove_file(&dest);
+                report.rejected_quality += 1;
+                continue;
+            }
             if let Ok(bytes) = fs::read(&dest) {
                 let h = net::fnv1a_bytes_hex(&bytes);
                 if !seen_hashes.insert(h) {
@@ -838,6 +863,14 @@ pub fn materialize_index(
                 }
             }
             if verify_downloaded_media(&dest, "video", min_short_side.min(360)).is_err() {
+                let _ = fs::remove_file(&dest);
+                report.rejected_quality += 1;
+                continue;
+            }
+            if !cand.scope.is_empty()
+                && smart_seek::verify_face_if_gallery_exists(&dest, true, &cand.scope, &cand.phase)
+                    == Some(false)
+            {
                 let _ = fs::remove_file(&dest);
                 report.rejected_quality += 1;
                 continue;

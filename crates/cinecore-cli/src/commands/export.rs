@@ -39,6 +39,16 @@ pub(super) struct Options {
     master_audio: bool,
     #[arg(long)]
     studio_visuals: bool,
+    #[arg(long, default_value = "")]
+    aspect: String,
+    #[arg(long, default_value = "auto")]
+    theme: String,
+    #[arg(long)]
+    pro_overlays: bool,
+    #[arg(long)]
+    kinetic_captions: bool,
+    #[arg(long, default_value = "")]
+    master_look: String,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
@@ -60,6 +70,11 @@ pub(super) fn run(args: Options) -> Result<()> {
         separate_quote_stems,
         master_audio,
         studio_visuals,
+        aspect,
+        theme,
+        pro_overlays,
+        kinetic_captions,
+        master_look,
     } = args;
     std::fs::create_dir_all(&out_dir)?;
     let tl = SolvedTimeline::load(&solved)?;
@@ -116,6 +131,11 @@ pub(super) fn run(args: Options) -> Result<()> {
         master_audio,
         studio_visuals,
         max_studio_renders: max_render,
+        aspect_ratio: aspect,
+        theme,
+        pro_overlays,
+        kinetic_captions,
+        master_look,
     };
     let exp = export_capcut_v9_studio(
         &tl,

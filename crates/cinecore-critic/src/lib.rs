@@ -1110,4 +1110,65 @@ mod tests {
         assert_eq!(tl.nodes[1].node.visual_cue, "empty office");
         assert_eq!(tl.nodes[1].node.visual_mood, Some(Mood::Tense));
     }
+
+    #[test]
+    fn test_apply_critic_patches_refine_cut_and_missing_beats() {
+        let mut tl = SolvedTimeline {
+            nodes: vec![
+                SolvedNode {
+                    node: StoryNode {
+                        id: 1,
+                        start_ms: 0,
+                        end_ms: 4000,
+                        visual_cue: "radar operator".into(),
+                        ..Default::default()
+                    },
+                    chosen_atom_id: Some("bad_only".into()),
+                    best_in_offset_ms: 100,
+                    top_candidates: vec![CandidatePick {
+                        atom_id: "bad_only".into(),
+                        score: 9.0,
+                        reason: "only".into(),
+                    }],
+                    ..Default::default()
+                },
+                SolvedNode {
+                    node: StoryNode {
+                        id: 2,
+                        start_ms: 4000,
+                        end_ms: 8000,
+                        visual_cue: "control tower".into(),
+                        ..Default::default()
+                    },
+                    chosen_atom_id: Some("good_atom".into()),
+                    best_in_offset_ms: 100,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let vault = VaultStore {
+            atoms: vec![MediaAtom {
+                atom_id: "bad_only".into(),
+                clean: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ops = parse_critic_patches(
+            r#"[
+              {"op":"reject_and_reswap","beat":1,"atom_id":"bad_only","reason":"burned subtitle"},
+              {"op":"refine_cut","beat":2,"delta_ms":300,"reason":"trim pre-roll"}
+            ]"#,
+        )
+        .unwrap();
+        let rep = apply_critic_patches(&ops, None, Some(&mut tl), None, Some(&vault));
+        assert_eq!(rep.applied, 1);
+        assert_eq!(rep.skipped, 1);
+        assert!(tl.nodes[0].needs_refill);
+        assert!(tl.nodes[0].refill_reason.contains("burned subtitle"));
+        assert_eq!(rep.missing_beats, vec![1]);
+        // Delta clamped to +160ms: 100 + 160 = 260
+        assert_eq!(tl.nodes[1].best_in_offset_ms, 260);
+    }
 }

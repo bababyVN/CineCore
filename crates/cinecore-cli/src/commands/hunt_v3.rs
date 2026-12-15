@@ -42,6 +42,10 @@ pub(super) struct Options {
     gap_fill: bool,
     #[arg(long)]
     no_cache: bool,
+    #[arg(long)]
+    article_url: Option<String>,
+    #[arg(long)]
+    article_index: Option<PathBuf>,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
@@ -66,6 +70,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         no_cluster_beats,
         gap_fill,
         no_cache,
+        article_url,
+        article_index,
     } = args;
     let cfg = HunterConfig {
         limit_per_provider: limit,
@@ -75,7 +81,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         gap_fill_mode: gap_fill,
         use_cache: !no_cache,
     };
-    let idx = if let Some(q) = query {
+    let seed_query = query.clone().unwrap_or_default();
+    let mut idx = if let Some(q) = query {
         hunt_universal(&q, &scope, &phase, &cfg)?
     } else if let Some(bp_path) = blueprint {
         let bp = DirectorBlueprint::load(&bp_path)?;
@@ -85,9 +92,53 @@ pub(super) fn run(args: Options) -> Result<()> {
             None
         };
         hunt_blueprint(&bp, st.as_ref(), siglip_threshold, max_queries, &cfg)?
+    } else if article_url.is_some() || article_index.is_some() {
+        UniversalHuntIndex {
+            mode: "article_extract".into(),
+            active_providers: vec!["web_extract_article".into()],
+            queries: Vec::new(),
+            evidences: Vec::new(),
+            candidates: Vec::new(),
+        }
     } else {
-        bail!("Specify either --query <text> or --blueprint <path> for hunt-v3");
+        bail!("Specify --query <text>, --blueprint <path>, --article-url, or --article-index for hunt-v3");
     };
+    let effective_q = if !seed_query.trim().is_empty() {
+        seed_query
+    } else {
+        idx.queries.first().map(|q| q.query.clone()).unwrap_or_else(|| "article evidence".into())
+    };
+    if let Some(aurl) = article_url {
+        let extracted_json = out_index.with_extension("article.json");
+        let py = python_gpu_exe();
+        let script = worker_script_path().with_file_name("web_extract.py");
+        if script.is_file() {
+            let status = std::process::Command::new(&py)
+                .env("PYTHONUTF8", "1")
+                .arg(&script)
+                .args(["--url", &aurl, "--out"])
+                .arg(&extracted_json)
+                .status();
+            if status.is_ok_and(|s| s.success()) && extracted_json.is_file() {
+                if let Ok(extra) = load_article_index_candidates(&extracted_json, &effective_q, &scope, &phase) {
+                    idx.candidates.extend(extra);
+                    if !idx.active_providers.iter().any(|p| p == "web_extract_article") {
+                        idx.active_providers.push("web_extract_article".into());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(aidx) = article_index {
+        if aidx.is_file() {
+            if let Ok(extra) = load_article_index_candidates(&aidx, &effective_q, &scope, &phase) {
+                idx.candidates.extend(extra);
+                if !idx.active_providers.iter().any(|p| p == "web_extract_article") {
+                    idx.active_providers.push("web_extract_article".into());
+                }
+            }
+        }
+    }
     idx.save(&out_index)?;
     println!(
                 "Mắt Thần v3 [{}]: {} provider(s), {} query(ies), {} article evidence(s), {} clean candidate(s) -> {}",

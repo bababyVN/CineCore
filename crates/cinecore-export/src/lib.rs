@@ -8,7 +8,8 @@ use cinecore_audio::{
 };
 use cinecore_gfx::{
     detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
-    render_html_to_video, render_template_html, HtmlRenderOptions, MotionGfxPlan, PunchInCue,
+    render_html_to_video, render_template_html, resolve_theme_name, HtmlRenderOptions,
+    MotionGfxPlan, PunchInCue,
 };
 use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, SolvedTimeline, SpeedProfile, VaultStore};
 use cinecore_vault::{probe_media, python_gpu_exe, worker_script_path};
@@ -33,6 +34,8 @@ mod capcut_meta;
 use capcut_meta::*;
 mod sam2_compositor;
 use sam2_compositor::*;
+mod tracks_pro_overlays;
+use tracks_pro_overlays::{build_v6_caption_segments, render_node_pro_overlays, resolve_canvas_aspect};
 
 const MS_TO_US: u64 = 1000;
 
@@ -413,6 +416,11 @@ pub struct CapCutExportOptions {
     pub master_audio: bool,
     pub studio_visuals: bool,
     pub max_studio_renders: usize,
+    pub aspect_ratio: String,
+    pub theme: String,
+    pub pro_overlays: bool,
+    pub kinetic_captions: bool,
+    pub master_look: String,
 }
 
 pub fn export_capcut_v9_full_with_master(
@@ -437,6 +445,7 @@ pub fn export_capcut_v9_full_with_master(
         master_audio,
         studio_visuals: env_studio,
         max_studio_renders: 12,
+        ..Default::default()
     };
     export_capcut_v9_studio(
         tl,
@@ -469,7 +478,15 @@ pub fn export_capcut_v9_studio(
     let montage = tl.timeline_mode == cinecore_ir::TimelineMode::DialogueMontage;
     let separate_quote_stems = opts.separate_quote_stems || montage;
     let master_audio = opts.master_audio;
-    let studio_visuals = opts.studio_visuals;
+    let has_master_look = !opts.master_look.trim().is_empty() && !opts.master_look.eq_ignore_ascii_case("none");
+    let studio_visuals = opts.studio_visuals || has_master_look;
+    let canvas = resolve_canvas_aspect(&opts.aspect_ratio, &tl.aspect_ratio);
+    let eff_theme = resolve_theme_name(&json!({ "theme": opts.theme }), Some(&cartridge.name));
+    let look_profile = if has_master_look {
+        opts.master_look.trim()
+    } else {
+        cartridge.name.as_str()
+    };
     let max_studio_renders = if opts.max_studio_renders == 0 {
         12
     } else {
@@ -574,6 +591,9 @@ pub fn export_capcut_v9_studio(
     let mut color_cache: HashMap<String, String> = HashMap::new();
     let mut studio_renders_used = 0usize;
     let mut pending_sam2_overlays: Vec<(u64, u64, String)> = Vec::new();
+    let pro_overlays_dir = overlays_dir.join("pro_overlays");
+    let mut pending_kinetic_captions: Vec<(u64, u64, String)> = Vec::new();
+    let mut upgraded_l3_beats: HashSet<usize> = HashSet::new();
 
     let mut v1_segs: Vec<Value> = Vec::new();
     let mut v2_grain_segs: Vec<Value> = Vec::new();
@@ -631,13 +651,19 @@ pub fn export_capcut_v9_studio(
                 let ext = if effective_is_photo { "png" } else { "mp4" };
                 let cm_out = studio_dir.join(format!("cm_{}_{:016x}.{ext}", cartridge.name, h_key));
                 if !cm_out.is_file() {
-                    let _ = Command::new(&py_exe)
+                    let mut cmd = Command::new(&py_exe);
+                    if let Ok(hf) = env::var("HF_HOME") {
+                        cmd.env("HF_HOME", hf);
+                    } else {
+                        cmd.env("HF_HOME", cinecore_ir::cache_root().join("hf"));
+                    }
+                    let _ = cmd
                         .arg(&cm_script)
                         .arg("--input")
                         .arg(&effective_uri)
                         .arg("--output")
                         .arg(&cm_out)
-                        .args(["--look", &cartridge.name])
+                        .args(["--look", look_profile])
                         .status();
                 }
                 if cm_out.is_file() {
@@ -697,7 +723,13 @@ pub fn export_capcut_v9_studio(
                 } else if dp_script.is_file() {
                     let depth_png = studio_dir.join(format!("depth_{:016x}.png", h_key));
                     if !depth_png.is_file() {
-                        let _ = Command::new(&py_exe)
+                        let mut cmd = Command::new(&py_exe);
+                        if let Ok(hf) = env::var("HF_HOME") {
+                            cmd.env("HF_HOME", hf);
+                        } else {
+                            cmd.env("HF_HOME", cinecore_ir::cache_root().join("hf"));
+                        }
+                        let _ = cmd
                             .arg(&dp_script)
                             .arg("--input")
                             .arg(&effective_uri)
@@ -943,7 +975,11 @@ pub fn export_capcut_v9_studio(
             }
         }
 
-        if cartridge.show_lower_thirds && !n.lower_third_label.is_empty() && !n.is_section_start {
+        if cartridge.show_lower_thirds
+            && !n.lower_third_label.is_empty()
+            && !n.is_section_start
+            && !upgraded_l3_beats.contains(&n.id)
+        {
             let tmat = make_text_material(&n.lower_third_label, 6.2, [0.06, 0.06, 0.08], true, 0);
             let tid = tmat["id"].as_str().unwrap().to_string();
             text_mats.push(tmat);
@@ -955,6 +991,18 @@ pub fn export_capcut_v9_studio(
                 -0.72,
             ));
         }
+
+        render_node_pro_overlays(
+            n,
+            cartridge,
+            opts,
+            &canvas,
+            eff_theme,
+            &pro_overlays_dir,
+            &mut pending_sam2_overlays,
+            &mut pending_kinetic_captions,
+            &mut upgraded_l3_beats,
+        );
     }
 
     if total_end_us > 0 && cartridge.grain_opacity > 0.01 {
@@ -1095,6 +1143,13 @@ pub fn export_capcut_v9_studio(
         ));
         prev_v5_end_us = st_us + td;
     }
+
+    let v6_caption_segs = build_v6_caption_segments(
+        pending_kinetic_captions,
+        total_end_us,
+        &mut get_or_add_visual,
+        || attach_visual_refs_profile(None, SpeedProfile::Normal, None).0,
+    )?;
 
     let mut attach_audio_refs = || -> Vec<String> {
         let sp = make_speed();
@@ -1471,7 +1526,7 @@ pub fn export_capcut_v9_studio(
         }
     }
 
-    let tracks = vec![
+    let mut tracks = vec![
         json!({ "id": new_id(), "name": "V1_MainFootage", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v1_segs }),
         json!({ "id": new_id(), "name": "V2_FilmGrain", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v2_grain_segs }),
         json!({ "id": new_id(), "name": "V3_Vignette", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v3_vig_segs }),
@@ -1486,6 +1541,9 @@ pub fn export_capcut_v9_studio(
         json!({ "id": new_id(), "name": "V5_MotionGfxOverlay", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v5_gfx_segs }),
         json!({ "id": new_id(), "name": "T3_KineticCallouts", "type": "text", "flag": 0, "attribute": 0, "is_default_name": false, "segments": t3_kinetic_segs }),
     ];
+    if !v6_caption_segs.is_empty() {
+        tracks.push(json!({ "id": new_id(), "name": "V6_KineticCaptions", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v6_caption_segs }));
+    }
 
     let timeline_id = new_uuid_upper();
     let draft_id = new_uuid_upper();
@@ -1516,7 +1574,7 @@ pub fn export_capcut_v9_studio(
             "subtitle_recognition_id": "", "subtitle_sync": true,
             "system_font_list": [], "video_mute": false, "zoom_info_params": null
         },
-        "canvas_config": { "width": 1920, "height": 1080, "ratio": "original" },
+        "canvas_config": { "width": canvas.width, "height": canvas.height, "ratio": canvas.ratio_tag },
         "tracks": tracks,
         "group_container": null,
         "materials": {

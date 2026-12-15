@@ -426,6 +426,11 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             stamped = run_5d_scene_card_probes(model, processor, device, emb_stack, atoms, card_indices, phys_by_idx)
             print(f"SigLIP2 5D Auto-SceneCard profiled {stamped} clean atom(s).", flush=True)
 
+    del model
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+
     out_path.write_text(json.dumps(atoms), encoding="utf-8")
 
 

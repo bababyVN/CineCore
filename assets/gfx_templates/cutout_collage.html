@@ -1,18 +1,76 @@
-<!doctype html><meta charset="utf-8">
-<style>
-*{box-sizing:border-box}body{margin:0;width:100vw;height:100vh;[[bg_css]] font-family:Arial,sans-serif;overflow:hidden}
-article{position:absolute;inset:7% 10% 16%;background:#f2ebd8;color:#17242b;box-shadow:0 34px 48px #0006;overflow:hidden}
-aside{position:absolute;left:6%;top:14%;font:30px monospace;letter-spacing:3px;border-top:3px solid #9d4128;padding-top:18px}
-h1{position:absolute;top:22%;left:6%;width:50%;font-size:5vw;line-height:1.02;letter-spacing:-.045em;overflow-wrap:anywhere}
-img{position:absolute;bottom:-2%;right:2%;height:95%;width:50%;object-fit:contain;filter:drop-shadow(12px 9px 0 #c2523f)}
-i{position:absolute;bottom:15%;left:6%;height:17px;width:37%;background:#c2523f;transform-origin:left}
-</style><article><aside>[[caption]]</aside><h1>[[title]]</h1><img src="[[photo]]"><i></i></article>
+<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100vw; height: 100vh; overflow: hidden;
+  [[bg_css]]
+  font-family: 'Segoe UI', 'Inter', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.backdrop {
+  position: fixed; inset: 0;
+  background: radial-gradient(circle at 75% 45%, #243044 0%, #101723 70%, #090d16 100%);
+  opacity: 0.92;
+}
+article {
+  position: absolute; inset: 7% 9% 14%;
+  background: #f4ece0; color: #18181b;
+  border: 3px solid rgba(24,24,27,0.22);
+  border-radius: 14px;
+  box-shadow: 0 34px 64px rgba(0,0,0,0.58), 14px 14px 0 #b91c1c;
+  overflow: hidden;
+}
+.paper-grid {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0.45;
+  background-image: linear-gradient(rgba(24,24,27,0.08) 1px, transparent 1px),
+                    linear-gradient(90deg, rgba(24,24,27,0.08) 1px, transparent 1px);
+  background-size: 42px 42px;
+}
+.bg-word {
+  position: absolute; right: 4%; top: 14%;
+  font-size: clamp(84px, 11vw, 178px); font-weight: 900; line-height: 0.9;
+  color: rgba(185, 28, 28, 0.14); letter-spacing: -0.04em;
+  text-transform: uppercase; user-select: none; max-width: 65%; text-align: right;
+}
+aside {
+  position: absolute; left: 5.5%; top: 12%; z-index: 3;
+  font: 800 22px 'Consolas', monospace; letter-spacing: 3px; color: #991b1b;
+  border-top: 4px solid #991b1b; padding-top: 14px;
+}
+h1 {
+  position: absolute; top: 22%; left: 5.5%; width: 47%; z-index: 3;
+  font-family: 'Cambria', 'Times New Roman', serif;
+  font-size: clamp(38px, 4.4vw, 74px); font-weight: 900; line-height: 1.08;
+  overflow-wrap: anywhere; color: #18181b;
+}
+i.bar {
+  position: absolute; bottom: 13%; left: 5.5%; height: 14px; width: 38%; z-index: 3;
+  background: #b91c1c; transform-origin: left; border-radius: 3px;
+}
+img {
+  position: absolute; bottom: -2%; right: 3%; z-index: 4;
+  height: 92%; width: 48%; object-fit: contain;
+  filter: drop-shadow(14px 10px 0 rgba(185, 28, 28, 0.85)) contrast(1.04);
+}
+</style></head><body>
+<div class="backdrop"></div>
+<article id="card">
+  <div class="paper-grid"></div>
+  <div class="bg-word" id="bgw">[[caption]]</div>
+  <aside>[[caption]]</aside>
+  <h1>[[title]]</h1>
+  <i class="bar" id="bar"></i>
+  <img src="[[photo]]" alt="">
+</article>
 <script>
-window.renderFrame=async(t,p)=>{
- const photo=document.querySelector('img');await photo.decode();
- const frame=Math.floor(t*12), k=frame/12, intro=1-Math.pow(1-Math.min(1,k*2.4),3);
- photo.style.transform='translateX('+(100-100*intro)+'%) rotate('+(-3+1.4*Math.sin(k*3))+ 'deg)';
- document.querySelector('i').style.transform='scaleX('+intro+')';
- document.querySelector('article').style.transform='rotate('+(-1.4+.13*Math.cos(frame*1.4))+'deg)';
-};window.renderFrame(0,0);
-</script>
+window.renderFrame = async (t, p) => {
+  const photo = document.querySelector('img');
+  if (photo && photo.decode) { try { await photo.decode(); } catch (_) {} }
+  const frame = Math.floor(t * 12);
+  const k = frame / 12;
+  const intro = 1 - Math.pow(1 - Math.min(1, k * 2.5), 3);
+  photo.style.transform = `translateX(${((1 - intro) * 85).toFixed(2)}%) rotate(${(-2.5 + 1.1 * Math.sin(k * 2.8)).toFixed(2)}deg)`;
+  document.getElementById('bar').style.transform = `scaleX(${intro.toFixed(4)})`;
+  document.getElementById('card').style.transform = `rotate(${(-1.1 + 0.14 * Math.cos(frame * 1.3)).toFixed(2)}deg)`;
+};
+window.renderFrame(0, 0);
+</script></body></html>

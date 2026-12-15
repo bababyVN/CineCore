@@ -189,6 +189,7 @@ version = "0.8.1"
 dependencies = [
  "anyhow",
  "cinecore-ir",
+ "serde_json",
 ]
 
 [[package]]

@@ -1064,3 +1064,106 @@ fn registering_drafts_preserves_existing_store_and_counter() {
     assert_eq!(info["unknown"],json!([4,7]));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn test_v9_pro_overlays_and_shorts_canvas() {
+    let base = env::temp_dir().join(format!("cinecore_export_v9_shorts_{}", new_id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let vid = base.join("vert.mp4");
+    assert!(Command::new("ffmpeg")
+        .args([
+            "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "color=c=0x1e293b:s=720x1280:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p"
+        ])
+        .arg(&vid)
+        .status()
+        .unwrap()
+        .success());
+
+    let atom = MediaAtom {
+        atom_id: "v1".into(),
+        source_id: "v1".into(),
+        source_title: "vertical test".into(),
+        uri: vid.to_string_lossy().to_string(),
+        kind: "video".into(),
+        phase: "now".into(),
+        start_ms: 0,
+        end_ms: 3000,
+        width: 720,
+        height: 1280,
+        shot_size: ShotSize::MS,
+        clean: true,
+        ..Default::default()
+    };
+    let n1 = StoryNode {
+        id: 1,
+        start_ms: 0,
+        end_ms: 1400,
+        narration: "Luật đầu tiên trong thị trấn.".into(),
+        lower_third_label: "QUY TẮC 01".into(),
+        overlay_elements: vec![cinecore_ir::OverlayElementSpec {
+            template: "counter_ticker".into(),
+            data: serde_json::json!({ "label": "SỐ NGƯỜI", "from": 0, "to": 100 }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let tl = SolvedTimeline {
+        project_name: "Shorts916".into(),
+        video_title: "Shorts916".into(),
+        cartridge_name: "top15_docu".into(),
+        aspect_ratio: "9:16".into(),
+        nodes: vec![SolvedNode {
+            node: n1,
+            chosen_atom_id: Some("v1".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let vault = VaultStore {
+        topic: "t".into(),
+        model_id: "m".into(),
+        atoms: vec![atom],
+        ..Default::default()
+    };
+    let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"top15_docu"}"#).unwrap();
+    let res = export_capcut_v9_studio(
+        &tl,
+        &vault,
+        &spec,
+        &base.join("overlays"),
+        Some(&base.join("drafts")),
+        Some("Shorts916Draft"),
+        false,
+        true,
+        None,
+        None,
+        &CapCutExportOptions {
+            aspect_ratio: "9:16".into(),
+            theme: "high_energy".into(),
+            pro_overlays: true,
+            kinetic_captions: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let dc: Value = serde_json::from_str(
+        &fs::read_to_string(res.draft_dir.join("draft_content.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dc["canvas_config"]["width"], 1080);
+    assert_eq!(dc["canvas_config"]["height"], 1920);
+    assert_eq!(dc["canvas_config"]["ratio"], "9:16");
+    let tracks = dc["tracks"].as_array().unwrap();
+    let v5 = tracks.iter().find(|t| t["name"] == "V5_MotionGfxOverlay").unwrap()["segments"]
+        .as_array()
+        .unwrap();
+    let v6 = tracks.iter().find(|t| t["name"] == "V6_KineticCaptions").unwrap()["segments"]
+        .as_array()
+        .unwrap();
+    assert!(!v5.is_empty(), "Expected pro overlay WebM on V5_MotionGfxOverlay");
+    assert!(!v6.is_empty(), "Expected kinetic caption WebM on V6_KineticCaptions");
+    let _ = fs::remove_dir_all(&base);
+}

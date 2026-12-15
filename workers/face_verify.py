@@ -77,3 +77,28 @@ def verify(path, entity, era="", threshold=.42):
         if other.is_dir() and similarity(candidates, gallery(other)) + .025 >= score:
             return False
     return True
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--image", required=True)
+    ap.add_argument("--entity", required=True)
+    ap.add_argument("--era", default="")
+    ap.add_argument("--threshold", type=float, default=0.42)
+    args = ap.parse_args()
+    try:
+        root = Path(os.environ.get("CINECORE_REFERENCE_FACES") or "reference_faces")
+        slug = entity_slug(args.entity)
+        folder = root / slug
+        wanted = folder / args.era if args.era else folder
+        if not slug or not wanted.is_dir():
+            sys.exit(2)
+        ok = verify(args.image, args.entity, args.era, args.threshold)
+        print("MATCH" if ok else "MISMATCH")
+        sys.exit(0 if ok else 1)
+    except Exception as exc:
+        print(f"FACE_VERIFY_UNAVAILABLE: {exc}", file=sys.stderr)
+        sys.exit(2)

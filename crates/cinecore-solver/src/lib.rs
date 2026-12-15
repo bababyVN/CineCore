@@ -1,8 +1,13 @@
+pub mod rerank;
+pub mod subshot_trim;
+pub use rerank::{collect_diverse_top_candidates, compute_visual_subtext_bonus};
+pub use subshot_trim::{compute_sliding_in_offset_ms, refine_solved_cuts_with_video_read};
+
 use anyhow::Result;
 use cinecore_ir::{
-    BeatTier, CandidatePick, CartridgeSpec, DirectorBlueprint, DirectorIntent, MediaAtom,
-    MediaMode, Mood, ShotSize, SolvedNode, SolvedTimeline, SpeedProfile, StoryNode, VaultStore,
-    VideoDigest, VisualStrategy,
+    BeatTier, CartridgeSpec, DirectorBlueprint, DirectorIntent, MediaAtom, MediaMode, Mood,
+    ShotSize, SolvedNode, SolvedTimeline, SpeedProfile, StoryNode, VaultStore, VideoDigest,
+    VisualStrategy,
 };
 use std::collections::HashSet;
 
@@ -251,10 +256,15 @@ pub fn score_unary_with_digest(
 
     // 2. Whisper/SRT per-atom transcript + audio tags + OCR + capped scene-level caption overlap
     let cue_text_for_strategy = if node.visual_strategy != VisualStrategy::Literal {
-        if node.visual_cue.trim().is_empty() {
+        let cue = if !node.visual_subtext.trim().is_empty() {
+            node.visual_subtext.trim()
+        } else {
+            node.visual_cue.trim()
+        };
+        if cue.is_empty() {
             String::new()
         } else {
-            format!("{} {}", node.visual_cue, node.quote_keywords.join(" "))
+            format!("{} {}", cue, node.quote_keywords.join(" "))
         }
     } else {
         format!("{} {}", node.effective_cue(), node.quote_keywords.join(" "))
@@ -320,6 +330,7 @@ pub fn score_unary_with_digest(
     };
     let m_fit = motion_mood_score(eff_mood, atom.motion_energy);
     score += m_fit * cartridge.motion_match_weight;
+    score += rerank::compute_visual_subtext_bonus(node, atom);
 
     // 4. Lip-flap rule: avoid talking heads on B-roll when clean non-talking visuals exist
     match node.tier {
@@ -687,30 +698,7 @@ fn transition_penalty(
 
 /// Find the optimal in-point offset (`ms`) inside a video atom so a beat cuts ~200ms before peak action onset.
 pub fn compute_cut_on_action_offset_ms(atom: &MediaAtom, beat_dur_ms: u64) -> u64 {
-    if atom.is_photo() || atom.action_curve.len() < 2 {
-        return 0;
-    }
-    let atom_dur = atom.duration_ms();
-    if atom_dur <= beat_dur_ms.saturating_add(250) {
-        return 0;
-    }
-    let max_offset = atom_dur.saturating_sub(beat_dur_ms);
-    let mut best_i = 0usize;
-    let mut best_score = -1.0f32;
-    for i in 0..atom.action_curve.len() {
-        let onset = if i == 0 {
-            atom.action_curve[0]
-        } else {
-            (atom.action_curve[i] - atom.action_curve[i - 1]).max(0.0) * 0.65
-                + atom.action_curve[i] * 0.35
-        };
-        if onset > best_score {
-            best_score = onset;
-            best_i = i;
-        }
-    }
-    let peak_t_ms = ((best_i as f64 / atom.action_curve.len() as f64) * atom_dur as f64).round() as u64;
-    peak_t_ms.saturating_sub(200).min(max_offset)
+    subshot_trim::compute_sliding_in_offset_ms(atom, beat_dur_ms, BeatTier::Broll)
 }
 
 /// Target shot cadence across narrative arc: fast Hook (2.2s) -> Setup (3.6s) -> Climax acceleration (3.4s->1.5s) -> Resolution (4.5s).
@@ -973,36 +961,16 @@ pub fn solve_sequence(
         let chosen_idx = best.picks[idx];
         let mut chosen_id = chosen_idx.map(|i| vault.atoms[i].atom_id.clone());
 
-        let mut top3: Vec<CandidatePick> = Vec::new();
-        if let Some(ci) = chosen_idx {
-            let ca = &vault.atoms[ci];
-            let (_, reason) = score_unary_with_digest(
-                node,
-                node_embeddings.and_then(|v| v.get(idx)).map(Vec::as_slice),
-                ca,
-                vault.video_digests.get(&ca.source_id),
-                cartridge,
-            )
-            .unwrap_or((0.0, "selected".into()));
-            let sc = node_cands[idx].iter().find(|x| x.0 == ci).map(|x| x.1).unwrap_or(0.0);
-            top3.push(CandidatePick {
-                atom_id: ca.atom_id.clone(),
-                score: sc,
-                reason,
-            });
-        }
-        for &(a_idx, sc, ref reason) in &node_cands[idx] {
-            if top3.len() >= 5 {
-                break;
-            }
-            if Some(a_idx) != chosen_idx {
-                top3.push(CandidatePick {
-                    atom_id: vault.atoms[a_idx].atom_id.clone(),
-                    score: sc,
-                    reason: reason.clone(),
-                });
-            }
-        }
+        let node_emb = node_embeddings.and_then(|v| v.get(idx)).map(Vec::as_slice);
+        let top3 = rerank::collect_diverse_top_candidates(
+            node,
+            node_emb,
+            chosen_idx,
+            &node_cands[idx],
+            vault,
+            cartridge,
+            5,
+        );
 
         let mut needs_refill = false;
         let mut refill_reason = String::new();
@@ -1031,7 +999,7 @@ pub fn solve_sequence(
         let (best_in_offset_ms, speed_profile) = if let Some(ci) = chosen_idx {
             let ca = &vault.atoms[ci];
             let dur = node.duration_ms();
-            let offset = if node.tier == BeatTier::Quote { 0 } else { compute_cut_on_action_offset_ms(ca, dur) };
+            let offset = subshot_trim::compute_sliding_in_offset_ms(ca, dur, node.tier);
             let prof = if ca.is_photo() || node.tier == BeatTier::Quote {
                 SpeedProfile::Normal
             } else if node.tier == BeatTier::Hero
@@ -1077,6 +1045,7 @@ pub fn solve_sequence(
         bgm_path: bp.bgm_path.clone(),
         bgm_by_mood: bp.bgm_by_mood.clone(),
         watermark_label: bp.watermark_label.clone(),
+        aspect_ratio: bp.aspect_ratio.clone(),
         nodes: solved_nodes,
     })
 }

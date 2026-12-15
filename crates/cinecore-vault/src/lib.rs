@@ -14,6 +14,7 @@ pub mod dense_2fps;
 pub mod global_vault;
 pub mod graph;
 pub mod inventory;
+pub mod shot_slicer;
 pub mod story_bible;
 pub mod virtual_media;
 
@@ -134,39 +135,7 @@ pub fn adaptive_max_shots(duration_ms: u64, requested_max: usize) -> usize {
 }
 
 pub fn build_shot_windows_from_cuts(cuts_ms: &[u64], cap: usize) -> Vec<(u64, u64)> {
-    let mut all_windows: Vec<(u64, u64)> = Vec::new();
-    for w in cuts_ms.windows(2) {
-        let s = w[0];
-        let e = w[1];
-        let span = e.saturating_sub(s);
-        if span < 2000 {
-            continue;
-        }
-        if span <= 5500 {
-            all_windows.push((s, e.min(s + 4800)));
-        } else {
-            let mut cur = s;
-            while cur + 2000 <= e {
-                let end = (cur + 4500).min(e);
-                all_windows.push((cur, end));
-                cur += 4500;
-            }
-        }
-    }
-
-    if cap == 0 || all_windows.len() <= cap {
-        return all_windows;
-    }
-    if cap == 1 {
-        return vec![all_windows[0]];
-    }
-    let total = all_windows.len();
-    let mut sampled = Vec::with_capacity(cap);
-    for i in 0..cap {
-        let idx = i * (total - 1) / (cap - 1);
-        sampled.push(all_windows[idx]);
-    }
-    sampled
+    shot_slicer::build_natural_shot_windows(cuts_ms, cap)
 }
 
 fn detect_shot_windows_from_input_checked(
@@ -179,16 +148,9 @@ fn detect_shot_windows_from_input_checked(
     if duration_ms < 2500 {
         return Ok(Vec::new());
     }
-    let (safe_start, safe_end) = if duration_ms < 300_000 {
-        (
-            (duration_ms as f64 * 0.06) as u64,
-            (duration_ms as f64 * 0.86) as u64,
-        )
-    } else {
-        (1_500, duration_ms.saturating_sub(1_500))
-    };
+    let (safe_start, safe_end) = shot_slicer::safe_clip_bounds_ms(duration_ms);
     if safe_end <= safe_start + 2000 {
-        return Ok(vec![(0, duration_ms.min(4500))]);
+        return Ok(vec![(0, duration_ms.min(8000))]);
     }
 
     let mut cmd = Command::new("ffmpeg");
@@ -217,10 +179,10 @@ fn detect_shot_windows_from_input_checked(
 
     let mut windows = build_shot_windows_from_cuts(&cuts_ms, cap);
 
-    if (windows.len() < 6 && duration_ms >= 12_000) || windows.len() < 4 {
-        windows.clear();
-        let step = ((safe_end - safe_start) / cap.max(1) as u64).max(3200);
-        let win_len = if duration_ms >= 12_000 { 3200.min(step) } else { 4500 };
+    if windows.is_empty() && safe_end > safe_start + 1800 {
+        let span = safe_end - safe_start;
+        let step = (span / cap.max(1) as u64).max(4000);
+        let win_len = span.min(12_000).min(step);
         let mut cur = safe_start;
         while cur + win_len <= safe_end && windows.len() < cap {
             windows.push((cur, cur + win_len));
@@ -1214,6 +1176,16 @@ pub fn build_deep_vault(
         video_digests,
     };
     let _ = graph::build_temporal_context_graph(&mut store);
+    let _ = enrich_missing_scene_cards_gpu(&mut store.atoms, vault_dir, model_id, &manifest.topic);
+    let skip_story = env::var("CINECORE_SKIP_STORY_EMB").as_deref() == Ok("1");
+    let has_story_text = store.atoms.iter().any(|a| {
+        a.clean
+            && a.story_embedding.is_empty()
+            && (!a.context_text.trim().is_empty() || !a.transcript.trim().is_empty())
+    });
+    if !skip_story && has_story_text && (model_id.contains('/') || model_id.contains("siglip")) {
+        let _ = graph::populate_story_embeddings(&mut store, vault_dir);
+    }
     store.save(&vault_json)?;
     Ok(store)
 }
@@ -1347,15 +1319,15 @@ mod tests {
 
     #[test]
     fn zero_gap_subdivides_long_scenes_and_stride_samples() {
-        // 97s uncut interval [207_000, 304_000] must subdivide into contiguous ~4.5s windows (0ms gaps)
+        // 97s uncut interval [207_000, 304_000] must subdivide into natural contiguous <=16s windows (0ms gaps)
         let cuts = vec![207_000u64, 304_000u64];
         let windows = build_shot_windows_from_cuts(&cuts, 320);
-        assert!(windows.len() >= 21);
+        assert!(windows.len() >= 8);
         assert_eq!(windows.first().unwrap().0, 207_000);
         for pair in windows.windows(2) {
             assert_eq!(pair[0].1, pair[1].0);
         }
-        assert!(windows.last().unwrap().1 >= 301_500);
+        assert_eq!(windows.last().unwrap().1, 304_000);
 
         // Stride sampling preserves both start and tail of a long movie when raw windows > cap
         let mut many_cuts = vec![1_500u64];

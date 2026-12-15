@@ -19,6 +19,11 @@ fn flexible(n: &StoryNode) -> bool {
 /// Materialize declared VO gaps as picture holds with room for room tone.
 /// Never accept an undeclared gap or overlap as a breather.
 pub fn arrange(bp: &mut DirectorBlueprint) -> Result<()> {
+    arrange_with_options(bp, false)
+}
+
+/// Arrange timeline pacing with optional music-free idea pacing (merges tiny <1.1s fragments & splits >6.5s narration beats).
+pub fn arrange_with_options(bp: &mut DirectorBlueprint, auto_pace: bool) -> Result<()> {
     if let Some(map) = &bp.music_structure {
         map.validate()?;
     }
@@ -48,9 +53,13 @@ pub fn arrange(bp: &mut DirectorBlueprint) -> Result<()> {
         bp.nodes[i].end_ms = b.end_ms;
         bp.nodes[i].post_pause_ms += b.end_ms - b.start_ms;
     }
-    let Some(map) = &bp.music_structure else {
+    let Some(map) = bp.music_structure.clone() else {
+        if auto_pace && bp.timeline_mode != TimelineMode::DialogueMontage {
+            apply_idea_auto_pace(bp)?;
+        }
         return Ok(());
     };
+    let map = &map;
     if bp.timeline_mode == TimelineMode::DialogueMontage {
         return Ok(());
     }
@@ -150,6 +159,67 @@ pub fn arrange(bp: &mut DirectorBlueprint) -> Result<()> {
     Ok(())
 }
 
+fn apply_idea_auto_pace(bp: &mut DirectorBlueprint) -> Result<()> {
+    let mut next_id = bp.nodes.iter().map(|n| n.id).max().unwrap_or(0);
+    let mut merged: Vec<StoryNode> = Vec::with_capacity(bp.nodes.len());
+    for n in bp.nodes.drain(..) {
+        if flexible(&n) && !n.is_section_start && n.duration_ms() < 1100 {
+            if let Some(prev) = merged.last_mut() {
+                let same_idea = prev.visual_block_id.is_some()
+                    && prev.visual_block_id == n.visual_block_id;
+                if flexible(prev)
+                    && (same_idea || prev.mood == n.mood)
+                    && prev.end_ms == n.start_ms
+                    && prev.media_mode == n.media_mode
+                    && prev.required_scope == n.required_scope
+                    && n.end_ms.saturating_sub(prev.start_ms) <= 4200
+                {
+                    prev.end_ms = n.end_ms;
+                    if !n.narration.trim().is_empty() {
+                        if !prev.narration.is_empty() {
+                            prev.narration.push(' ');
+                        }
+                        prev.narration.push_str(n.narration.trim());
+                    }
+                    continue;
+                }
+            }
+        }
+        merged.push(n);
+    }
+
+    let mut out: Vec<StoryNode> = Vec::with_capacity(merged.len() + 8);
+    for n in merged {
+        let dur = n.duration_ms();
+        if flexible(&n) && dur > 6500 {
+            let parts = dur.div_ceil(3800).clamp(2, 4);
+            let step = dur / parts;
+            let mut cur = n.start_ms;
+            for i in 0..parts {
+                let end = if i + 1 == parts { n.end_ms } else { cur + step };
+                let mut shot = n.clone();
+                shot.start_ms = cur;
+                shot.end_ms = end;
+                if i > 0 {
+                    next_id = next_id.saturating_add(1);
+                    shot.id = next_id;
+                    shot.is_section_start = false;
+                    shot.is_hook = false;
+                    shot.lower_third_label.clear();
+                    shot.visual_cue = n.effective_cue();
+                    shot.narration.clear();
+                }
+                out.push(shot);
+                cur = end;
+            }
+        } else {
+            out.push(n);
+        }
+    }
+    bp.nodes = out;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +282,21 @@ mod tests {
         assert_eq!(bp.nodes.len(), 4);
         assert_eq!(bp.nodes[0].duration_ms(), 1400);
         assert_eq!(bp.nodes[3].duration_ms(), 4800);
+    }
+    #[test]
+    fn idea_auto_pace_splits_long_and_merges_tiny_broll() {
+        let mut bp = DirectorBlueprint {
+            nodes: vec![
+                StoryNode { id: 1, start_ms: 0, end_ms: 900, narration: "Tiny one".into(), ..Default::default() },
+                StoryNode { id: 2, start_ms: 900, end_ms: 1700, narration: "Tiny two".into(), ..Default::default() },
+                StoryNode { id: 3, start_ms: 1700, end_ms: 9500, narration: "Long narration explaining an investigative timeline".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        arrange_with_options(&mut bp, true).unwrap();
+        assert_eq!(bp.nodes[0].start_ms, 0);
+        assert_eq!(bp.nodes[0].end_ms, 1700);
+        assert_eq!(bp.nodes.last().unwrap().end_ms, 9500);
+        assert!(bp.nodes.len() >= 3);
     }
 }

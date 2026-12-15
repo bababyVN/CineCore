@@ -23,3 +23,4 @@ vignette_opacity = 0.80
 bgm_volume = 0.16
 quote_volume = 0.92
 watermark_opacity = 0.30
+enable_macro_pacing = true

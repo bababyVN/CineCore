@@ -14,15 +14,17 @@ use cinecore_export::{
     CapCutExportOptions,
 };
 use cinecore_gfx::{
-    build_motion_gfx_plan, detect_image_focal_point, render_gfx_plan_assets, render_html_to_video,
-    render_template_html, GfxStats, HtmlGfxCue, HtmlRenderOptions, MotionGfxPlan, WordEvent,
+    build_motion_gfx_plan, detect_image_focal_point, render_gfx_plan_assets,
+    render_html_preview_strip, render_html_to_video, render_template_html, GfxStats, HtmlGfxCue,
+    HtmlRenderOptions, MotionGfxPlan, WordEvent,
 };
 use cinecore_hunter::{
     build_virtual_internet_atoms, cdp_sniff_page_media, download_youtube_source_native,
     filter_ram_frames_with_gpu, hunt_blueprint, hunt_blueprint_with_history, hunt_universal,
-    inspect_clip_filmstrip, materialize_index, norm_query_key, probe_url_in_ram,
-    scout_youtube_storyboard, sniff_webpage, sniper_download_clip, stable_id, trim_local_clip_fast,
-    verify_downloaded_media, HunterConfig, RamProbeConfig, UniversalHuntIndex,
+    inspect_clip_filmstrip, load_article_index_candidates, materialize_index, norm_query_key,
+    probe_url_in_ram, scout_youtube_storyboard, sniff_webpage, sniper_download_clip, stable_id,
+    trim_local_clip_fast, verify_downloaded_media, HunterConfig, RamProbeConfig,
+    UniversalHuntIndex,
 };
 use cinecore_ir::{
     compile_blueprint_from_srt, list_style_plugins, load_style_plugin, BeatTier, CartridgeSpec,
@@ -80,6 +82,7 @@ mod enrich_bible;
 mod enrich_vault;
 mod export;
 mod export_capcut;
+mod extract_web;
 mod gfx;
 mod global_search;
 mod global_sync;
@@ -278,6 +281,8 @@ enum Commands {
     GlobalSearch(global_search::Options),
     /// Import Archive/Wikimedia JSONL or Panda-70M/HD-VILA TSV/CSV metadata dumps into the Offline Catalog
     CatalogImport(catalog_import::Options),
+    /// Extract clean Markdown + captioned evidence images from any article URL or saved HTML via web_extract.py
+    ExtractWeb(extract_web::Options),
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -350,5 +355,6 @@ pub(crate) fn run() -> Result<()> {
         Commands::GlobalSync(args) => global_sync::run(args),
         Commands::GlobalSearch(args) => global_search::run(args),
         Commands::CatalogImport(args) => catalog_import::run(args),
+        Commands::ExtractWeb(args) => extract_web::run(args),
     }
 }
