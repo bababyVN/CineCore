@@ -1,0 +1,10 @@
+# Install in a separate Python 3.11/3.12 environment. See README for the CPU wheel index.
+torch==2.8.0
+torchaudio==2.8.0
+torchvision==0.23.0
+f5-tts==1.2.0
+transformers>=4.50,<5
+numpy>=1.26,<2.3
+huggingface-hub<1
+soundfile>=0.12
+filelock>=3.13

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
 import urllib.request
 import zipfile
+from pathlib import Path
 
 from filelock import FileLock
 
@@ -34,10 +35,21 @@ def model_home():
 
 def valid_pack(path):
     if path.name == "buffalo_l":
-        return all(
+        if not all(
             (path / f).is_file() and (path / f).stat().st_size > 100_000
             for f in REQUIRED
-        )
+        ):
+            return False
+        receipt = path / "provenance.json"
+        if not receipt.exists():
+            return True  # A user-supplied model pack has no CineCore receipt.
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            return data["zip_sha256"] == SHA256 and all(
+                data["sha256"][name] == hash_file(path / name) for name in REQUIRED
+            )
+        except (OSError, KeyError, TypeError, ValueError):
+            return False
     return path.is_dir() and len(list(path.glob("*.onnx"))) >= 2
 
 
@@ -119,9 +131,9 @@ def resolve_pack():
         raise ValueError("Invalid model pack name")
     folder = root / "models" / name
     if (
-        not valid_pack(folder)
-        and name == "buffalo_l"
+        name == "buffalo_l"
         and os.environ.get("CINECORE_FACE_DOWNLOAD") == "research"
+        and not folder.exists()
     ):
         install_buffalo(root)
     if not valid_pack(folder):
@@ -139,18 +151,37 @@ def main():
         "--archive", type=Path, help="Optional offline official buffalo_l.zip"
     )
     args = p.parse_args()
-    target = args.home.resolve() / "models" / "buffalo_l"
+    pack = (
+        "buffalo_l"
+        if args.research
+        else os.environ.get("CINECORE_FACE_PACK") or "buffalo_l"
+    )
+    if not pack.replace("_", "").replace("-", "").isalnum():
+        p.error("Invalid model pack name")
+    target = args.home.resolve() / "models" / pack
     if args.research:
         target = install_buffalo(args.home, archive=args.archive)
     elif args.archive:
         p.error("--archive requires --research")
+    missing = [
+        name
+        for name in ("insightface", "onnxruntime", "cv2")
+        if importlib.util.find_spec(name) is None
+    ]
+    ready = valid_pack(target) and not missing
     print(
         json.dumps(
-            dict(ready=valid_pack(target), folder=str(target), notice=RESEARCH_NOTICE),
+            dict(
+                ready=ready,
+                folder=str(target),
+                missing_packages=missing,
+                notice=RESEARCH_NOTICE,
+            ),
             ensure_ascii=False,
         )
     )
+    return 0 if ready else 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

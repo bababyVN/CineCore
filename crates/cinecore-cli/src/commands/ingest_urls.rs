@@ -36,7 +36,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         manifest,
         vault_dir,
         media_dir,
-        slice_sec, transcript_only,
+        slice_sec,
+        transcript_only,
         cookies,
         cookies_browser,
     } = args;
@@ -58,7 +59,9 @@ pub(super) fn run(args: Options) -> Result<()> {
         "--slice-sec".into(),
         slice_sec.to_string(),
     ];
-    if transcript_only {args.push("--transcript-only".into());}
+    if transcript_only {
+        args.push("--transcript-only".into());
+    }
     if let Some(ck) = cookies {
         args.push("--cookies".into());
         args.push(ck.to_string_lossy().to_string());

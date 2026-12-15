@@ -1,8 +1,21 @@
-# Kiến trúc Hệ thống CineCore v0.5.1-alpha (LLM-Readable Architecture Guide)
+# Kiến trúc CineCore v0.8.1
 
-Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v0.5.1-alpha**, được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)** điều khiển hệ thống qua CLI.
+Xem [cách cài đặt và chạy ví dụ](README.md), [lệnh và tùy chọn](docs/CLI.md), [quy trình đạo diễn](.agent/skills/cinecore-director/SKILL.md) và [phạm vi nghiệm thu](docs/ACCEPTANCE.md).
 
----
+## Thành phần mới của v0.8.1
+
+| Dữ liệu vào | Xử lý | Kết quả cần kiểm tra |
+| --- | --- | --- |
+| Văn bản, SRT, giọng tham chiếu | `voice-f5` gọi môi trường Python độc lập | WAV 24 kHz và SRT theo câu |
+| Từ khóa, phụ đề web | `workers/source_windows.py` và `media_range.py` kiểm tra mốc thời gian và phản hồi HTTP 206 | Cửa sổ, byte đã đọc, `visual_verified` |
+| Ảnh tham chiếu | `model_setup.py` kiểm tra bộ ONNX, `face_verify.py` so khớp từng giai đoạn | Kết quả chấp nhận hoặc loại ứng viên |
+| Nhạc cục bộ | `music_index.py`, `cinecore-ir/src/music.rs` và `pacing.rs` | `music_vault.json`, `audiomap.json` và các điểm ngắt |
+| Phim, phụ đề, bản đồ nhạc | `dialogue-montage` tạo `TimelineMode::DialogueMontage` | Blueprint, vault và timeline đã chọn cảnh |
+| Timeline và cảnh HTML | `cinecore-gfx/src/batch.rs` nạp mẫu, kiểm tra thời gian và tạo video | `rendered_gfx_plan.json`, V5 và phụ đề T3 |
+| Draft 13 track | `draft_preview.py` trộn PCM và `draft_layers.py` ghép lớp hình | MP4 để duyệt, không thay đổi tệp gốc |
+| MP4 và bản chép lời | `video-read`, MCP `cinecore_video_read` và `watch-critic --targeted` | Ảnh tổng quan, biểu đồ âm thanh và đề xuất chỉnh sửa |
+
+Đơn vị thời gian trong blueprint và tệp cảnh là mili giây. Draft CapCut lưu micro giây. Số khung hình của một shot lấy từ hiệu hai mốc đã làm tròn trên cùng đồng hồ, tránh sai lệch tích lũy. Mỗi lần cập nhật danh mục dự án đều kiểm tra lại bản ghi hiện hành.
 
 ## 1. Triết lý Cốt lõi: "Brain + Eyes + Hands"
 
@@ -44,11 +57,11 @@ flowchart TD
 | **Vault & Context Graph** | `crates/cinecore-vault/src/{lib.rs, story_bible.rs, graph.rs, dense_2fps.rs, virtual_media.rs, inventory.rs, global_vault.rs}` | FFmpeg `scdet` tách cảnh, `enrich-vault` (optical flow, acoustic tags, word timestamps, VLM OCR), `detect-objects` (`DetectedObject` Tier 1 vào `context_text`), 5D Story Bible (`understand`), Unified Temporal Context Graph (`graph-index`), `vault_inventory.md` (`inventory`), và Global Compounding Vault + Offline Catalog không daemon (`global-sync`, `global-search`, `catalog-import` `<20ms`). |
 | **3-Vector Solver** | `crates/cinecore-solver/src/lib.rs` | Chấm điểm kết hợp `v_visual + v_temporal + v_story`, Pool-then-Bind `PackFit` (`+1.5`) & `ObjectMatch` (`+3.0 max`), Eye-Trace & Directional Match Cut continuity, `compute_cut_on_action_offset_ms`, `macro_pacing_target_ms`, tự gán `SpeedProfile`, tách bạch `VisualStrategy`, phạt `has_burned_subs`/`has_streamer_pip`, và Beam Search với `content_id_penalty`. |
 | **Pro Audio Engine** | `crates/cinecore-audio/src/{lib.rs, planner.rs, prosody.rs, sfx_pack.rs, stem.rs, master.rs, beats.rs, foley.rs}` | Phân tích prosody + khoảng thở, nhận diện phách mạnh nhạc nền thuần Rust (`detect_bgm_downbeats` & snap ±180ms), tổng hợp & ghép 8 âm thanh hiện trường Diegetic Foley (`foley.rs`), tách stem thoại `Quote`, tách room-tone (`extract_room_tone_wav`) và Dynamic EQ 3 băng tần (`-16 LUFS`). |
-| **HTML5/WebGL GFX** | `crates/cinecore-gfx/src/{lib.rs, html_renderer.rs, templates.rs, planner.rs, renderer.rs, keyframes.rs, saliency.rs}` | Render 1080p MP4/WebM qua Chrome CDP với `WordEvent` sync + 11 template: 7 template đồ họa gốc + `parallax_25d`, `archival_frame`, `split_diptych`, và `tracked_callout` (WebM nền trong suốt bám hộp bao SAM2.1). |
+| **HTML5/WebGL GFX** | `crates/cinecore-gfx/src/{batch.rs, html_renderer.rs, templates.rs, planner.rs, renderer.rs, keyframes.rs, saliency.rs}` | Render 1080p MP4/WebM qua Chrome CDP với `WordEvent` sync + 11 template: 7 template đồ họa gốc + `parallax_25d`, `archival_frame`, `split_diptych`, và `tracked_callout` (WebM nền trong suốt bám hộp bao SAM2.1). |
 | **Honest Critic & Patches** | `crates/cinecore-critic/src/{lib.rs, patches.rs}` | Kiểm định 4 trục, phạt Hard-Sub, Streamer PiP, Content ID vượt ngưỡng, anti-slideshow guardrails, và bộ thực thi patch có cấu trúc `apply_critic_patches` (`InsertBreather`, `AdjustPause`, `RejectAndReswap`, `ShiftGfxCue`, `SetVisualStrategy`). |
 | **CapCut Exporter** | `crates/cinecore-export/src/lib.rs` | Xuất dự án **13 track** chuẩn CapCut Desktop 9.x kèm opt-in SAM2.1 (`spotlight`/`text_behind` trên `V1`, `tracked_callout` WebM trên `V5_MotionGfxOverlay`), CapCut `curve_speed` Speed Ramp, điểm vào `best_in_offset_ms`, `FoleyCue` không chồng lấn trên `A3`, auto `--studio-visuals`, cắt `A1` + room-tone `A5`, `--separate-quote-stems`, `--master-audio`, và `root_meta_info.json`. |
-| **CLI & Director UI** | `crates/cinecore-cli/src/{main.rs, studio_ui.rs}` | Hợp nhất pipeline gồm `cdp-sniff`, `probe-ram`, `enrich-vault`, `detect-objects`, `track-object`, `inventory`, `global-sync`, `global-search`, `catalog-import`, `preview-render`, `apply-patches`, `watch-critic`, và `export`. |
-| **GPU & CV Workers** | `workers/{sam2_track.py, deep_analyze.py, depth_parallax.py, color_match.py, watch_critic.py}` | `sam2_track.py` (`GroundingDINO-tiny` + torchvision-free `facebook/sam2.1-hiera-tiny`), `deep_analyze.py` (`faster-whisper`, SigLIP2, HOG+profile ShotSize, Eye-Trace + `cam_vec` + `action_curve`, Hard-Sub/PiP), `depth_parallax.py`, `color_match.py`, và `watch_critic.py`. |
+| **CLI & Director UI** | `crates/cinecore-cli/src/{main.rs, commands/*.rs, studio_ui.rs}` | Hợp nhất pipeline gồm `cdp-sniff`, `probe-ram`, `enrich-vault`, `detect-objects`, `track-object`, `inventory`, `global-sync`, `global-search`, `catalog-import`, `preview-render`, `apply-patches`, `watch-critic`, và `export`. |
+| **GPU & CV Workers** | `workers/{analyze/*.py, sam2_track.py, deep_analyze.py, depth_parallax.py, color_match.py, watch_critic.py}` | `sam2_track.py` (`GroundingDINO-tiny` + torchvision-free `facebook/sam2.1-hiera-tiny`), `deep_analyze.py` (`faster-whisper`, SigLIP2, HOG+profile ShotSize, Eye-Trace + `cam_vec` + `action_curve`, Hard-Sub/PiP), `depth_parallax.py`, `color_match.py`, và `watch_critic.py`. |
 | **Plugins & Cartridges** | `plugins/*/plugin.toml`, `cartridges/*.toml` | Cấu hình luật biên tập theo thể loại: `top15_docu`, `phephim_recap`, `investigative_news`, `tstudio_tribute` (`min_clip_ms`, `max_clip_ms`, trọng số `semantic_weight`, `chronological_weight`, `grain_opacity`, `bgm_volume`, v.v.). |
 
 ---
@@ -188,7 +201,7 @@ Hàm `score_unary_with_digest` lọc cứng theo `clean`, `min_width`, `required
 - **Audio (`cinecore-audio`)**: Tính BGM động theo cảm xúc (`bgm_by_mood`), giảm âm lượng nhạc nền khi gặp `Quote`, tạo `MusicDrop` tại điểm ngoặt (`is_twist_or_reveal_beat`), gắn SFX chuyển cảnh (`Whoosh`, `Boom`, `Riser`, `Shutter`) và J-cut pre-roll (`j_cut_ms`, tối đa `2500ms`).
 - **HTML5/SVG GFX (`cinecore-gfx`)**:
   - `html_renderer.rs` gọi trực tiếp trình duyệt Chrome/Edge qua giao thức CDP (WebSocket / localhost headless), gọi hàm JavaScript `window.renderFrame(tSec, progress)` từng frame theo `fps` (30/60) và pipe raw RGBA/PNG qua `ffmpeg` thành MP4 (hoặc WebM transparent).
-  - 7 template có sẵn trong `templates.rs`: `stat_bar` (hỗ trợ `prefix`, `unit`, màu hex riêng từng thanh), `timeline`, `quote_card`, `comparison`, `map_route` (tự động chuẩn hóa tọa độ pixel `>100` về khung bản đồ + pass chống chồng nhãn + lưới kinh vĩ tuyến), `headline_card`, `kinetic_metaphor`.
+  - Mẫu HTML nằm trong `assets/gfx_templates/`. Tên gọi và các trường dữ liệu do `templates.rs` xử lý. Các mẫu gồm `titlecard_reveal`, `split_diptych`, `evidence_highlight`, `2d_cutout_collage`, `map_flight_route`, `archival_frame` và `caption_skin`. Xem thêm `tests/gfx_smoke.py`.
   - **Saliency & Ken Burns**: `detect_image_focal_point` định vị gương mặt/chủ thể để `make_smart_ken_burns_keyframes` zoom/pan không cắt cụt đầu.
 
 ### Tầng 6 — Kiểm định Trung thực Critic-Refiner (`cinecore-critic`)
@@ -219,50 +232,8 @@ Khi truyền `--register-in-capcut`, engine tự cập nhật `root_meta_info.js
 
 ---
 
-## 5. Playbook Vận hành cho LLM Khác (CLI & Quy tắc Vàng)
+## 5. Quy trình vận hành
 
-### Kịch bản chuẩn (Phim tài liệu / Video dài từ Script hoặc Voice MP3)
+Dùng [CineCore Director](.agent/skills/cinecore-director/SKILL.md) để chuẩn bị nguồn, chọn preset, khóa cảnh và kiểm tra dự án. Tất cả lệnh và cờ được lập chỉ mục từ CLI tại [docs/CLI.md](docs/CLI.md). Với cảnh có dữ liệu JSON phức tạp, ưu tiên `export --gfx-batch` kèm tệp UTF-8 để giữ nguyên dấu và ký tự đặc biệt trong PowerShell.
 
-```powershell
-# 0. Thiết lập biến môi trường (PowerShell)
-$env:HF_HOME = "F:\AME_models\hf"
-$env:CINECORE_YTDLP_COOKIES = "C:\path\to\www.youtube.com_cookies.txt" # nếu dùng YouTube
-
-# 1. Tạo SRT từ MP3/WAV (hoặc chuẩn bị sẵn script.srt + blueprint.json)
-python workers\deep_analyze.py --mode transcribe-srt --input voice.mp3 --output projects\demo\script.srt
-.\target\release\cinecore.exe init --project-dir projects\demo --topic "<Chủ đề>" --title "<Tiêu đề>" --plugin top15_docu --srt projects\demo\script.srt --voice voice.mp3
-
-# 2. Thu thập nguồn Internet (zero-key + Mixkit + CDP Network Sniffer + SearXNG optional)
-.\target\release\cinecore.exe hunt-v3 --blueprint projects\demo\blueprint.json --materialize --manifest projects\demo\sources.json --media-dir projects\demo\hunted_media --max-videos 3 --max-photos 2 --out-index projects\demo\hunt.json
-.\target\release\cinecore.exe cdp-sniff --url "https://mixkit.co/free-stock-video/discover/ocean/" --timeout 12
-
-# 3. Render HTML5 GFX cho các beat đồ họa (lấy start_ms & duration từ blueprint.json)
-.\target\release\cinecore.exe gfx --template map_route --data '<json>' --out projects\demo\gfx\b05.mp4 --duration 4.2 --gfx-plan projects\demo\gfx_plan.json --beat-id 5 --start-ms 13500
-
-# 4. Ingest -> GroundingDINO Object Telemetry -> Story Bible -> Unified Context Graph -> Global Vault
-.\target\release\cinecore.exe vault-ingest --manifest projects\demo\sources.json --vault-dir projects\demo\vault
-.\target\release\cinecore.exe detect-objects --vault projects\demo\vault\vault.json
-.\target\release\cinecore.exe understand --vault projects\demo\vault\vault.json --out-bible projects\demo\story_bible.json
-.\target\release\cinecore.exe graph-index --vault projects\demo\vault\vault.json
-.\target\release\cinecore.exe global-sync --vault projects\demo\vault\vault.json
-
-# 5. Pha 1 (3-Vector Recall) -> EditPack -> Pha 2 (LLM xem batch_XX_sheet.jpg + viết lock.json) -> Cut cuối
-.\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --out projects\demo\solved_stage1.json
-.\target\release\cinecore.exe edit-pack --solved projects\demo\solved_stage1.json --vault projects\demo\vault\vault.json --out-dir projects\demo\edit_packs --smart
-# (LLM đọc batch_XX_sheet.jpg + batch_XX_brief.md -> xuất lock.json)
-.\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --lock projects\demo\lock.json --materialize-dir projects\demo\media --out projects\demo\solved.json
-
-# 6. Watch-Listen-Patch Tự động (1 lệnh) -> Export CapCut Studio Complete
-.\target\release\cinecore.exe watch-critic --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --blueprint projects\demo\blueprint.json --gfx-plan projects\demo\gfx_plan.json --plugin top15_docu --out-dir projects\demo\watch_critic --backend auto --apply
-Get-Process CapCut -ErrorAction SilentlyContinue | Stop-Process -Force
-.\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --draft-name My_Project --separate-quote-stems --master-audio --studio-visuals --register-in-capcut
-```
-
-### Các Bẫy Kỹ thuật & Quy tắc Bắt buộc Tránh
-
-1. **Nhạc nền chồng nhau (`Double BGM`)**: Nếu file audio đầu vào (từ kênh YouTube / bản thu hoàn chỉnh) đã mix sẵn nhạc nền, bắt buộc đặt `"bgm_path": ""` và `"bgm_by_mood": {}` trong `blueprint.json` trước khi chạy `cut`/`export`, nếu không track `A2_BackgroundMusic` sẽ đè nhạc thứ hai lên trên.
-2. **Đóng CapCut Desktop trước khi `--register-in-capcut`**: CapCut giữ trạng thái danh sách dự án trong RAM; nếu không tắt process `CapCut.exe` trước khi export, CapCut sẽ ghi đè ngược `root_meta_info.json` khi thoát.
-3. **PowerShell Quoting với JSON (`cinecore gfx --data`)**: PowerShell cắt chuỗi JSON khi có khoảng trắng/ngoặc kép nếu truyền trực tiếp biến `$json`; luôn gọi `cinecore.exe gfx` qua Python `subprocess.run([...])` khi truyền chuỗi JSON phức tạp.
-4. **Hạn chế YouTube trên Windows 11**: `yt-dlp --cookies-from-browser chrome/edge` bị chặn bởi khóa DPAPI của Windows 11; hãy xuất file `cookies.txt` chuẩn Netscape và gán vào `CINECORE_YTDLP_COOKIES`, hoặc dùng `--no-youtube` để khai thác `mixkit_video` + `archive_org` + `nasa_media` + `wikimedia`.
-5. **Tỷ lệ `yt-dlp` & Seeking Stream dài**: Khi cắt nhiều đoạn gameplay 45–60s từ video YouTube dài qua `ffmpeg -ss ... -i <googlevideo_url>`, một số stream `VISIONOS`/high-bitrate có thể bị throttle gây timeout; ưu tiên `h264/avc1` (`bestvideo[height<=720][vcodec^=avc1][ext=mp4]`) hoặc dùng `sniper-clip` / `--download-sections` thay vì `-ss` thuần trên luồng throttled.
-6. **Không tin điểm Audit mù quáng**: Luôn mở và nhìn trực tiếp `audit_reel.jpg`, `gfx_check.jpg` và `batch_XX_sheet.jpg` để phát hiện chữ cháy giữa khung hình, watermark, mặt streamer hoặc sai bối cảnh ngày/đêm trước khi xuất bản cuối.
+Khi đăng ký vào thư viện CapCut trên máy, đóng trình biên tập trước để tránh hai tiến trình cùng thay đổi danh mục. Khi thử nghiệm, đặt `--drafts-root` vào thư mục riêng. Kiểm tra các tệp nguồn và xem bản MP4 để duyệt trước khi mở dự án trên CapCut Desktop.

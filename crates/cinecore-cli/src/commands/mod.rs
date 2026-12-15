@@ -161,9 +161,9 @@ enum Commands {
     PlanBlueprint(plan_blueprint::Options),
     /// Hunt clean multi-tier sources (Local + Wikimedia/Wikipedia/Openverse/TMDB/Pexels + yt-dlp slices)
     HuntSources(hunt_sources::Options),
-    /// Closed-loop gap refill: hunt extra sources ONLY for weak beats (< siglip-threshold), then incremental re-ingest & re-solve
+    /// Find extra sources for weak beats, update the vault and solve again.
     HuntGaps(hunt_gaps::Options),
-    /// Paste any public URL(s) -> Zero-Download Stream Inspection + precision slice + global cache + optional incremental vault ingest
+    /// Ingest URLs. Use --transcript-only for a bounded, subtitle-matched MP4 section.
     IngestUrls(ingest_urls::Options),
     /// Select indexed local music by mood and distance to the requested climax
     HuntBgm(hunt_bgm::Options),
@@ -175,6 +175,7 @@ enum Commands {
     Validate(validate::Options),
     /// Export SolvedTimeline into CapCut Desktop 9.x draft
     ExportCapcut(export_capcut::Options),
+    /// Render a proof timeline for review.
     RenderProof(render_proof::Options),
     /// Render batch contact sheets (Top 5 candidates [A..E] per beat) for Antigravity VLM picture lock
     RenderVlmSheets(render_vlm_sheets::Options),
@@ -182,11 +183,11 @@ enum Commands {
     ApplyDirectorLock(apply_director_lock::Options),
     /// Generate Human Missing-Source Checklist for beats below SigLIP threshold
     MissingReport(missing_report::Options),
-    /// Launch CineCore v1.0 Director Studio Web UI
+    /// Start the local Director Studio web UI for a solved project.
     ServeUi(serve_ui::Options),
-    /// End-to-end 1-command project runner: plan -> hunt -> ingest -> solve -> gap-refill -> export CapCut
+    /// Plan, search, ingest, solve, refill gaps and export a CapCut draft.
     RunProject(run_project::Options),
-    /// Build Hierarchical Film Story Bible + Character Cast Clusters + Scene Sheets (CineCore 2.0)
+    /// Build a film story bible, cast clusters and scene sheets.
     IndexFilm(index_film::Options),
     /// Apply LLM/VLM character names & scene summaries into Story Bible and Vault atoms
     EnrichBible(enrich_bible::Options),
@@ -194,13 +195,13 @@ enum Commands {
     DenseSlice(dense_slice::Options),
     /// List modular Style Plugins (cartridge + director rules + quote policy)
     ListPlugins(list_plugins::Options),
-    /// 0-MB Virtual Web Media metadata & transcript search
+    /// Search web video metadata and transcripts.
     VirtualSearch(virtual_search::Options),
-    /// Lazily download ONLY chosen slices from VirtualMediaIndex into Global Cache + Manifest
+    /// Retrieve selected sections from a virtual index into a cache and manifest.
     VirtualMaterialize(virtual_materialize::Options),
-    /// Zero-Key Universal Web + Entity Media Discovery (with optional API key boost)
+    /// Find sources for a topic or entity, optionally using configured providers.
     HuntV3(hunt_v3::Options),
-    /// Sniff any public webpage URL for clean OpenGraph/JSON-LD ArticleEvidence + watermark-free media
+    /// Extract article evidence and media candidates from a public web page.
     SniffUrl(sniff_url::Options),
     /// Materialize & verify clean candidates from a UniversalHuntIndex JSON into manifest + media_dir
     MaterializeV3(materialize_v3::Options),
@@ -210,51 +211,51 @@ enum Commands {
     BuildSfxPack(build_sfx_pack::Options),
     /// Plan multi-track Pro Sound Design (dynamic BGM arc, music drops, risers, booms, shutters)
     DesignAudio(design_audio::Options),
-    /// Plan Motion Graphics (THEN|NOW Split-Screens, Newspaper Evidence Cards, Kinetic Callouts, Punch-Ins) and optionally render MP4 overlays
+    /// Plan split screens, evidence cards, kinetic captions and punch-ins.
     DesignGfx(design_gfx::Options),
-    /// Critic and refiner: score every beat, swap weak/dirty atoms cleanly, list missing hunt queries
+    /// Score edits and propose changes to weak shots.
     Critique(critique::Options),
-    /// 1-Command Studio Finishing Pipeline: Prosody -> Sound Design -> Motion GFX + MP4 Render -> Critic-Refiner -> 13-Track CapCut Export
+    /// Run prosody, sound, graphics and editorial review before CapCut export.
     PolishV3(polish_v3::Options),
-    /// CineCore 4.0 Eyes: Zero-Download YouTube Storyboard Grid + Transcript Scout (visually inspect timestamps before downloading!)
+    /// Inspect available YouTube storyboards and transcripts before selecting sections.
     ScoutVideo(scout_video::Options),
-    /// CineCore 4.0 Hands: Precision download ONLY [start..end] seconds at 1080p MP4, optionally registering in manifest + SceneCard
+    /// Retrieve a timed section and optionally register it in a source manifest.
     SniperClip(sniper_clip::Options),
-    /// CineCore 4.0 Brain: Attach VLM-authored SceneCards JSON onto VaultStore atoms & sync clean status
+    /// Attach scene descriptions to vault atoms and update their review state.
     TagSceneCard(tag_scene_card::Options),
-    /// CineCore 4.0 Unified Vault: Index YouTube videos/movies directly via storyboard sprites + GPU SigLIP2 (0 MB MP4 downloaded!)
+    /// Index a video using storyboard images and SigLIP embeddings.
     VirtualIngest(virtual_ingest::Options),
-    /// CineCore 4.0 Lazy Sniper: Download ONLY winning virtual atoms in solved.json at 1080p MP4 & link them in vault.json
+    /// Retrieve selected virtual atoms and update paths in the project vault.
     MaterializeSolved(materialize_solved::Options),
-    /// CineCore 4.0 Real Video Watcher: Render 2-5fps timestamped frames + Audio Waveform for precision cut/emotion inspection
+    /// Sample timestamped frames and a waveform for clip review.
     InspectClip(inspect_clip::Options),
-    /// [5.0 Verb 1/8] Initialize project workspace + clean sources.json + starter/SRT blueprint.json
+    /// Create a project directory, source manifest and starter or SRT-based blueprint.
     Init(init::Options),
-    /// [5.0 Verb 2/8] Transcribe/analyze voiceover prosody & snap DirectorBlueprint cuts to breath pauses
+    /// Transcribe or analyze narration and align cuts to breath pauses.
     Voice(voice::Options),
-    /// [5.0 Verb 3/8] Unified Discovery (Local + Web + 0-MB YouTube Storyboards + Auto Focal-Point Analysis)
+    /// Discover local and web media for a project.
     Hunt(hunt::Options),
     /// Promote Filter-1 winning Internet videos into first-class scdet (threshold=11) + 5-frame 1.0fps Salience sources
     PromoteInternet(promote_internet::Options),
-    /// [5.0 Verb 4/9] Story Bible Brain: index long video (>=3m) into Story Scenes + Cast Clusters + Dialogue SRT, and optionally enrich Vault atoms
+    /// Index long-form footage and produce a story bible.
     Understand(understand::Options),
-    /// [5.0 Verb 4/8] Director Eyes: render 3-frame VLM sheets (--mode sheets) OR 2-5fps waveform clip strip (--mode clip)
+    /// Render candidate contact sheets for review.
     See(see::Options),
-    /// [5.0 Verb 5/8] Programmable HTML5/SVG 1080p60 Motion Graphics renderer (pure Rust Chrome CDP -> MP4/WebM alpha)
+    /// Render a named template or HTML scene into a motion graphics asset.
     Gfx(gfx::Options),
-    /// [5.0 Verb 6/8] Solve sequence + apply VLM Lock JSON + lazy sniper-download winning 1080p clips
+    /// Solve the timeline with optional director locks and music structure.
     Cut(cut::Options),
-    /// [6.0 Verb] Build compact token-saving Contextual Edit Packs (1 contact sheet + 3-layer SRT/Internet context brief per batch) for LLM Director shot selection
+    /// Build a compact summary for contextual editing.
     EditPack(edit_pack::Options),
-    /// [6.0 Verb] Build Pure-Rust Temporal Context Graph (prev/next EventArc links + temporal_embedding + context_text) and optional GPU story_embedding on any Vault
+    /// Build temporal links and contextual embeddings for a vault.
     GraphIndex(graph_index::Options),
-    /// [5.5 Verb 10/10] Closed-loop Auto-Refill ONLY for weak/missing non-GFX beats + Refill Report
+    /// Fill weak or missing beats and write a report.
     Refill(refill::Options),
-    /// [5.0 Verb 7/8] Critic audit + pure-Rust FFmpeg Rough-Cut Review Strip (audit_reel.jpg + voice waveform)
+    /// Audit a rough cut and render an image strip with a waveform.
     Audit(audit::Options),
-    /// [5.0 Verb 8/8] Studio Finish -> 13-Track CapCut Project (Smart Face Ken Burns + HTML GFX + J-Cut + Multi-Mood BGM)
+    /// Export a 13-track CapCut draft with optional V5 graphics, captions and mastered audio.
     Export(export::Options),
-    /// Autonomous Watch-Listen-Patch loop: render 480p proxy -> audit -> multimodal/local critic -> apply patches -> re-audit
+    /// Review a proxy or completed video and optionally apply editorial changes.
     WatchCritic(watch_critic::Options),
     /// Fast 480p@15fps NVENC proxy preview render with optional Beat HUD, GFX overlays & voice+BGM mix for multimodal critic screening
     PreviewRender(preview_render::Options),
@@ -262,7 +263,7 @@ enum Commands {
     ApplyPatches(apply_patches::Options),
     /// Generate compact LLM-readable vault_inventory.md from VaultStore (+ optional StoryBible)
     Inventory(inventory::Options),
-    /// Zero-SSD In-RAM Probe & SigLIP2 GPU Filter for remote MP4/M3U8 URLs (allows 480p/720p with soft penalty)
+    /// Evaluate frames from remote MP4 or M3U8 sources in memory.
     ProbeRam(probe_ram::Options),
     /// Enrich clean Vault atoms with in-RAM acoustic tags, optical flow direction, and optional VLM OCR/action, then rebuild graph + inventory
     EnrichVault(enrich_vault::Options),
@@ -270,7 +271,7 @@ enum Commands {
     DetectObjects(detect_objects::Options),
     /// Run opt-in SAM2.1 video segmentation + bounding-box tracking (callout | spotlight | text_behind)
     TrackObject(track_object::Options),
-    /// Sniff live webpage video/image streams via Chrome CDP Network Interception (Zero-Cost Eye of God Tier 2)
+    /// List images and video streams loaded by a public web page in Chromium.
     CdpSniff(cdp_sniff::Options),
     /// Sync clean Vault atoms + sources into the Global Compounding Vault
     GlobalSync(global_sync::Options),

@@ -176,9 +176,13 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
                 if photo
                 else ["-ss", off / 1e6, "-t", src / 1e6]
             )
+            # A change of color metadata between concatenated shots can make
+            # FFmpeg reinitialize the filter graph, losing frames and overlays.
+            # Convert to one SDR matrix and tag every intermediate consistently.
             filt = (
                 f"setpts=(PTS-STARTPTS)*{dur / src:.9f},fps={fps},"
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease:"
+                "out_color_matrix=bt709:out_range=tv,"
                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x08141b,setsar=1,"
                 f"tpad=stop_mode=clone:stop_duration={dur / 1e6:.5f},format=yuv420p"
             )
@@ -204,6 +208,14 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
                 "veryfast",
                 "-crf",
                 17,
+                "-colorspace",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
                 "-video_track_timescale",
                 fps * 1000,
                 tmp / name,
@@ -257,7 +269,11 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
             int(streams["video"]["nb_frames"]) != round(total * fps / 1e6)
             or abs(float(streams["audio"]["duration"]) - total / 1e6) > 0.05
         ):
-            raise ValueError("Preview clock differs from draft")
+            raise ValueError(
+                f"Preview clock differs from draft: expected {round(total * fps / 1e6)} "
+                f"frames and {total / 1e6:.6f}s of audio, got "
+                f"{streams['video']['nb_frames']} and {streams['audio']['duration']}s"
+            )
         (tmp / "review.mp4").rename(out)
     return dict(
         output=str(out),

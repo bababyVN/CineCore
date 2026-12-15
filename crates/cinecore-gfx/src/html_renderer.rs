@@ -370,7 +370,8 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
 fn to_file_url(path: &Path) -> Result<String> {
     let abs = fs::canonicalize(path).with_context(|| format!("Canonicalize {}", path.display()))?;
     let clean = abs.to_string_lossy().replace("\\\\?\\", "").replace('\\', "/");
-    let encoded = clean.replace(' ', "%20");
+    let encoded = clean.replace('%', "%25").replace(' ', "%20")
+        .replace('#', "%23").replace('?', "%3F");
     if encoded.starts_with('/') {
         Ok(format!("file://{encoded}"))
     } else {
@@ -479,23 +480,28 @@ pub fn render_html_to_video(
     let url = to_file_url(html_path)?;
     cdp_call(&mut ws, &mut msg_id, "Page.navigate", json!({ "url": url }))?;
 
-    // Wait for DOM load & fonts ready
-    for _ in 0..50 {
+    // Do not accept the previous about:blank document as a completed load.
+    let mut loaded = false;
+    for _ in 0..80 {
         let r = cdp_call(
             &mut ws,
             &mut msg_id,
             "Runtime.evaluate",
             json!({
-                "expression": "document.readyState === 'complete'",
+                "expression": "location.protocol === 'file:' && document.readyState === 'complete'",
                 "returnByValue": true
             }),
         )?;
         if r.pointer("/result/value").and_then(|v| v.as_bool()) == Some(true) {
+            loaded = true;
             break;
         }
         thread::sleep(Duration::from_millis(60));
     }
-    let _ = cdp_call(
+    if !loaded {
+        bail!("Scene did not finish loading: {}", html_path.display());
+    }
+    cdp_call(
         &mut ws,
         &mut msg_id,
         "Runtime.evaluate",
@@ -504,10 +510,10 @@ pub fn render_html_to_video(
             "awaitPromise": true,
             "returnByValue": true
         }),
-    );
+    )?;
 
     let words_json = serde_json::to_string(&opts.word_events)?;
-    let _ = cdp_call(
+    cdp_call(
         &mut ws,
         &mut msg_id,
         "Runtime.evaluate",
@@ -515,10 +521,17 @@ pub fn render_html_to_video(
             "expression": format!("window.__CINECORE_WORD_EVENTS__ = {words_json}; true"),
             "returnByValue": true
         }),
-    );
+    )?;
 
     let extension = out_path.extension().and_then(|e| e.to_str()).context("GFX needs a file extension")?;
     let staged = out_path.with_file_name(format!(".cinecore-{uniq}.partial.{extension}"));
+    struct PendingRender(PathBuf);
+    impl Drop for PendingRender {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _pending = PendingRender(staged.clone());
     let fast = !opts.transparent && env::var("CINECORE_FAST_GFX").is_ok_and(|v| v == "1");
     let mut ff_cmd = Command::new("ffmpeg");
     ff_cmd.args([
@@ -579,52 +592,59 @@ pub fn render_html_to_video(
         s
     });
 
-    for idx in 0..total_frames {
-        let t_sec = idx as f64 / fps as f64;
-        let t_ms = t_sec * 1000.0;
-        let progress = if total_frames > 1 {
-            idx as f64 / (total_frames - 1) as f64
-        } else {
-            1.0
-        };
+    let capture = (|| -> Result<()> {
+        for idx in 0..total_frames {
+            let t_sec = idx as f64 / fps as f64;
+            let t_ms = t_sec * 1000.0;
+            let progress = if total_frames > 1 {
+                idx as f64 / (total_frames - 1) as f64
+            } else {
+                1.0
+            };
 
-        let step_js = format!(
-            "(async () => {{\
-               const tMs = {t_ms:.4}, tSec = {t_sec:.6}, p = {progress:.6};\
-               for (const a of document.getAnimations()) {{ a.pause(); a.currentTime = tMs; }}\
-               if (typeof window.renderFrame === 'function') {{ await window.renderFrame(tSec, p, {idx}, {total_frames}, window.__CINECORE_WORD_EVENTS__ || []); }}\
-               await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
-               return true;\
-             }})()"
-        );
-        cdp_call(
-            &mut ws,
-            &mut msg_id,
-            "Runtime.evaluate",
-            json!({
-                "expression": step_js,
-                "awaitPromise": true,
-                "returnByValue": true
-            }),
-        )?;
+            let step_js = format!(
+                "(async () => {{\
+                   const tMs = {t_ms:.4}, tSec = {t_sec:.6}, p = {progress:.6};\
+                   for (const a of document.getAnimations()) {{ a.pause(); a.currentTime = tMs; }}\
+                   if (typeof window.renderFrame === 'function') {{ await window.renderFrame(tSec, p, {idx}, {total_frames}, window.__CINECORE_WORD_EVENTS__ || []); }}\
+                   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
+                   return true;\
+                 }})()"
+            );
+            cdp_call(
+                &mut ws,
+                &mut msg_id,
+                "Runtime.evaluate",
+                json!({
+                    "expression": step_js,
+                    "awaitPromise": true,
+                    "returnByValue": true
+                }),
+            )?;
 
-        let shot = cdp_call(
-            &mut ws,
-            &mut msg_id,
-            "Page.captureScreenshot",
-            if fast {json!({ "format": "jpeg", "quality":96, "fromSurface": true })}
-            else {json!({ "format": "png", "fromSurface": true, "optimizeForSpeed":true })},
-        )?;
-        let b64 = shot["data"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Missing screenshot data from Chrome CDP"))?;
-        let png_bytes = decode_base64(b64)?;
-        ff_stdin.write_all(&png_bytes)?;
+            let shot = cdp_call(
+                &mut ws,
+                &mut msg_id,
+                "Page.captureScreenshot",
+                if fast {json!({ "format": "jpeg", "quality":96, "fromSurface": true })}
+                else {json!({ "format": "png", "fromSurface": true, "optimizeForSpeed":true })},
+            )?;
+            let b64 = shot["data"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Missing screenshot data from Chrome CDP"))?;
+            let png_bytes = decode_base64(b64)?;
+            ff_stdin.write_all(&png_bytes)?;
+        }
+
+        Ok(())
+    })();
+    if capture.is_err() {
+        let _ = ff_child.kill();
     }
-
     drop(ff_stdin);
     let status = ff_child.wait()?;
     let stderr_txt = stderr_handle.join().unwrap_or_default();
+    capture.context("Could not render the complete HTML scene")?;
     if !status.success() {
         bail!("FFmpeg HTML GFX encode failed: {stderr_txt}");
     }

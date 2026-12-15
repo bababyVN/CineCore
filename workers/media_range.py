@@ -105,7 +105,13 @@ def fetch_window(url: str, start: float, end: float, dest: Path):
         raise ValueError("Missing selected media interval")
     first = selected[0].offset
     limit = selected[-1].offset + selected[-1].length
-    if len(header) + limit - first >= size or limit - first > MAX_WINDOW_BYTES:
+    # Reject the entire media even if padding, an extended header or a trailing
+    # metadata box keeps the byte count just below the advertised file size.
+    if (
+        len(selected) == len(fragments)
+        or len(header) + limit - first >= size
+        or limit - first > MAX_WINDOW_BYTES
+    ):
         raise ValueError("Not a bounded section")
     payload, total = fetch(url, first, limit)
     if size != total:

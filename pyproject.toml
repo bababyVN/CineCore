@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cinecore-workers"
+version = "0.8.1"
+description = "Dependency groups for the local CineCore worker scripts"
+requires-python = ">=3.11"
+dependencies = [
+    "filelock>=3.13",
+    "numpy>=1.26,<3",
+    "opencv-python>=4.9",
+    "Pillow>=10.2",
+    "psutil>=5.9",
+    "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+vision-gpu = [
+    "torch>=2.5",
+    "torchvision>=0.20",
+    "transformers>=4.53,<5",
+    "faster-whisper>=1.1",
+    "insightface>=1.0",
+    "onnxruntime>=1.18",
+]
+crawler = [
+    "beautifulsoup4>=4.12",
+    "crawl4ai>=0.6",
+    "trafilatura>=2.0",
+    "yt-dlp>=2025.1.15",
+    "pytesseract>=0.3.13",
+]
+audio-pro = ["librosa>=0.10.2", "soundfile>=0.12"]
+review = ["mcp>=1.10,<2", "ollama>=0.6,<1"]
+test = ["pytest>=8", "ruff>=0.9"]
+
+# This project installs dependency metadata. The Rust CLI runs workers from the checkout.
+[tool.setuptools]
+packages = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
