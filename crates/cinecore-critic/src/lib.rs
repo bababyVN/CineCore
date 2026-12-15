@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
 
+pub mod dropoff;
+pub use dropoff::{detect_cognitive_dropoffs, DropoffZone};
 pub mod patches;
 pub use patches::{apply_critic_patches, parse_critic_patches, CriticPatchOp, PatchApplyReport};
 use cinecore_audio::SoundDesignPlan;
@@ -49,6 +51,8 @@ pub struct TimelineCritiqueReport {
     pub refill_queries: Vec<String>,
     #[serde(default)]
     pub actionable_summary: Vec<String>,
+    #[serde(default)]
+    pub dropoff_zones: Vec<DropoffZone>,
 }
 
 impl TimelineCritiqueReport {
@@ -90,6 +94,19 @@ impl TimelineCritiqueReport {
         );
         for line in &self.actionable_summary {
             md.push_str(&format!("- {line}\n"));
+        }
+        if !self.dropoff_zones.is_empty() {
+            md.push_str("\n## Cognitive Drop-off Risk Zones\n");
+            for z in self.dropoff_zones.iter().take(15) {
+                md.push_str(&format!(
+                    "- `{:.1}s..{:.1}s` (Beat #{}) [sev {:.2}]: {}\n",
+                    z.start_ms as f64 / 1000.0,
+                    z.end_ms as f64 / 1000.0,
+                    z.center_beat_id,
+                    z.severity,
+                    z.risk_reason
+                ));
+            }
         }
         if !self.weak_beats.is_empty() {
             md.push_str("\n## Weak Beats Needing Stronger Sources (`cinecore hunt-v3`)\n");
@@ -576,6 +593,17 @@ pub fn evaluate_timeline(
         }
     }
 
+    let dropoff_zones = detect_cognitive_dropoffs(tl, vault);
+    for z in &dropoff_zones {
+        actionable_summary.push(format!(
+            "DROPOFF RISK {:.1}s..{:.1}s (beat {}): {}",
+            z.start_ms as f64 / 1000.0,
+            z.end_ms as f64 / 1000.0,
+            z.center_beat_id,
+            z.risk_reason
+        ));
+    }
+
     TimelineCritiqueReport {
         project_name: tl.project_name.clone(),
         total_beats: tl.nodes.len(),
@@ -592,6 +620,7 @@ pub fn evaluate_timeline(
         weak_beats,
         refill_queries,
         actionable_summary,
+        dropoff_zones,
     }
 }
 
@@ -1170,5 +1199,30 @@ mod tests {
         assert_eq!(rep.missing_beats, vec![1]);
         // Delta clamped to +160ms: 100 + 160 = 260
         assert_eq!(tl.nodes[1].best_in_offset_ms, 260);
+    }
+
+    #[test]
+    fn cognitive_dropoff_flags_long_monotonous_stretch() {
+        let tl = SolvedTimeline {
+            nodes: (1..=7)
+                .map(|i| SolvedNode {
+                    node: StoryNode {
+                        id: i,
+                        start_ms: (i as u64 - 1) * 4000,
+                        end_ms: i as u64 * 4000,
+                        tier: BeatTier::Broll,
+                        narration: format!("Beat {i}"),
+                        ..Default::default()
+                    },
+                    chosen_atom_id: Some(format!("a{i}")),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let vault = VaultStore::default();
+        let zones = detect_cognitive_dropoffs(&tl, &vault);
+        assert!(!zones.is_empty());
+        assert!(zones.iter().any(|z| z.risk_reason.contains("uninterrupted") || z.risk_reason.contains("Monotonous")));
     }
 }

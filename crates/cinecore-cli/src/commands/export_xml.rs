@@ -1,0 +1,42 @@
+use super::*;
+use cinecore_export::{export_fcp7_xml, export_otio_json};
+
+#[derive(clap::Args)]
+pub(super) struct Options {
+    #[arg(long)]
+    solved: PathBuf,
+    #[arg(long)]
+    vault: PathBuf,
+    #[arg(long)]
+    gfx_plan: Option<PathBuf>,
+    /// Output FCP7 XMEML path (DaVinci Resolve / Adobe Premiere Pro)
+    #[arg(long)]
+    out_xml: Option<PathBuf>,
+    /// Output OpenTimelineIO (.otio) JSON path
+    #[arg(long)]
+    out_otio: Option<PathBuf>,
+}
+
+pub(super) fn run(args: Options) -> Result<()> {
+    let tl = SolvedTimeline::load(&args.solved)?;
+    let vs = VaultStore::load(&args.vault)?;
+    let gp = args
+        .gfx_plan
+        .as_ref()
+        .filter(|p| p.is_file())
+        .map(|p| MotionGfxPlan::load(p))
+        .transpose()?;
+
+    let base_dir = args.solved.parent().unwrap_or(Path::new("."));
+    let xml_p = args.out_xml.unwrap_or_else(|| base_dir.join("timeline.xml"));
+    let otio_p = args.out_otio.unwrap_or_else(|| base_dir.join("timeline.otio"));
+
+    export_fcp7_xml(&tl, &vs, gp.as_ref(), &xml_p)?;
+    export_otio_json(&tl, &vs, gp.as_ref(), &otio_p)?;
+    println!(
+        "Exported Resolve/Premiere XML -> {} | OTIO -> {}",
+        xml_p.display(),
+        otio_p.display()
+    );
+    Ok(())
+}

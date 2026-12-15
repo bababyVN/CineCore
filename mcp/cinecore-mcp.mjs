@@ -277,6 +277,73 @@ const TOOLS = [
       required: ["solved", "vault"],
     },
   },
+  {
+    name: "cinecore_extract_style_dna",
+    description: "Extract pacing curves, shot-size ratios, warmth score, and recommended master_look from any reference video into style_dna.json (0 AI tokens).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video: { type: "string" },
+        out_json: { type: "string" },
+      },
+      required: ["video", "out_json"],
+    },
+  },
+  {
+    name: "cinecore_seed_faces",
+    description: "Auto-seed clean reference portraits into reference_faces/ via Wikipedia, Wikimedia Commons, and optional TMDB.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        entity: { type: "string" },
+        era: { type: "string", enum: ["", "then", "now"], default: "" },
+        blueprint: { type: "string" },
+        out_dir: { type: "string", default: "reference_faces" },
+        max_photos: { type: "integer", default: 3 },
+      },
+    },
+  },
+  {
+    name: "cinecore_export_xml",
+    description: "Export SolvedTimeline into DaVinci Resolve / Adobe Premiere Pro FCP7 XML (timeline.xml) and OpenTimelineIO JSON (timeline.otio).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        solved: { type: "string" },
+        vault: { type: "string" },
+        gfx_plan: { type: "string" },
+        out_xml: { type: "string" },
+        out_otio: { type: "string" },
+      },
+      required: ["solved", "vault"],
+    },
+  },
+  {
+    name: "cinecore_produce",
+    description: "1-Command Pro Production Pipeline: init -> polish-script -> seed-faces -> hunt-v3 -> vault-ingest -> cut -> targeted watch-critic -> CapCut + Resolve XML/OTIO export.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project_dir: { type: "string" },
+        title: { type: "string" },
+        topic: { type: "string" },
+        plugin: { type: "string", default: "top15_docu" },
+        voice: { type: "string" },
+        srt: { type: "string" },
+        media_dir: { type: "string" },
+        style_dna: { type: "string" },
+        auto_hunt: { type: "boolean", default: false },
+        seed_faces: { type: "boolean", default: false },
+        backend: { type: "string", enum: ["auto", "local", "ollama", "gemini", "openai"], default: "auto" },
+        aspect: { type: "string", enum: ["16:9", "9:16"], default: "16:9" },
+        master_look: { type: "string", default: "cinematic_warm" },
+        arrange_bgm_stems: { type: "boolean", default: false },
+        export_xml: { type: "boolean", default: true },
+        register_in_capcut: { type: "boolean", default: false },
+      },
+      required: ["project_dir"],
+    },
+  },
 ];
 
 async function handleToolCall(name, args) {
@@ -532,6 +599,54 @@ async function handleToolCall(name, args) {
       return { content };
     }
 
+    if (name === "cinecore_extract_style_dna") {
+      const cliArgs = ["extract-style-dna", "--video", String(args.video), "--out", String(args.out_json)];
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
+    }
+
+    if (name === "cinecore_seed_faces") {
+      const cliArgs = ["seed-faces", "--out-dir", String(args.out_dir || "reference_faces"), "--max-photos", String(args.max_photos ?? 3)];
+      if (args.entity) cliArgs.push("--entity", String(args.entity));
+      if (args.era) cliArgs.push("--era", String(args.era));
+      if (args.blueprint) cliArgs.push("--blueprint", String(args.blueprint));
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
+    }
+
+    if (name === "cinecore_export_xml") {
+      const cliArgs = ["export-xml", "--solved", String(args.solved), "--vault", String(args.vault)];
+      if (args.gfx_plan) cliArgs.push("--gfx-plan", String(args.gfx_plan));
+      if (args.out_xml) cliArgs.push("--out-xml", String(args.out_xml));
+      if (args.out_otio) cliArgs.push("--out-otio", String(args.out_otio));
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
+    }
+
+    if (name === "cinecore_produce") {
+      const cliArgs = [
+        "produce",
+        "--project-dir", String(args.project_dir),
+        "--plugin", String(args.plugin || "top15_docu"),
+        "--backend", String(args.backend || "auto"),
+        "--aspect", String(args.aspect || "16:9"),
+        "--master-look", String(args.master_look || "cinematic_warm"),
+      ];
+      if (args.title) cliArgs.push("--title", String(args.title));
+      if (args.topic) cliArgs.push("--topic", String(args.topic));
+      if (args.voice) cliArgs.push("--voice", String(args.voice));
+      if (args.srt) cliArgs.push("--srt", String(args.srt));
+      if (args.media_dir) cliArgs.push("--media-dir", String(args.media_dir));
+      if (args.style_dna) cliArgs.push("--style-dna", String(args.style_dna));
+      if (args.auto_hunt) cliArgs.push("--auto-hunt");
+      if (args.seed_faces) cliArgs.push("--seed-faces");
+      if (args.arrange_bgm_stems) cliArgs.push("--arrange-bgm-stems");
+      if (args.export_xml !== false) cliArgs.push("--export-xml");
+      if (args.register_in_capcut) cliArgs.push("--register-in-capcut");
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
+    }
+
     return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
   } finally {
     cleanup();
@@ -567,7 +682,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "cinecore-mcp", version: "9.0.0" },
+          serverInfo: { name: "cinecore-mcp", version: "9.5.0" },
         },
       });
     } else if (method === "ping") {

@@ -7,6 +7,8 @@ use std::path::Path;
 pub mod pacing;
 pub mod music;
 pub use music::*;
+pub mod style_dna;
+pub use style_dna::{ShotSizeRatios, StyleDna};
 pub mod planner;
 pub use planner::{compile_blueprint_from_srt, parse_srt, SrtCue};
 

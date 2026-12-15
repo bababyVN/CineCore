@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod dense_2fps;
+pub mod global_index;
 pub mod global_vault;
 pub mod graph;
 pub mod inventory;

@@ -74,11 +74,14 @@ def structure(samples, *, use_librosa=False):
     drop_ms = int(drop*STEP) if gain >= .18 else None
     beats, bpm = [], 0.
     if use_librosa:
-        import librosa
-        tempo, seconds = librosa.beat.beat_track(y=samples, sr=RATE, units="time")
-        bpm = float(np.asarray(tempo).reshape(-1)[0])
-        beats = [round(t*1000) for t in seconds if t*1000 < duration]
-    else:
+        try:
+            import librosa
+            tempo, seconds = librosa.beat.beat_track(y=samples, sr=RATE, units="time")
+            bpm = float(np.asarray(tempo).reshape(-1)[0])
+            beats = [round(t * 1000) for t in seconds if t * 1000 < duration]
+        except Exception:
+            use_librosa = False
+    if not use_librosa:
         env = np.maximum(0, np.diff(curve, prepend=curve[0]))
         if len(env) >= 40 and np.dot(env, env) > .02:
             ac = np.correlate(env, env, mode="full")[len(env)-1:]

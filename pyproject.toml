@@ -1,0 +1,41 @@
+[project]
+name = "cinecore-workers"
+version = "9.5.0"
+description = "Local-First, Token-Light AI Video Assembly Workers (MIT)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "aiohttp>=3.10",
+  "numpy>=1.26",
+  "opencv-python>=4.9",
+  "Pillow>=10.0",
+  "edge-tts>=6.1",
+  "tabulate>=0.9",
+]
+
+[project.optional-dependencies]
+vision-gpu = [
+  "torch>=2.3",
+  "transformers>=4.46",
+  "faster-whisper>=1.0",
+  "insightface>=0.7",
+  "onnxruntime-gpu>=1.18",
+]
+crawler = [
+  "yt-dlp>=2024.12",
+  "trafilatura>=1.12",
+  "crawl4ai>=0.4",
+  "beautifulsoup4>=4.12",
+]
+audio-pro = [
+  "librosa>=0.10",
+  "demucs>=4.0",
+  "soundfile>=0.12",
+]
+scale = [
+  "duckdb>=1.1",
+  "lancedb>=0.14",
+]
+all = [
+  "cinecore-workers[vision-gpu,crawler,audio-pro,scale]",
+]

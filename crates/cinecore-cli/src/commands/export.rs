@@ -49,6 +49,12 @@ pub(super) struct Options {
     kinetic_captions: bool,
     #[arg(long, default_value = "")]
     master_look: String,
+    /// Enable 4-stem dynamic BGM arranging (bass/drums/melody/other volume envelope per beat)
+    #[arg(long)]
+    arrange_bgm_stems: bool,
+    /// Also export DaVinci Resolve / Premiere FCP7 XML (timeline.xml) + OpenTimelineIO (timeline.otio)
+    #[arg(long)]
+    export_xml: bool,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
@@ -75,6 +81,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         pro_overlays,
         kinetic_captions,
         master_look,
+        arrange_bgm_stems,
+        export_xml,
     } = args;
     std::fs::create_dir_all(&out_dir)?;
     let tl = SolvedTimeline::load(&solved)?;
@@ -136,6 +144,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         pro_overlays,
         kinetic_captions,
         master_look,
+        arrange_bgm_stems,
     };
     let exp = export_capcut_v9_studio(
         &tl,
@@ -159,5 +168,12 @@ pub(super) fn run(args: Options) -> Result<()> {
         exp.sfx_cues,
         sp.foley_cues.len(),
     );
+    if export_xml {
+        let xml_p = out_dir.join("timeline.xml");
+        let otio_p = out_dir.join("timeline.otio");
+        cinecore_export::export_fcp7_xml(&tl, &vs, Some(&gp), &xml_p)?;
+        cinecore_export::export_otio_json(&tl, &vs, Some(&gp), &otio_p)?;
+        println!("Exported Resolve/Premiere XML -> {} | OTIO -> {}", xml_p.display(), otio_p.display());
+    }
     Ok(())
 }

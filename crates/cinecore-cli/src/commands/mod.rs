@@ -82,11 +82,14 @@ mod enrich_bible;
 mod enrich_vault;
 mod export;
 mod export_capcut;
+mod export_xml;
+mod extract_style_dna;
 mod extract_web;
 mod gfx;
 mod global_search;
 mod global_sync;
 mod graph_index;
+mod hook_tournament;
 mod hunt;
 mod hunt_bgm;
 mod hunt_gaps;
@@ -103,9 +106,11 @@ mod materialize_solved;
 mod materialize_v3;
 mod missing_report;
 mod plan_blueprint;
+mod polish_script;
 mod polish_v3;
 mod preview_render;
 mod probe_ram;
+mod produce;
 mod promote_internet;
 mod quote_stem;
 mod refill;
@@ -113,6 +118,7 @@ mod render_proof;
 mod render_vlm_sheets;
 mod run_project;
 mod scout_video;
+mod seed_faces;
 mod see;
 mod serve_ui;
 mod sniff_url;
@@ -283,6 +289,18 @@ enum Commands {
     CatalogImport(catalog_import::Options),
     /// Extract clean Markdown + captioned evidence images from any article URL or saved HTML via web_extract.py
     ExtractWeb(extract_web::Options),
+    /// Auto-seed clean reference portraits into reference_faces/ via Wikipedia, Wikimedia & optional TMDB
+    SeedFaces(seed_faces::Options),
+    /// Extract Style DNA (pacing curves, shot ratios, warmth look) from a reference video (0 AI tokens)
+    ExtractStyleDna(extract_style_dna::Options),
+    /// Export SolvedTimeline as FCP7 XML (DaVinci Resolve / Premiere Pro) + OpenTimelineIO (.otio)
+    ExportXml(export_xml::Options),
+    /// Run 2-pass Writer -> Harsh Editor script polish (No See-Say subtext + breather hooks)
+    PolishScript(polish_script::Options),
+    /// Run Pairwise A/B 30s Hook Tournament (renders hook_ab_sheet.jpg & hook_winner.json)
+    HookTournament(hook_tournament::Options),
+    /// 1-Command Pro Production Pipeline: init -> polish -> seed-faces -> hunt-v3 -> vault-ingest -> cut -> targeted watch-critic -> CapCut + XML export
+    Produce(produce::Options),
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -356,5 +374,11 @@ pub(crate) fn run() -> Result<()> {
         Commands::GlobalSearch(args) => global_search::run(args),
         Commands::CatalogImport(args) => catalog_import::run(args),
         Commands::ExtractWeb(args) => extract_web::run(args),
+        Commands::SeedFaces(args) => seed_faces::run(args),
+        Commands::ExtractStyleDna(args) => extract_style_dna::run(args),
+        Commands::ExportXml(args) => export_xml::run(args),
+        Commands::PolishScript(args) => polish_script::run(args),
+        Commands::HookTournament(args) => hook_tournament::run(args),
+        Commands::Produce(args) => produce::run(args),
     }
 }

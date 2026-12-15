@@ -42,6 +42,9 @@ pub(super) struct Options {
     /// Optional VLM model override for --rerank
     #[arg(long)]
     rerank_model: Option<String>,
+    /// Optional style_dna.json path to apply extracted pacing & BGM curve onto CartridgeSpec
+    #[arg(long)]
+    style_dna: Option<PathBuf>,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
@@ -63,6 +66,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         refine_cuts,
         rerank,
         rerank_model,
+        style_dna,
     } = args;
     apply_cookie_env(cookies, cookies_browser);
     let mut bp = DirectorBlueprint::load(&blueprint)?;
@@ -97,7 +101,16 @@ pub(super) fn run(args: Options) -> Result<()> {
         }
     }
     let mut vs = VaultStore::load(&vault)?;
-    let spec = resolve_cartridge_or_plugin(None, Some(plugin), &plugins_dir)?;
+    let mut spec = resolve_cartridge_or_plugin(None, Some(plugin), &plugins_dir)?;
+    if let Some(dna_path) = style_dna.as_ref().filter(|p| p.is_file()) {
+        if let Ok(dna) = cinecore_ir::StyleDna::load(dna_path) {
+            dna.apply_to_cartridge(&mut spec);
+            println!(
+                "Applied Style DNA ({:.1} cuts/min, look={}) -> min={}ms max={}ms",
+                dna.cuts_per_min, dna.recommended_master_look, spec.min_clip_ms, spec.max_clip_ms
+            );
+        }
+    }
     let work = out.parent().unwrap_or(Path::new(".")).join("solver_tmp");
     if let Some(lock_path) = lock.filter(|p| p.is_file()) {
         let raw = std::fs::read_to_string(&lock_path)?;

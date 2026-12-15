@@ -129,9 +129,15 @@ pub fn render_template_html(
         "2d_cutout_collage" | "cutout_collage" => {
             let photo = load_image_data_uri(data["cutout_path"].as_str());
             if !photo.starts_with("data:image/png;") {bail!("cutout_path must refer to a local PNG");}
+            let cap_raw = data["caption"]
+                .as_str()
+                .or_else(|| data["badge"].as_str())
+                .unwrap_or("01 / SUBJECT");
             Ok(asset!("cutout_collage",("photo",photo),("bg_css",bg_css.into()),
                 ("title",escape_html(data["title"].as_str().unwrap_or("FIELD NOTES"))),
-                ("caption",escape_html(data["caption"].as_str().unwrap_or("01 / SUBJECT")))))
+                ("caption",escape_html(cap_raw)),
+                ("subtitle",escape_html(data["subtitle"].as_str().unwrap_or(""))),
+                ("quote",escape_html(data["quote"].as_str().unwrap_or("")))))
         }
         "caption_skin" | "karaoke" => Ok(asset!("caption_skin",("data",js_data(data)),("bg_css",bg_css.into()))),
         "stat_bar" | "stats" | "chart" => Ok(build_stat_bar_html(data, bg_css)),

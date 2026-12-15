@@ -83,6 +83,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         pro_overlays,
         kinetic_captions,
         master_look,
+        ..Default::default()
     };
     let res = export_capcut_v9_studio(
         &tl,

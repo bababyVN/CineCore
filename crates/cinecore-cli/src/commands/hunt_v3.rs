@@ -46,6 +46,9 @@ pub(super) struct Options {
     article_url: Option<String>,
     #[arg(long)]
     article_index: Option<PathBuf>,
+    /// Auto-seed reference portraits (Wikipedia/Wikimedia/TMDB) into reference_faces/ from --blueprint or --scope
+    #[arg(long)]
+    seed_faces: bool,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
@@ -72,7 +75,22 @@ pub(super) fn run(args: Options) -> Result<()> {
         no_cache,
         article_url,
         article_index,
+        seed_faces,
     } = args;
+    if seed_faces {
+        let py = python_gpu_exe();
+        let seed_script = worker_script_path().with_file_name("face_seed.py");
+        if seed_script.is_file() {
+            let mut scmd = std::process::Command::new(&py);
+            scmd.env("PYTHONUTF8", "1").arg(&seed_script);
+            if let Some(ref bp_p) = blueprint {
+                scmd.args(["--blueprint"]).arg(bp_p);
+            } else if !scope.trim().is_empty() {
+                scmd.args(["--entity", scope.trim(), "--era", &phase]);
+            }
+            let _ = scmd.status();
+        }
+    }
     let cfg = HunterConfig {
         limit_per_provider: limit,
         enable_sniff: !no_sniff,

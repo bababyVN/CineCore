@@ -1,8 +1,8 @@
 # `cinecore-mcp` (Zero-Dependency Stdio MCP Server)
 
-`cinecore-mcp.mjs` exposes **CineCore 9.0** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
+`cinecore-mcp.mjs` exposes **CineCore 9.5** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
 
-## Available Tools (13)
+## Available Tools (17)
 1. `cinecore_preview_overlay` — Renders a fast 3-frame `[15% | 55% | 88%]` PNG strip of any 2D overlay (`16:9` or `9:16`) and returns it inline as a base64 PNG image so the LLM can visually inspect typography, contrast, and safe zones before full export.
 2. `cinecore_render_overlay` — Renders transparent WebM or H.264 MP4 overlays via Chrome CDP.
 3. `cinecore_hunt` — Multi-provider zero-key discovery (`hunt-v3`).
@@ -16,6 +16,10 @@
 11. `cinecore_video_read` — 2-stage video+audio inspection (`overview` <=420s or `zoom` <=5s at 8–15fps) returning inline contact sheet(s) + Rhythm & Audio X-Ray PNG + transcript summary, or `±250ms` cut refinement (`refine_ms`).
 12. `cinecore_extract_web` — Extract clean article markdown + captioned documentary images from a URL or local HTML into a JSON index for `hunt-v3`.
 13. `cinecore_rerank_sheets` — Render Top-5 diverse candidate contact sheets (`rerank_batch_0*.jpg`) for Hook/Hero/weak beats and return up to 3 sheets inline for LLM/director selection.
+14. `cinecore_extract_style_dna` — Extract pacing curves, shot-size ratios, and warmth look from any reference video into `style_dna.json` (0 AI tokens).
+15. `cinecore_seed_faces` — Auto-seed clean reference portraits into `reference_faces/` via Wikipedia, Wikimedia Commons, and optional TMDB.
+16. `cinecore_export_xml` — Export `SolvedTimeline` to DaVinci Resolve / Adobe Premiere Pro FCP7 XML (`timeline.xml`) and OpenTimelineIO (`timeline.otio`).
+17. `cinecore_produce` — 1-Command Pro Production Pipeline (`init` -> `polish-script` -> `seed-faces` -> `hunt-v3` -> `vault-ingest` -> `cut` -> targeted `watch-critic` -> CapCut + XML/OTIO export).
 
 ## Setup Snippets
 

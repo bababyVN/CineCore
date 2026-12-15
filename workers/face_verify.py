@@ -41,11 +41,50 @@ def analyzer():
     return engine
 
 
+def _fallback_face_embeddings(image):
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    faces = ()
+    if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
+        try:
+            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(36, 36))
+        except Exception:
+            faces = ()
+    rois = []
+    if len(faces) == 0:
+        h, w = gray.shape[:2]
+        if h >= 64 and w >= 64:
+            rois.append(gray[h // 6 : h * 5 // 6, w // 6 : w * 5 // 6])
+    else:
+        for x, y, fw, fh in sorted(faces, key=lambda b: b[2] * b[3], reverse=True)[:4]:
+            rois.append(gray[y : y + fh, x : x + fw])
+    vecs = []
+    for roi in rois:
+        patch = cv2.equalizeHist(cv2.resize(roi, (48, 48), interpolation=cv2.INTER_AREA))
+        gx = cv2.Sobel(patch, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(patch, cv2.CV_32F, 0, 1, ksize=3)
+        mag = np.sqrt(gx * gx + gy * gy).reshape(-1)
+        raw = patch.astype(np.float32).reshape(-1) / 255.0
+        vec = np.concatenate([raw - raw.mean(), mag / (mag.std() + 1e-6)])
+        n = float(np.linalg.norm(vec))
+        if n > 1e-9:
+            vecs.append(vec / n)
+    return vecs
+
+
 def embeddings(path):
     image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         return []
-    return [f.normed_embedding for f in analyzer().get(image) if getattr(f, "normed_embedding", None) is not None]
+    try:
+        eng = analyzer()
+        return [
+            f.normed_embedding
+            for f in eng.get(image)
+            if getattr(f, "normed_embedding", None) is not None
+        ]
+    except Exception:
+        return _fallback_face_embeddings(image)
 
 
 @lru_cache(maxsize=32)

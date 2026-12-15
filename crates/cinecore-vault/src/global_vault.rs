@@ -172,6 +172,7 @@ pub fn sync_project_to_global_vault(
     stats.total_global_atoms = merged.len();
     let stats_json = global_dir.join("global_stats.json");
     fs::write(stats_json, serde_json::to_string_pretty(&stats)?)?;
+    let _ = crate::global_index::rebuild_disk_index(global_dir);
     Ok(stats)
 }
 
@@ -213,6 +214,13 @@ pub fn query_global_vault_with_embedding(
     query_emb: Option<&[f32]>,
     max_results: usize,
 ) -> Result<Vec<MediaAtom>> {
+    if let Ok(Some(fast_hits)) =
+        crate::global_index::query_disk_index(global_dir, query, query_emb, max_results)
+    {
+        if !fast_hits.is_empty() {
+            return Ok(fast_hits);
+        }
+    }
     let atoms = load_global_atoms(global_dir)?;
     if atoms.is_empty() {
         return Ok(Vec::new());

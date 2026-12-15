@@ -2,9 +2,9 @@
 
 use anyhow::{bail, Result};
 use cinecore_audio::{
-    build_sound_design_plan, carve_bgm_dynamic_eq, compute_breathing_voice_slices,
-    ensure_foley_pack, ensure_sfx_pack, extract_room_tone_wav, separate_quote_vocal_stem, SfxKind,
-    SoundDesignPlan,
+    arrange_four_stem_bgm, build_sound_design_plan, carve_bgm_dynamic_eq,
+    compute_breathing_voice_slices, ensure_foley_pack, ensure_sfx_pack, extract_room_tone_wav,
+    separate_quote_vocal_stem, SfxKind, SoundDesignPlan,
 };
 use cinecore_gfx::{
     detect_image_focal_point, make_punch_in_keyframes, make_smart_ken_burns_keyframes,
@@ -36,6 +36,8 @@ mod sam2_compositor;
 use sam2_compositor::*;
 mod tracks_pro_overlays;
 use tracks_pro_overlays::{build_v6_caption_segments, render_node_pro_overlays, resolve_canvas_aspect};
+pub mod xml_export;
+pub use xml_export::{export_fcp7_xml, export_otio_json};
 
 const MS_TO_US: u64 = 1000;
 
@@ -421,6 +423,7 @@ pub struct CapCutExportOptions {
     pub pro_overlays: bool,
     pub kinetic_captions: bool,
     pub master_look: String,
+    pub arrange_bgm_stems: bool,
 }
 
 pub fn export_capcut_v9_full_with_master(
@@ -1180,7 +1183,17 @@ pub fn export_capcut_v9_studio(
         audio_mats.push(amat);
         let tl_nodes: Vec<cinecore_ir::StoryNode> =
             tl.nodes.iter().map(|sn| sn.node.clone()).collect();
-        let slices = compute_breathing_voice_slices(&tl_nodes, vdur_ms);
+        let spoken_tl_ms: u64 = tl_nodes
+            .iter()
+            .filter(|n| !n.is_breather)
+            .map(|n| n.duration_ms().saturating_sub(n.pre_pause_ms.saturating_add(n.post_pause_ms)))
+            .sum();
+        let effective_vdur_ms = if spoken_tl_ms > 0 && vdur_ms > spoken_tl_ms.saturating_add(200) {
+            spoken_tl_ms
+        } else {
+            vdur_ms
+        };
+        let slices = compute_breathing_voice_slices(&tl_nodes, effective_vdur_ms);
         for sl in slices {
             let sl_dur_us = sl.duration_ms * MS_TO_US;
             let tl_start_us = sl.timeline_start_ms * MS_TO_US;
@@ -1228,11 +1241,13 @@ pub fn export_capcut_v9_studio(
         let mut mastered_bgm_paths: HashMap<String, String> = HashMap::new();
         let mut bgm_mat_cache: HashMap<String, (String, u64)> = HashMap::new();
         let voice_ok = !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file();
+        let bgm_stems_script = workers_dir.join("music_stems.py");
+        let bgm_stems_cache = overlays_dir.join("bgm_stems");
         let mut get_or_add_bgm = |path_str: &str| -> Option<(String, u64)> {
             if path_str.is_empty() || !Path::new(path_str).is_file() {
                 return None;
             }
-            let effective_path = if master_audio && voice_ok {
+            let effective_path = if opts.arrange_bgm_stems || (master_audio && voice_ok) {
                 if let Some(m) = mastered_bgm_paths.get(path_str) {
                     m.clone()
                 } else {
@@ -1240,21 +1255,46 @@ pub fn export_capcut_v9_studio(
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("bgm");
-                    let carved = overlays_dir
-                        .join("mastered_audio")
-                        .join(format!("{stem_name}_{:02}.wav", mastered_bgm_paths.len()));
-                    let chosen = match carve_bgm_dynamic_eq(
-                        Path::new(path_str),
-                        Path::new(&tl.voice_path),
-                        &carved,
-                        -18.0,
-                    ) {
-                        Ok(()) if carved.is_file() => carved.to_string_lossy().to_string(),
-                        Ok(()) => path_str.to_string(),
-                        Err(e) => {
-                            eprintln!("⚠️ Dynamic EQ BGM mastering skipped for {path_str}: {e}");
-                            path_str.to_string()
+                    let mut source_for_eq = path_str.to_string();
+                    if opts.arrange_bgm_stems && bgm_stems_script.is_file() {
+                        let arranged_wav = overlays_dir
+                            .join("mastered_audio")
+                            .join(format!("{stem_name}_arranged_{:02}.wav", mastered_bgm_paths.len()));
+                        let tl_nodes: Vec<cinecore_ir::StoryNode> =
+                            tl.nodes.iter().map(|sn| sn.node.clone()).collect();
+                        match arrange_four_stem_bgm(
+                            Path::new(path_str),
+                            &tl_nodes,
+                            tl.music_structure.as_ref(),
+                            &arranged_wav,
+                            &py_exe,
+                            &bgm_stems_script,
+                            &bgm_stems_cache,
+                        ) {
+                            Ok(p) if p.is_file() => source_for_eq = p.to_string_lossy().to_string(),
+                            Ok(_) => {}
+                            Err(e) => eprintln!("⚠️ 4-stem BGM arrange skipped for {path_str}: {e}"),
                         }
+                    }
+                    let chosen = if master_audio && voice_ok {
+                        let carved = overlays_dir
+                            .join("mastered_audio")
+                            .join(format!("{stem_name}_{:02}.wav", mastered_bgm_paths.len()));
+                        match carve_bgm_dynamic_eq(
+                            Path::new(&source_for_eq),
+                            Path::new(&tl.voice_path),
+                            &carved,
+                            -18.0,
+                        ) {
+                            Ok(()) if carved.is_file() => carved.to_string_lossy().to_string(),
+                            Ok(()) => source_for_eq,
+                            Err(e) => {
+                                eprintln!("⚠️ Dynamic EQ BGM mastering skipped for {path_str}: {e}");
+                                source_for_eq
+                            }
+                        }
+                    } else {
+                        source_for_eq
                     };
                     mastered_bgm_paths.insert(path_str.to_string(), chosen.clone());
                     chosen

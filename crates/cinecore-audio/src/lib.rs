@@ -5,6 +5,7 @@ pub mod planner;
 pub mod prosody;
 pub mod sfx_pack;
 pub mod stem;
+pub mod stems_bgm;
 
 pub use beats::{detect_bgm_downbeats, detect_pcm_beats, snap_time_to_downbeat, BgmBeatGrid, MusicStructureMap};
 pub use foley::{ensure_foley_pack, match_diegetic_foley, FoleyCue, FoleyKind, FoleyPack};
@@ -20,6 +21,7 @@ pub use prosody::{
 };
 pub use sfx_pack::{ensure_sfx_pack, SfxKind, SfxPack};
 pub use stem::separate_quote_vocal_stem;
+pub use stems_bgm::{arrange_four_stem_bgm, build_stem_volume_expr};
 
 #[cfg(test)]
 mod tests {

@@ -548,7 +548,10 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
         let url = req.url().split('?').next().unwrap_or("/").to_string();
 
         if method == "GET" && url == "/" {
-            let resp = tiny_http::Response::from_string(STUDIO_HTML)
+            let page = STUDIO_HTML
+                .replace("<main>", &format!("{}\n<main>", crate::studio_wizard::wizard_html()))
+                .replace("loadState();", &format!("{}\nloadState();", crate::studio_wizard::wizard_js()));
+            let resp = tiny_http::Response::from_string(page)
                 .with_header(tiny_http::Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap());
             let _ = req.respond(resp);
         } else if method == "GET" && url == "/api/state" {
@@ -852,6 +855,15 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                 let dname = body.draft_name.unwrap_or_else(|| format!("{}_{}", tl.project_name, spec.name));
                 let exp = export_capcut_v9(&tl, &vs, &spec, &ov_dir, None, Some(&dname), true, true)?;
                 Ok(json!({"draft_dir": exp.draft_dir, "timeline_id": exp.timeline_id, "transitions": exp.transitions}))
+            })();
+            match res {
+                Ok(v) => { let _ = req.respond(json_resp(v, 200)); }
+                Err(e) => { let _ = req.respond(json_resp(json!({"error": e.to_string()}), 500)); }
+            }
+        } else if method == "POST" && url == "/api/produce" {
+            let res: Result<_> = (|| {
+                let body: crate::studio_wizard::ProduceReq = read_body_json(&mut req)?;
+                crate::studio_wizard::handle_produce(body, cfg)
             })();
             match res {
                 Ok(v) => { let _ = req.respond(json_resp(v, 200)); }
