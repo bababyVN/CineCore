@@ -679,6 +679,45 @@ def search_archive_org(query: str, mediatype: str = "movies", limit: int = 5) ->
 
 
 def inspect_stream_and_clip_best(
+    stream_url: str, duration_s: float, cue_text: str,
+    prefilter: SigLIPPreFilter | None, dest_mp4: Path, slice_sec: int = 12,
+    min_siglip: float = 0.085, window=None, *, transcript_only=False,
+) -> dict | None:
+    """Use indexed media ranges for caption hits, with a bounded, no-model option.
+
+    No score means unverified. The strict transcript-only path cannot fall back to a
+    whole-file transfer or a generic introductory clip.
+    """
+    if transcript_only and (not window or not 10 <= slice_sec <= 15):
+        return None
+    if window and duration_s > 30:
+        if __package__:
+            from .media_range import fetch_window
+        else:
+            from media_range import fetch_window
+        low, high = window[:2]
+        if prefilter is None:
+            low, length = section(duration_s, (low+high)/2, slice_sec, window)
+            high = low + length
+        try:
+            with tempfile.TemporaryDirectory(prefix="cinecore-clip-") as tmp:
+                path = Path(tmp) / "window.mp4"
+                info = fetch_window(stream_url, low, high, path)
+                clipped = _clip_selected_window(str(path), duration_s, cue_text, prefilter, dest_mp4,
+                                                slice_sec, min_siglip, window, base_s=info["base_s"])
+                if clipped:
+                    return {**clipped, **info, "visual_verified": clipped["sampled_frames"]>0}
+                return None
+        except (ValueError, OSError, subprocess.SubprocessError):
+            if transcript_only:
+                return None
+    if transcript_only:
+        return None
+    return _clip_selected_window(stream_url, duration_s, cue_text, prefilter, dest_mp4,
+                                 slice_sec, min_siglip, window)
+
+
+def _clip_selected_window(
     stream_url: str,
     duration_s: float,
     cue_text: str,
@@ -687,6 +726,7 @@ def inspect_stream_and_clip_best(
     slice_sec: int = 12,
     min_siglip: float = 0.085,
     window=None,
+    *, base_s=None,
 ) -> dict | None:
     """Seek inside a subtitle-selected window or sample the full time range sparsely.
     Samples up to 8 lightweight JPEG keyframes in RAM via ffmpeg pipe, scores with SigLIP2,
@@ -695,6 +735,15 @@ def inspect_stream_and_clip_best(
     best_ts = 0.0
     best_siglip = 0.0
     sampled_frames = 0
+
+    def source_args(t):
+        if base_s is not None:
+            # DASH fragments carry the original timestamps. Decode starting from the
+            # first selected keyframe and trim only its local presentation offset.
+            return ["-protocol_whitelist", "file,pipe", "-i", stream_url,
+                    "-ss", f"{max(0.0, t-base_s):.6f}"]
+        return ["-user_agent", USER_AGENT, "-rw_timeout", "8000000",
+                "-ss", f"{t:.3f}", "-i", stream_url]
 
     if duration_s > 0 and prefilter is not None and cue_text.strip():
         n_pts = min(8, max(4, int(duration_s // 15)))
@@ -707,9 +756,7 @@ def inspect_stream_and_clip_best(
         for t_s in timestamps:
             cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error",
-                "-user_agent", USER_AGENT,
-                "-rw_timeout", "8000000",
-                "-ss", f"{t_s:.2f}", "-i", stream_url,
+                *source_args(t_s),
                 "-frames:v", "1", "-vf", "scale=384:-1",
                 "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
             ]
@@ -743,17 +790,20 @@ def inspect_stream_and_clip_best(
     part = dest_mp4.with_suffix(".tmp.mp4")
     cmd_cut = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-        "-user_agent", USER_AGENT,
-        "-rw_timeout", "10000000",
-        "-ss", f"{clip_start:.2f}", "-t", f"{clip_dur:.2f}",
-        "-i", stream_url,
+        *source_args(clip_start), "-t", f"{clip_dur:.3f}",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-c:a", "aac", "-movflags", "+faststart",
         str(part),
     ]
     try:
-        res = subprocess.run(cmd_cut, timeout=28)
-        if res.returncode == 0 and part.is_file() and part.stat().st_size > 80_000:
+        res = subprocess.run(cmd_cut, timeout=60, capture_output=True)
+        if res.returncode == 0 and part.is_file() and part.stat().st_size > 4096:
+            raw = subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-show_entries",
+                                           "stream=width,height,duration","-of","json",str(part)],timeout=10)
+            video = json.loads(raw)["streams"][0]
+            actual = float(video["duration"])
+            if not math.isfinite(actual) or abs(actual - clip_dur) > 0.15:
+                raise ValueError("Incomplete section")
             part.replace(dest_mp4)
             return {
                 "sampled_frames": sampled_frames,
@@ -762,6 +812,8 @@ def inspect_stream_and_clip_best(
                 "best_siglip": round(best_siglip, 4),
                 "clip_start": round(clip_start, 2),
                 "clip_dur": round(clip_dur, 2),
+                "actual_s": round(actual, 4),
+                "resolution": [video["width"],video["height"]],
                 "cache_hit": False,
             }
     except Exception:
@@ -827,8 +879,9 @@ def _snipe_url_to_dest(
     cookies_browser: str | None = None,
     direct_mp4: bool = False,
     min_siglip: float = 0.085,
+    transcript_only: bool = False,
 ) -> tuple[Path, dict] | None:
-    cache_key = json.dumps([url, cue_text.strip().casefold(), min_siglip, "transcript-v1"])
+    cache_key = json.dumps([url, cue_text.strip().casefold(), min_siglip, "transcript-v2", transcript_only])
     hit = cache.lookup(cache_key, slice_sec)
     if hit:
         dest_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -857,7 +910,7 @@ def _snipe_url_to_dest(
         prefilter=prefilter,
         dest_mp4=cached_mp4,
         slice_sec=slice_sec,
-        min_siglip=min_siglip, window=window,
+        min_siglip=min_siglip, window=window, transcript_only=transcript_only,
     )
     if not telem:
         return None
@@ -1188,6 +1241,7 @@ def mode_ingest_urls(
     slice_sec: int,
     cookies_file: Path | None,
     cookies_browser: str | None,
+    transcript_only: bool = False,
 ) -> dict:
     """Paste-Any-URLs SOTA Sniper: supports direct MP4/image URLs + 1000+ yt-dlp public sites.
     Inspects streams in RAM, clips ONLY the best-matching `slice_sec` window, caches globally,
@@ -1201,7 +1255,9 @@ def mode_ingest_urls(
     existing_paths = {str(Path(s["path"]).resolve()) for s in mf.get("sources", []) if Path(s["path"]).exists()}
     existing_ids = {s["id"] for s in mf.get("sources", [])}
     cache = GlobalMediaCache()
-    prefilter = SigLIPPreFilter() if cue_text.strip() else None
+    if transcript_only and (not cue_text.strip() or not 10 <= slice_sec <= 15):
+        raise ValueError("--transcript-only needs a cue and a 10–15 second slice")
+    prefilter = SigLIPPreFilter() if cue_text.strip() and not transcript_only else None
     browser = cookies_browser or os.environ.get("CINECORE_COOKIES_BROWSER", "").strip() or None
 
     base_tags = []
@@ -1209,7 +1265,7 @@ def mode_ingest_urls(
         base_tags.append(scope.strip())
     if phase.strip():
         base_tags.append(phase.strip())
-    for w in re.findall(r"[a-z0-9]{3,}", cue_text.lower()):
+    for w in words(cue_text.casefold()):
         if w not in base_tags:
             base_tags.append(w)
 
@@ -1217,6 +1273,8 @@ def mode_ingest_urls(
     for url in urls:
         clean_path = url.split("?", 1)[0].lower()
         is_image = clean_path.endswith((".jpg", ".jpeg", ".png", ".webp"))
+        if is_image and transcript_only:
+            continue
         if is_image:
             sid = _safe_id("url_ph", url)
             if sid in existing_ids:
@@ -1254,7 +1312,8 @@ def mode_ingest_urls(
             cookies_file=cookies_file,
             cookies_browser=browser,
             direct_mp4=is_direct_vid,
-            min_siglip=-1.0,  # User-provided URL always ingests best window
+            min_siglip=-1.0 if prefilter is None else 0.085,
+            transcript_only=transcript_only,
         )
         if sniped:
             out_p, telem = sniped
@@ -1306,6 +1365,7 @@ def main() -> None:
     ap.add_argument("--cue", default="")
     ap.add_argument("--scope", default="")
     ap.add_argument("--phase", default="now")
+    ap.add_argument("--transcript-only",action="store_true")
     ap.add_argument("--slice-sec", type=int, default=12)
     ap.add_argument("--cookies", default="")
     ap.add_argument("--cookies-from-browser", default="")
@@ -1352,7 +1412,10 @@ def main() -> None:
             args.slice_sec,
             cookies_p,
             browser,
+            transcript_only=args.transcript_only,
         )
+        if args.transcript_only and not res.get("added_sources"):
+            raise SystemExit("No new matching indexed section. Check the cue, source and existing manifest.")
     else:
         res = mode_hunt_bgm(args.mood, Path(args.out_dir), args.music_index, args.climax_ms)
 

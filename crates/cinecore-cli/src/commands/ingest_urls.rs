@@ -18,6 +18,9 @@ pub(super) struct Options {
     media_dir: PathBuf,
     #[arg(long, default_value_t = 12)]
     slice_sec: usize,
+    /// Only materialize a matching indexed 10–15 s section. Does not require SigLIP.
+    #[arg(long, requires="cue")]
+    transcript_only: bool,
     #[arg(long)]
     cookies: Option<PathBuf>,
     #[arg(long = "cookies-from-browser")]
@@ -33,7 +36,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         manifest,
         vault_dir,
         media_dir,
-        slice_sec,
+        slice_sec, transcript_only,
         cookies,
         cookies_browser,
     } = args;
@@ -55,6 +58,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         "--slice-sec".into(),
         slice_sec.to_string(),
     ];
+    if transcript_only {args.push("--transcript-only".into());}
     if let Some(ck) = cookies {
         args.push("--cookies".into());
         args.push(ck.to_string_lossy().to_string());

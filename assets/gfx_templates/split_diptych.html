@@ -6,12 +6,12 @@ body {
   width: 1920px; height: 1080px; overflow: hidden;
   font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans', sans-serif; color: #f8fafc;
   [[bg_css]]
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 30px; padding-bottom: 85px;
 }
 .title { font-size: 46px; font-weight: 800; letter-spacing: 1px; color: #f8fafc; }
 .row { display: grid; grid-template-columns: 780px 780px; gap: 36px; }
 .pane {
-  position: relative; height: 740px; border-radius: 20px; overflow: hidden;
+  position: relative; height: 665px; border-radius: 20px; overflow: hidden;
   border: 2px solid rgba(56,189,248,0.45); background: #0b1220; opacity: 0;
   box-shadow: 0 32px 80px rgba(0,0,0,0.65);
 }
@@ -24,7 +24,7 @@ body {
 }
 .pane.right .tag { color: #facc15; border-color: #facc15; }
 </style></head>
-<body><div id="year" style="position:absolute;bottom:5%;left:50%;transform:translateX(-50%);font:bold 55px monospace;color:#facc15;z-index:12"></div>
+<body><div id="year" style="position:absolute;top:9%;right:9%;font:bold 50px monospace;color:#facc15;z-index:12"></div>
 <div class="title" id="ttl">[[title]]</div>
 <div class="row">
   <div class="pane left" id="pL"><img id="imgL" alt=""><div class="tag">[[left_lbl]]</div></div>

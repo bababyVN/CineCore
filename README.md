@@ -1,4 +1,4 @@
-# CineCore (`v0.5.1-alpha`)
+# CineCore (`v0.8.1`)
 
 **Local-First, Token-Light AI Video Assembly Engine for Film Recap, Tribute & Documentary (CapCut Desktop Ready).**
 
@@ -34,8 +34,8 @@ CineCore separates **AI Direction (Brain)** from a deterministic **Rust + Local 
 | **`v0.4.0-alpha`** | `v7.0.0-alpha` | `avc1` sniper, sub/PiP gate, 2.5D parallax, Dynamic EQ, Watch-Listen-Patch |
 | **`v0.4.1-beta`** | `v7.0.0-beta` | Eye-trace / match-cut / curve-speed, diegetic foley & downbeats |
 | **`v0.5.0-alpha`** | `v8.0.0-alpha` | SAM2.1 + GroundingDINO vision, Chrome CDP sniffer, Global Vault |
-| **`v0.5.1-alpha`** | *(Current)* | SAM2 mask smoothing, aligned versioning & updated documentation |
-| **`v0.8.0-beta`** | *(Planned)* | Modular refactor, Transcript-First hunting, Face Re-ID, MusicStructureMap, real SFX, 6 external GSAP templates |
+| **`v0.5.1-alpha`** | Stable baseline | SAM2 mask smoothing, aligned versioning & updated documentation |
+| **`v0.8.1`** | Current | Modular CLI, source windows, F5-TTS, face model setup, music-aware montage, batch graphics, editable captions and composite previews |
 | **`v1.0.0`** | *(Planned)* | Production 1-Click Studio UI, full E2E suite, portable packaging |
 
 ---

@@ -1,3 +1,4 @@
+pub mod batch;
 pub mod html_renderer;
 pub mod keyframes;
 pub mod planner;

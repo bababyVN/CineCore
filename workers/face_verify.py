@@ -1,4 +1,4 @@
-"""Reference-only local face comparison. Never download models or infer age from a face."""
+"""Reference-only local face comparison. Local weights, or a pinned evaluation pack when enabled."""
 from functools import lru_cache
 import os
 from pathlib import Path
@@ -27,19 +27,25 @@ def similarity(probe, gallery):
 @lru_cache(maxsize=1)
 def analyzer():
     from insightface.app import FaceAnalysis
-    root = Path(os.environ.get("CINECORE_FACE_HOME") or "models/insightface")
-    pack = os.environ.get("CINECORE_FACE_PACK") or "buffalo_l"
-    if not list((root/"models"/pack).glob("*.onnx")):
-        raise FileNotFoundError("Supply a licensed local InsightFace pack before reference matching")
+    if __package__:
+        from .model_setup import resolve_pack
+    else:
+        from model_setup import resolve_pack
+    root,pack = resolve_pack()
     engine = FaceAnalysis(name=pack, root=str(root), allowed_modules=["detection", "recognition"],
                           providers=["CPUExecutionProvider"])
-    engine.prepare(ctx_id=-1, det_size=(640, 640))
+    try:
+        engine.prepare(ctx_id=-1, det_size=(640, 640))
+    except TypeError:
+        engine.prepare(ctx_id=-1)
     return engine
 
 
 def embeddings(path):
     image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-    return [face.normed_embedding for face in analyzer().get(image)] if image is not None else []
+    if image is None:
+        return []
+    return [f.normed_embedding for f in analyzer().get(image) if getattr(f, "normed_embedding", None) is not None]
 
 
 @lru_cache(maxsize=32)

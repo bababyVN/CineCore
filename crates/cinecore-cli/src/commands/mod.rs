@@ -68,6 +68,8 @@ mod cdp_sniff;
 mod critique;
 mod dialogue_montage;
 mod draft_preview;
+mod face_model;
+mod voice_f5;
 mod cut;
 mod dense_slice;
 mod design_audio;
@@ -132,7 +134,7 @@ mod tests;
 #[command(
     name = "cinecore",
     version,
-    about = "CineCore v9 — local-first video assembly and CapCut export"
+    about = "CineCore — local-first video assembly and CapCut export"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -141,7 +143,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Render V1 plus the five editable audio tracks to a local, mastered review MP4.
+    /// Synthesize local narration from text or timed SRT with F5-TTS and an authorized reference voice.
+    VoiceF5(voice_f5::Options),
+    /// Check local InsightFace weights or install a verified research pack.
+    FaceModel(face_model::Options),
+    /// Render a local review MP4 with captions, overlays, motion keyframes and mastered audio.
     DraftPreview(draft_preview::Options),
     /// Build a four-act tribute blueprint, vault and solved edit from a local film, subtitles and audiomap.
     DialogueMontage(dialogue_montage::Options),
@@ -192,7 +198,7 @@ enum Commands {
     VirtualSearch(virtual_search::Options),
     /// Lazily download ONLY chosen slices from VirtualMediaIndex into Global Cache + Manifest
     VirtualMaterialize(virtual_materialize::Options),
-    /// CineCore 3.0 Mắt Thần v3: Zero-Key Universal Web + Entity Media Discovery (with optional API key boost)
+    /// Zero-Key Universal Web + Entity Media Discovery (with optional API key boost)
     HuntV3(hunt_v3::Options),
     /// Sniff any public webpage URL for clean OpenGraph/JSON-LD ArticleEvidence + watermark-free media
     SniffUrl(sniff_url::Options),
@@ -206,7 +212,7 @@ enum Commands {
     DesignAudio(design_audio::Options),
     /// Plan Motion Graphics (THEN|NOW Split-Screens, Newspaper Evidence Cards, Kinetic Callouts, Punch-Ins) and optionally render MP4 overlays
     DesignGfx(design_gfx::Options),
-    /// CineCore 3.0 Critic-Refiner Self-Audit Loop: score every beat, swap weak/dirty atoms cleanly, list missing hunt queries
+    /// Critic and refiner: score every beat, swap weak/dirty atoms cleanly, list missing hunt queries
     Critique(critique::Options),
     /// 1-Command Studio Finishing Pipeline: Prosody -> Sound Design -> Motion GFX + MP4 Render -> Critic-Refiner -> 13-Track CapCut Export
     PolishV3(polish_v3::Options),
@@ -276,6 +282,8 @@ enum Commands {
 
 pub(crate) fn run() -> Result<()> {
     match Cli::parse().cmd {
+        Commands::VoiceF5(args) => voice_f5::run(args),
+        Commands::FaceModel(args) => face_model::run(args),
         Commands::DraftPreview(args) => draft_preview::run(args),
         Commands::DialogueMontage(args) => dialogue_montage::run(args),
         Commands::MasterProgram(args) => master_program::run(args),

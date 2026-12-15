@@ -907,7 +907,9 @@ pub fn export_capcut_v9_studio(
         prev_was_photo = is_photo;
         prev_seg_dur = dur_us;
 
-        if cartridge.show_section_titles {
+        let already_titled = gfx_plan.is_some_and(|g| g.html_overlays.iter()
+            .any(|h| h.beat_id == n.id && !h.transparent && !h.rendered_path.is_empty()));
+        if cartridge.show_section_titles && !already_titled {
             if n.is_title_card && !tl.video_title.is_empty() {
                 let tmat = make_text_material(&tl.video_title, 13.5, [0.98, 0.82, 0.16], true, 1);
                 let tid = tmat["id"].as_str().unwrap().to_string();
@@ -1059,9 +1061,8 @@ pub fn export_capcut_v9_studio(
             if st_us >= total_end_us {
                 continue;
             }
-            let td = (kc.duration_ms * MS_TO_US)
-                .min(total_end_us - st_us)
-                .max(300_000);
+            let td = (kc.duration_ms * MS_TO_US).min(total_end_us - st_us);
+            if td == 0 { continue; }
             let tmat = make_text_material(&kc.text, kc.font_size, kc.color_rgb, true, 1);
             let tid = tmat["id"].as_str().unwrap().to_string();
             text_mats.push(tmat);
@@ -1077,10 +1078,8 @@ pub fn export_capcut_v9_studio(
             continue;
         }
         let (gid, gdur_us, _, _, _) = get_or_add_visual(Path::new(path_str), false)?;
-        let td = (du_ms * MS_TO_US)
-            .min(gdur_us)
-            .min(total_end_us - st_us)
-            .max(300_000);
+        let td = (du_ms * MS_TO_US).min(gdur_us).min(total_end_us - st_us);
+        if td==0 {continue;}
         let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
         v5_gfx_segs.push(make_video_segment(
             &gid,

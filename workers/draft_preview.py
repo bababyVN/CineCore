@@ -1,10 +1,11 @@
-"""Offline proxy of exported V1 and its A1–A5 mix. Skips CapCut-only visual effects."""
+"""Offline composite of CineCore draft layers and mastered audio, or a fast V1 proxy."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -122,12 +123,20 @@ def mix(total, audio, pcm):
         del output
 
 
-def render(draft, out, cli, height=720, fps=30):
+def render(draft, out, cli, height=720, fps=30, proxy=False):
     if height % 2 or not 240 <= height <= 2160 or not 8 <= fps <= 60:
         raise ValueError("Expected an even 240–2160 height and 8–60 fps")
     if out.suffix.lower() != ".mp4" or out.exists():
         raise ValueError("Choose a new MP4 path")
     total, videos, audios = inspect(draft)
+    if __package__:
+        from .draft_layers import Layers
+    else:
+        from draft_layers import Layers
+    layers = (
+        None if proxy or os.environ.get("CINECORE_PROXY_ONLY") == "1" else Layers(draft)
+    )
+    details = {}
     out.parent.mkdir(exist_ok=True, parents=True)
     width = round(height * 8 / 9) * 2
     with tempfile.TemporaryDirectory(dir=out.parent) as folder:
@@ -179,8 +188,11 @@ def render(draft, out, cli, height=720, fps=30):
                 *opt,
                 "-i",
                 p,
-                "-vf",
-                filt,
+                *(
+                    layers.shot(i, filt, tmp, parts, width, height, fps)
+                    if layers
+                    else ["-vf", filt]
+                ),
                 "-frames:v",
                 n,
                 "-an",
@@ -198,32 +210,35 @@ def render(draft, out, cli, height=720, fps=30):
             )
             parts.append(f"file '{name}'\nduration {n / fps:.9f}\n")
         (tmp / "parts.txt").write_text("".join(parts), encoding="ascii")
-        run(
-            *FF,
-            "-f",
-            "concat",
-            "-safe",
-            1,
-            "-i",
-            tmp / "parts.txt",
-            "-i",
-            tmp / "master.wav",
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "256k",
-            "-movflags",
-            "+faststart",
-            "-t",
-            str(total / 1e6),
-            tmp / "review.mp4",
-        )
+        if layers:
+            details = layers.finish(tmp, width, height, fps, total)
+        else:
+            run(
+                *FF,
+                "-f",
+                "concat",
+                "-safe",
+                1,
+                "-i",
+                tmp / "parts.txt",
+                "-i",
+                tmp / "master.wav",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "256k",
+                "-movflags",
+                "+faststart",
+                "-t",
+                str(total / 1e6),
+                tmp / "review.mp4",
+            )
         check = subprocess.check_output(
             [
                 "ffprobe",
@@ -249,7 +264,10 @@ def render(draft, out, cli, height=720, fps=30):
         shots=len(videos),
         audio_segments=len(audios),
         duration_us=total,
-        scope="V1 and A1–A5. Excludes editor effects, captions, overlays and keyframes.",
+        scope="CineCore V1–V5, text, motion, dissolves and A1–A5. Editor interpolation may differ."
+        if layers
+        else "V1 and A1–A5 proxy.",
+        **details,
     )
 
 
@@ -260,4 +278,5 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--proxy", action="store_true")
     print(json.dumps(render(**vars(parser.parse_args())), ensure_ascii=False))

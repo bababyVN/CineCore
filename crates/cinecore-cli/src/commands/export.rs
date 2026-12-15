@@ -16,6 +16,15 @@ pub(super) struct Options {
     voice: Option<PathBuf>,
     #[arg(long)]
     gfx_plan: Option<PathBuf>,
+    /// JSON array of named HTML scenes. Renders onto V5 at the specified times.
+    #[arg(long, conflicts_with = "auto_gfx")]
+    gfx_batch: Option<PathBuf>,
+    /// Render titles at the opening and named section breaks.
+    #[arg(long)]
+    auto_gfx: bool,
+    /// Add editable narration and J-cut dialogue captions to T3.
+    #[arg(long)]
+    captions: bool,
     #[arg(long)]
     draft_name: Option<String>,
     #[arg(long)]
@@ -41,6 +50,9 @@ pub(super) fn run(args: Options) -> Result<()> {
         out_dir,
         voice,
         gfx_plan,
+        gfx_batch,
+        auto_gfx,
+        captions,
         draft_name,
         drafts_root,
         register_in_capcut,
@@ -70,19 +82,40 @@ pub(super) fn run(args: Options) -> Result<()> {
     let _ = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
     let sp = build_sound_design_plan_with_grid(&tl, &vs, &spec, pros.as_ref(), bgm_grid.as_ref());
     let mut gp = build_motion_gfx_plan(&tl, &vs, &spec, pros.as_ref(), None);
-    if let Some(gp_in) = gfx_plan.filter(|p| p.is_file()) {
-        if let Ok(custom_gp) = MotionGfxPlan::load(&gp_in) {
-            gp.html_overlays.extend(custom_gp.html_overlays);
-            gp.recompute_stats(tl.nodes.last().map(|n| n.node.end_ms).unwrap_or(1000));
+    if let Some(path) = gfx_plan {
+        let custom = MotionGfxPlan::load(&path)?;
+        for cue in &custom.html_overlays {
+            if !Path::new(&cue.rendered_path).is_file() {
+                bail!(
+                    "Missing pre-rendered V5 media at beat {}. Use --gfx-batch for template input.",
+                    cue.beat_id
+                );
+            }
         }
+        gp = custom;
     }
-    let _ = render_gfx_plan_assets(&mut gp, &out_dir.join("gfx_assets"), max_render)?;
+    use cinecore_gfx::batch::{attach_captions, automatic_scenes, load_scenes, render_scenes};
+    let mut scenes = if let Some(path) = gfx_batch {
+        load_scenes(&path)?
+    } else if auto_gfx {
+        automatic_scenes(&tl, &gp, max_render)
+    } else {
+        Vec::new()
+    };
+    let assets = out_dir.join("gfx_assets");
+    render_scenes(&mut scenes, &tl, &mut gp, &assets, max_render)?;
+    if captions {
+        attach_captions(&tl, &mut gp, &scenes);
+    }
+    gp.recompute_stats(tl.nodes.last().map_or(0, |s| s.node.end_ms));
+    render_gfx_plan_assets(&mut gp, &assets, max_render.saturating_sub(scenes.len()))?;
+    gp.save(&out_dir.join("rendered_gfx_plan.json"))?;
     let dname = draft_name.or_else(|| Some(format!("{}_v5", tl.project_name)));
     let exp_opts = CapCutExportOptions {
         separate_quote_stems,
         master_audio,
         studio_visuals,
-        max_studio_renders: if max_render == 0 { 12 } else { max_render },
+        max_studio_renders: max_render,
     };
     let exp = export_capcut_v9_studio(
         &tl,
