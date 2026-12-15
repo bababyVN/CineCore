@@ -67,6 +67,7 @@ mod catalog_import;
 mod cdp_sniff;
 mod critique;
 mod dialogue_montage;
+mod draft_preview;
 mod cut;
 mod dense_slice;
 mod design_audio;
@@ -140,6 +141,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Render V1 plus the five editable audio tracks to a local, mastered review MP4.
+    DraftPreview(draft_preview::Options),
     /// Build a four-act tribute blueprint, vault and solved edit from a local film, subtitles and audiomap.
     DialogueMontage(dialogue_montage::Options),
     /// Normalize the final audio mix to a local PCM WAV.
@@ -273,6 +276,7 @@ enum Commands {
 
 pub(crate) fn run() -> Result<()> {
     match Cli::parse().cmd {
+        Commands::DraftPreview(args) => draft_preview::run(args),
         Commands::DialogueMontage(args) => dialogue_montage::run(args),
         Commands::MasterProgram(args) => master_program::run(args),
         Commands::QuoteStem(args) => quote_stem::run(args),

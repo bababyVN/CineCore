@@ -19,6 +19,13 @@ __pycache__/
 /music_vault/
 /reference_faces/
 /.pytest_cache/
+/.ruff_cache/
+/.cinecore-review/
+/cinecore.exe
+/Run-Local.cmd
+/models/
+*.partial.mp4
+*.partial.webm
 *.egg-info/
 /dist/
 /build/

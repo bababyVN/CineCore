@@ -324,6 +324,9 @@ fn cdp_call(stream: &mut TcpStream, msg_id: &mut u64, method: &str, params: Valu
             if let Some(err) = val.get("error") {
                 bail!("CDP {method} error: {err}");
             }
+            if let Some(exc) = val["result"].get("exceptionDetails") {
+                bail!("Scene script error in {method}: {}", exc["text"]);
+            }
             return Ok(val.get("result").cloned().unwrap_or(Value::Null));
         }
     }
@@ -373,6 +376,23 @@ fn to_file_url(path: &Path) -> Result<String> {
     } else {
         Ok(format!("file:///{encoded}"))
     }
+}
+
+/// Incomplete exports can have a valid container and still be missing most frames.
+pub fn complete_video(path: &Path, seconds: f64, fps: u32) -> bool {
+    if !path.is_file() || fps == 0 || !(0.0..=86400.0).contains(&seconds) {
+        return false;
+    }
+    let Ok(probe) = Command::new("ffprobe")
+        .args(["-v","error","-select_streams","v:0","-show_entries",
+               "stream=duration:format=duration","-of","json"])
+        .arg(path).output() else { return false; };
+    if !probe.status.success() {return false;}
+    let Ok(info) = serde_json::from_slice::<Value>(&probe.stdout) else {return false;};
+    let Some(video) = info["streams"].get(0) else {return false;};
+    video["duration"].as_str().or_else(|| info["format"]["duration"].as_str())
+        .and_then(|v| v.parse::<f64>().ok())
+        .is_some_and(|duration| duration > 0. && (duration - seconds).abs() <= 1.0 / fps as f64 + 0.001)
 }
 
 /// Pure-Rust Headless Chrome CDP -> FFmpeg image2pipe renderer for deterministic HTML5/SVG 1080p60 motion graphics.
@@ -497,6 +517,9 @@ pub fn render_html_to_video(
         }),
     );
 
+    let extension = out_path.extension().and_then(|e| e.to_str()).context("GFX needs a file extension")?;
+    let staged = out_path.with_file_name(format!(".cinecore-{uniq}.partial.{extension}"));
+    let fast = !opts.transparent && env::var("CINECORE_FAST_GFX").is_ok_and(|v| v == "1");
     let mut ff_cmd = Command::new("ffmpeg");
     ff_cmd.args([
         "-hide_banner",
@@ -506,7 +529,7 @@ pub fn render_html_to_video(
         "-f",
         "image2pipe",
         "-vcodec",
-        "png",
+        if fast { "mjpeg" } else { "png" },
         "-framerate",
         &fps.to_string(),
         "-i",
@@ -541,7 +564,7 @@ pub fn render_html_to_video(
         ]);
     }
     ff_cmd
-        .arg(out_path)
+        .arg(&staged)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -589,7 +612,8 @@ pub fn render_html_to_video(
             &mut ws,
             &mut msg_id,
             "Page.captureScreenshot",
-            json!({ "format": "png", "fromSurface": true }),
+            if fast {json!({ "format": "jpeg", "quality":96, "fromSurface": true })}
+            else {json!({ "format": "png", "fromSurface": true, "optimizeForSpeed":true })},
         )?;
         let b64 = shot["data"]
             .as_str()
@@ -604,10 +628,15 @@ pub fn render_html_to_video(
     if !status.success() {
         bail!("FFmpeg HTML GFX encode failed: {stderr_txt}");
     }
-    let sz = fs::metadata(out_path)?.len();
+    let sz = fs::metadata(&staged)?.len();
     if sz < 4096 {
         bail!("Rendered HTML GFX output too small ({sz} bytes)");
     }
+
+    if !complete_video(&staged, total_frames as f64 / fps as f64, fps) {
+        bail!("GFX output duration does not match the requested frame count");
+    }
+    fs::rename(&staged, out_path).context("Finalize GFX output")?;
 
     Ok(HtmlRenderReport {
         out_path: out_path.to_string_lossy().to_string(),

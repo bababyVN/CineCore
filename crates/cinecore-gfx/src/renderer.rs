@@ -300,7 +300,7 @@ pub fn render_gfx_plan_assets(
             break;
         }
         let dest = out_dir.join(format!("split_beat_{}.mp4", cue.beat_id));
-        if dest.is_file() && fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) > 20_000 {
+        if crate::complete_video(&dest, cue.duration_ms.clamp(1800, 6000) as f64 / 1000., 24) {
             cue.rendered_path = dest.to_string_lossy().to_string();
             splits_done += 1;
             rendered_total += 1;
@@ -318,7 +318,7 @@ pub fn render_gfx_plan_assets(
             break;
         }
         let dest = out_dir.join(format!("news_card_beat_{}.mp4", cue.beat_id));
-        if dest.is_file() && fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) > 20_000 {
+        if crate::complete_video(&dest, cue.duration_ms.clamp(2000, 5000) as f64 / 1000., 24) {
             cue.rendered_path = dest.to_string_lossy().to_string();
             cards_done += 1;
             rendered_total += 1;

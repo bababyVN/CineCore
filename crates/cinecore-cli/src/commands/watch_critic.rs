@@ -16,6 +16,7 @@ pub(super) struct Options {
     plugins_dir: PathBuf,
     #[arg(long)]
     out_dir: PathBuf,
+    /// auto, local, ollama (installed model only) or gemini.
     #[arg(long, default_value = "auto")]
     backend: String,
     /// Review only the hook, drop and weak beats. Auto stays local in this mode.

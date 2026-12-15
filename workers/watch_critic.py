@@ -245,10 +245,15 @@ def main() -> int:
     ap.add_argument("--solved", required=True)
     ap.add_argument("--audit", required=True)
     ap.add_argument("--out-patches", required=True)
-    ap.add_argument("--backend", default="auto", choices=["auto", "gemini", "local"])
+    ap.add_argument("--backend", default="auto", choices=["auto", "gemini", "local", "ollama"])
     ap.add_argument("--targeted", action="store_true")
-    ap.add_argument("--model", default="gemini-2.5-flash")
+    ap.add_argument("--model")
     args = ap.parse_args()
+    if args.backend == "ollama":
+        args.targeted = True
+        args.model = args.model or "qwen2.5vl:3b"
+    elif not args.model:
+        args.model = "gemini-2.5-flash"
 
     solved = json.loads(Path(args.solved).read_text(encoding="utf-8-sig"))
     audit = json.loads(Path(args.audit).read_text(encoding="utf-8-sig"))
@@ -271,6 +276,17 @@ def main() -> int:
             reel = build_reel(video_p, windows, Path(args.out_patches).parent)
             patches = _run_gemini_video_critic(reel, selected, audit, args.model, api_key)
             used_mode = "targeted:gemini"
+        if args.backend == "ollama":
+            try:
+                if __package__:
+                    from .local_critic import review
+                else:
+                    from local_critic import review
+                patches, kind = review(selected, windows, args.model)
+                used_mode = f"targeted:ollama:{kind}:{args.model}"
+            except Exception as exc:
+                print(f"WATCH_CRITIC WARN: Ollama unavailable ({exc}), retaining local checks")
+                used_mode = "targeted:local_fallback"
     elif use_gemini and api_key and video_p.is_file():
         try:
             patches = _run_gemini_video_critic(video_p, solved, audit, args.model, api_key)
@@ -282,6 +298,12 @@ def main() -> int:
     else:
         patches = _run_local_critic(solved, audit)
 
+    if args.targeted:
+        if __package__:
+            from .local_critic import valid_patches
+        else:
+            from local_critic import valid_patches
+        patches = valid_patches(patches, selected)
     out_p = Path(args.out_patches)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(patches, indent=2, ensure_ascii=False), encoding="utf-8")

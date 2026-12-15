@@ -15,7 +15,7 @@ from filelock import FileLock
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-SR = 16000
+REVIEW_FORMAT = 2
 MAX_ZOOMS = 4
 MEDIA = {".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v"}
 DARK, TEAL, GOLD, WHITE = "#0b1422", "#48d7bd", "#f7b750", "#f0f5fa"
@@ -71,23 +71,41 @@ def transcript(path, start, end, budget=1600):
 def audio_metrics(video, start, end, step, has_audio):
     if not has_audio:
         return {"has_audio": False, "step_ms": step}
-    args = ["ffmpeg", "-v", "error", "-protocol_whitelist", "file,pipe", "-ss", str(start/1000),
-            "-i", str(video), "-t", str((end-start)/1000), "-map", "0:a:0",
-            "-vn", "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
-    pcm = np.frombuffer(command(args), dtype="<f4")
-    hop = SR*step//1000
-    if not len(pcm):
+    # Analyse channels before downmixing. FFmpeg's stereo-to-mono rematrix can add
+    # 3 dB to centred dialogue, falsely labelling clean samples as clipped.
+    raw = command(["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                   "-select_streams", "a:0", "-show_entries", "stream=channels,sample_rate",
+                   "-of", "json", str(video)], 20)
+    stream = json.loads(raw)["streams"][0]
+    channels, rate = int(stream["channels"]), int(stream["sample_rate"])
+    if not (1 <= channels <= 32 and 8000 <= rate <= 384000):
+        raise ValueError("Unsupported audio layout or sample rate")
+    args = ["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+            "-ss", str(start/1000), "-i", str(video), "-t", str((end-start)/1000),
+            "-map", "0:a:0", "-vn", "-f", "f32le", "-"]
+    hop = round(rate*step/1000)
+    bins = np.fft.rfftfreq(hop, 1/rate)
+    band = (bins >= 40) & (bins <= 150)
+    window = np.hanning(hop).astype(np.float32)[None,:,None]
+    bass, powers, peak, clipped = [], [], 0., 0
+    # Keep the peak working set bounded even for 5.1, 96 kHz or longer videos.
+    chunk = max(1,min(1000//step, 400_000//(channels*hop)))
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        while block := proc.stdout.read(chunk*hop*channels*4):
+            pcm = np.frombuffer(block, dtype="<f4")
+            magnitude = np.abs(pcm)
+            peak = max(peak, float(magnitude.max()))
+            clipped += int(np.count_nonzero(magnitude >= .9999))
+            frames = np.pad(pcm, (0, -len(pcm)%(channels*hop))).reshape(-1,hop,channels)
+            powers.extend(np.mean(frames**2,axis=(1,2)))
+            fft = np.fft.rfft(frames*window, axis=1)
+            bass.extend(np.sqrt(np.mean(np.sum(abs(fft[:,band,:])**2,axis=1),axis=1))/hop)
+        if proc.wait():
+            raise ValueError("Cannot decode audio")
+    if not powers:
         return {"has_audio": False, "step_ms": step}
-    frames = np.pad(pcm, (0, -len(pcm) % hop)).reshape(-1, hop)
-    rms = np.sqrt(np.mean(frames**2, axis=1))
-    # 40–150 Hz band, processed in small blocks to bound memory on a long chapter.
-    bins = np.fft.rfftfreq(hop, 1/SR)
-    bass = []
-    for k in range(0, len(frames), 250):
-        fft = np.fft.rfft(frames[k:k+250]*np.hanning(hop), axis=1)
-        bass.extend(np.linalg.norm(fft[:, (bins >= 40) & (bins <= 150)], axis=1)/hop)
-    db = 20*np.log10(np.maximum(rms, 1e-6))
-    bass = np.array(bass)
+    db = 10*np.log10(np.maximum(powers,1e-12))
+    bass = np.asarray(bass)
     attack = np.diff(bass, prepend=bass[0])
     peaks = []
     for i in np.argsort(-attack):
@@ -98,8 +116,8 @@ def audio_metrics(video, start, end, step, has_audio):
             peaks.append(t)
     edges = np.flatnonzero(np.diff(np.r_[False, db < -46, False])).reshape(-1, 2)
     silences = [[start+int(a)*step, min(end, start+int(b)*step)] for a, b in edges if (b-a)*step >= 250]
-    return {"has_audio": True, "step_ms": step, "sample_peak_dbfs": round(float(20*np.log10(max(1e-6, abs(pcm).max()))), 2),
-            "clipped_samples": int(np.sum(abs(pcm) >= .9999)), "silences_ms": silences,
+    return {"has_audio": True, "step_ms": step, "sample_peak_dbfs": round(float(20*np.log10(max(1e-6, peak))), 2),
+            "channels":channels, "sample_rate":rate, "clipped_samples": clipped, "silences_ms": silences,
             "bass_attacks_ms": sorted(peaks), "rms_dbfs": db.round(2).tolist(),
             "bass": (bass/max(float(max(bass)), 1e-6)).round(4).tolist()}
 
@@ -267,7 +285,11 @@ def read_video(video, out_dir, start_ms=0, end_ms=None, mode="overview", fps=10,
         manifest = folder / "review.json"
         if manifest.is_file():
             report = json.loads(manifest.read_text(encoding="utf-8"))
-            if all((folder / name).is_file() for name in report["images"]):
+            if report.get("schema") == REVIEW_FORMAT and all(
+                re.fullmatch(r"(?:sheet_0[1-5]\.jpg|rhythm\.png)", name)
+                and (folder/name).resolve().parent == folder.resolve()
+                and (folder / name).is_file() for name in report["images"]
+            ):
                 return folder, report
         if zoom and not (root/key).exists() and len(list(root.glob("zoom-*"))) >= MAX_ZOOMS:
             raise ValueError("Four distinct zoom windows already used for this video. Reopen an existing window.")
@@ -282,7 +304,7 @@ def read_video(video, out_dir, start_ms=0, end_ms=None, mode="overview", fps=10,
             scene_cuts = [m["ms"] for m in moves if m["delta"] >= .24]
             draw_rhythm(temp / "rhythm.png", start_ms, end_ms, audio, moves, markers + scene_cuts)
             images = pages + ["rhythm.png"]
-            report = dict(mode=mode, start_ms=start_ms, end_ms=end_ms, duration_ms=duration,
+            report = dict(schema=REVIEW_FORMAT, mode=mode, start_ms=start_ms, end_ms=end_ms, duration_ms=duration,
                           frames_ms=sampled, transcript=text, audio=audio, motion=moves, cuts_ms=markers,
                           detected_changes_ms=scene_cuts, images=images,
                           image_bytes=sum((temp/name).stat().st_size for name in images))

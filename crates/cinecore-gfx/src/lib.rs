@@ -6,7 +6,7 @@ pub mod saliency;
 pub mod templates;
 
 pub use html_renderer::{
-    decode_base64, render_html_to_video, resolve_chrome_bin, HtmlRenderOptions, HtmlRenderReport,
+    complete_video, decode_base64, render_html_to_video, resolve_chrome_bin, HtmlRenderOptions, HtmlRenderReport,
     WordEvent,
 };
 pub use keyframes::{make_punch_in_keyframes, make_smart_ken_burns_keyframes};
@@ -211,6 +211,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rep.frames, 30);
+        assert!(complete_video(&out_mp4, 1.0, 30));
+        assert!(!complete_video(&out_mp4, 1.25, 30));
         assert!(fs::metadata(&out_mp4).unwrap().len() > 20_000);
 
         let probe = Command::new("ffprobe")

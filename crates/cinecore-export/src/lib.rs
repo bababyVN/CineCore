@@ -656,7 +656,7 @@ pub fn export_capcut_v9_studio(
                 if aw > 0 && ah > 0 && p_aspect < 1.45 {
                     let mp4_out =
                         studio_dir.join(format!("archival_b{:03}_{:016x}.mp4", n.id, h_render));
-                    if !mp4_out.is_file() {
+                    if !cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
                         let style = if atom.phase == "then" {
                             "archival_crt"
                         } else {
@@ -688,7 +688,7 @@ pub fn export_capcut_v9_studio(
                             }
                         }
                     }
-                    if mp4_out.is_file() {
+                    if cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
                         effective_uri = mp4_out.to_string_lossy().to_string();
                         effective_is_photo = false;
                         studio_renders_used += 1;
@@ -707,7 +707,7 @@ pub fn export_capcut_v9_studio(
                     if depth_png.is_file() {
                         let mp4_out =
                             studio_dir.join(format!("parallax_b{:03}_{:016x}.mp4", n.id, h_render));
-                        if !mp4_out.is_file() {
+                        if !cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
                             let data = json!({
                                 "photo_path": effective_uri,
                                 "depth_path": depth_png.to_string_lossy().to_string(),
@@ -731,7 +731,7 @@ pub fn export_capcut_v9_studio(
                                 }
                             }
                         }
-                        if mp4_out.is_file() {
+                        if cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
                             effective_uri = mp4_out.to_string_lossy().to_string();
                             effective_is_photo = false;
                             studio_renders_used += 1;
