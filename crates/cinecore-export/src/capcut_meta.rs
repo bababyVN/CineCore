@@ -58,6 +58,15 @@ pub(super) fn write_metadata(
         }));
     }
 
+    // The editor lists a cover even for a draft that has not been opened yet.
+    if let Some(src) = video_mats.first().and_then(|m| m["path"].as_str()) {
+        let cover = draft_dir.join("draft_cover.jpg");
+        let _ = Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-n", "-i"])
+            .arg(src).args(["-frames:v","1","-vf",
+                "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+                "-q:v","2"]).arg(cover).status();
+    }
+
     let draft_meta = json!({
         "cloud_draft_cover": false, "cloud_draft_sync": false, "draft_cover": "draft_cover.jpg",
         "draft_fold_path": draft_fold_posix, "draft_id": draft_id,
@@ -92,17 +101,25 @@ pub(super) fn write_metadata(
 
     if register_in_root {
         let root_meta_path = root.join("root_meta_info.json");
-        let mut root_meta: Value = if root_meta_path.is_file() {
-            serde_json::from_str(&fs::read_to_string(&root_meta_path)?)?
+        // Concurrent CineCore exporters serialize only this small read/modify/write.
+        let guard = fs::OpenOptions::new().read(true).write(true).create(true)
+            .truncate(false).open(root.join(".cinecore-index.lock"))?;
+        guard.lock()?;
+        let before = if root_meta_path.is_file() {Some(fs::read(&root_meta_path)?)} else {None};
+        let mut root_meta: Value = if let Some(raw) = &before {
+            serde_json::from_slice(raw.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(raw))?
         } else {
             json!({ "all_draft_store": [], "draft_ids": 0, "root_path": root.to_string_lossy().replace('\\', "/") })
         };
+        let counter = root_meta["draft_ids"].as_u64().unwrap_or(0);
         if let Some(arr) = root_meta
             .get_mut("all_draft_store")
             .and_then(|v| v.as_array_mut())
         {
             // Preserve independently edited drafts that happen to share a display name.
-            arr.retain(|d| d.get("draft_id").and_then(|n| n.as_str()) != Some(draft_id));
+            if arr.iter().any(|d| d["draft_id"].as_str() == Some(draft_id)) {
+                bail!("Draft ID already registered");
+            }
             arr.insert(
                 0,
                 json!({
@@ -119,12 +136,16 @@ pub(super) fn write_metadata(
                 }),
             );
             let len = arr.len() as u64;
-            root_meta["draft_ids"] = Value::from(len);
+            root_meta["draft_ids"] = Value::from(len.max(counter.saturating_add(1)));
         } else {
             bail!("Invalid root_meta_info.json: all_draft_store must be an array");
         }
         let temp = root.join(format!("root_meta_{}.tmp", new_id()));
         fs::write(&temp, serde_json::to_string(&root_meta)?)?;
+        let current = if root_meta_path.is_file() {Some(fs::read(&root_meta_path)?)} else {None};
+        if current != before {
+            bail!("CapCut index changed during export. Draft saved at {}. Close CapCut before registering.", draft_dir.display());
+        }
         fs::rename(temp, root_meta_path)?;
     }
 

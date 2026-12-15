@@ -1041,3 +1041,26 @@ fn test_export_curve_speed_and_foley_track() {
         .is_file());
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn registering_drafts_preserves_existing_store_and_counter() {
+    let root = env::temp_dir().join(format!("cc-reg-{}",new_id()));
+    fs::create_dir_all(&root).unwrap();
+    let idx = root.join("root_meta_info.json");
+    let prior = json!({"draft_id":"existing","draft_name":"Local","custom":123});
+    fs::write(&idx, json!({"draft_ids":10,"all_draft_store":[prior.clone()],"unknown":[4,7]}).to_string()).unwrap();
+    let mut threads = Vec::new();
+    for i in 0..3 {
+        let r = root.clone();
+        threads.push(std::thread::spawn(move || {
+            let (name,d) = reserve_draft(&r,"Local").unwrap();
+            write_metadata(&d,&r,&name,&format!("new-{i}"),11,123,&[],&[],true).unwrap();
+        }));
+    }
+    for t in threads { t.join().unwrap(); }
+    let info:Value=serde_json::from_slice(&fs::read(idx).unwrap()).unwrap();
+    assert_eq!(info["draft_ids"],13);
+    assert_eq!(info["all_draft_store"][3],prior);
+    assert_eq!(info["unknown"],json!([4,7]));
+    fs::remove_dir_all(root).unwrap();
+}

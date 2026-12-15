@@ -496,6 +496,7 @@ pub fn export_capcut_v9_studio(
         .map(PathBuf::from)
         .unwrap_or_else(default_capcut_drafts_dir);
     fs::create_dir_all(&root)?;
+    let root = if root.is_absolute() { root } else { env::current_dir()?.join(root) };
 
     let (final_name, draft_dir) = reserve_draft(&root, draft_name.unwrap_or(&tl.project_name))?;
 
