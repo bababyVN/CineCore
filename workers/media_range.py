@@ -120,3 +120,25 @@ def fetch_window(url: str, start: float, end: float, dest: Path):
         end_s=selected[-1].end,
         transport="http-range-sidx",
     )
+
+
+def main() -> int:
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(description="CineCore HTTP 206 Range moov/sidx fragment fetcher")
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--start", type=float, required=True)
+    ap.add_argument("--end", type=float, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    args = ap.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.out.exists():
+        args.out.unlink()
+    rep = fetch_window(args.url, args.start, args.end, args.out)
+    print(json.dumps(rep, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

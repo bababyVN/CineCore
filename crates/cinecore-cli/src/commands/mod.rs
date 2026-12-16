@@ -73,6 +73,7 @@ mod draft_preview;
 mod face_model;
 mod voice_f5;
 mod cut;
+mod cutout_png;
 mod dense_slice;
 mod design_audio;
 mod design_gfx;
@@ -301,6 +302,8 @@ enum Commands {
     HookTournament(hook_tournament::Options),
     /// 1-Command Pro Production Pipeline: init -> polish -> seed-faces -> hunt-v3 -> vault-ingest -> cut -> targeted watch-critic -> CapCut + XML export
     Produce(produce::Options),
+    /// Segment subject into transparent RGBA PNG via GroundingDINO + SAM2.1 (+ GrabCut fallback)
+    CutoutPng(cutout_png::Options),
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -380,5 +383,6 @@ pub(crate) fn run() -> Result<()> {
         Commands::PolishScript(args) => polish_script::run(args),
         Commands::HookTournament(args) => hook_tournament::run(args),
         Commands::Produce(args) => produce::run(args),
+        Commands::CutoutPng(args) => cutout_png::run(args),
     }
 }

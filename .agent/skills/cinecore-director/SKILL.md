@@ -1,11 +1,11 @@
 ---
 name: cinecore-director
-description: CineCore v9.5 Studio Source Engine workflow in native Rust + GPU Workers + 17-Tool MCP (1-Command produce, Script Polish, Hook A/B Tournament, Style DNA Extractor, Auto Face Seeder, Natural scdet <=16s + int8 Disk GlobalVault, Top-5 Diverse Rerank + Cut-on-Action Refine, 4-Stem BGM + Real SFX, Watch-Critic OpenAI/Gemini/Ollama + Dropoff Audit, and CapCut + Resolve XML/OTIO Export).
+description: CineCore v10.0 Studio Source Engine workflow in native Rust + GPU Workers + 18-Tool MCP (F5-TTS 4-Mood Humanize & Whisper Hook QC, Auto-SAM2 Cutout PNG, HTTP 206 sidx Sniper, 1-Command produce + auto-BGM + auto-rerank, Script Polish, Hook A/B Tournament, Style DNA Extractor, Auto Face Seeder, Natural scdet <=16s + int8 Disk GlobalVault, Top-5 Diverse Rerank + Cut-on-Action Refine, 4-Stem BGM + Real SFX, Watch-Critic OpenAI/Gemini/Ollama + Dropoff Audit, and CapCut + Resolve XML/OTIO Export).
 ---
 
-# CineCore v9.5 Studio Source Engine
+# CineCore v10.0 Studio Source Engine
 
-Kiến trúc modular 9 Rust crates + Python workers (`workers/analyze/`, `style_dna.py`, `hook_tournament.py`, `face_seed.py`, `music_index.py`, `music_stems.py`, `rerank_candidates.py`, `video_read.py`, `watch_critic.py`) + Zero-dependency MCP Server (`mcp/cinecore-mcp.mjs`, 17 tools).
+Kiến trúc modular 9 Rust crates + Python workers (`workers/analyze/`, `voice_f5.py` + `voice_humanize.py`, `sam2_cutout.py`, `media_range.py`, `style_dna.py`, `hook_tournament.py`, `face_seed.py`, `music_index.py`, `music_stems.py`, `rerank_candidates.py`, `video_read.py`, `watch_critic.py`) + Zero-dependency MCP Server (`mcp/cinecore-mcp.mjs`, 18 tools).
 
 ## Luồng Nhanh 1 Lệnh (`produce` / Studio Wizard UI / MCP `cinecore_produce`)
 ```powershell

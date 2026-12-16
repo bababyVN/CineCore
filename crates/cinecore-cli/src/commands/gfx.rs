@@ -106,6 +106,46 @@ pub(super) fn run(args: Options) -> Result<()> {
             if !theme.trim().is_empty() && theme != "auto" && !obj.contains_key("theme") {
                 obj.insert("theme".into(), serde_json::json!(theme));
             }
+            let tpl_lc = tpl.trim().to_ascii_lowercase();
+            if matches!(tpl_lc.as_str(), "2d_cutout_collage" | "cutout_collage") {
+                let raw_src = obj
+                    .get("source_image")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        obj.get("cutout_path")
+                            .and_then(|v| v.as_str())
+                            .filter(|p| !p.trim().to_ascii_lowercase().ends_with(".png"))
+                            .map(str::to_string)
+                    });
+                if let Some(src_img) = raw_src.filter(|p| Path::new(p).is_file()) {
+                    let cut_png = stem_path.with_file_name(format!(
+                        "{}_sam2_cutout.png",
+                        stem_path.file_stem().and_then(|s| s.to_str()).unwrap_or("gfx")
+                    ));
+                    let py = python_gpu_exe();
+                    let script = worker_script_path().with_file_name("sam2_cutout.py");
+                    if script.is_file() {
+                        let mut scmd = std::process::Command::new(&py);
+                        scmd.env("PYTHONUTF8", "1")
+                            .arg(&script)
+                            .args(["--input", &src_img, "--out"])
+                            .arg(&cut_png);
+                        if let Some(tgt) = obj.get("cutout_target").and_then(|v| v.as_str()) {
+                            scmd.args(["--target", tgt]);
+                        }
+                        if let Ok(hf) = std::env::var("HF_HOME") {
+                            scmd.env("HF_HOME", hf);
+                        }
+                        if scmd.status().is_ok_and(|s| s.success()) && cut_png.is_file() {
+                            obj.insert(
+                                "cutout_path".into(),
+                                serde_json::json!(cut_png.to_string_lossy().to_string()),
+                            );
+                        }
+                    }
+                }
+            }
         }
         let html_str = render_template_html(&tpl, &data_val, transparent)?;
         let gen_html = stem_path.with_extension("html");

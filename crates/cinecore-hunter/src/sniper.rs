@@ -497,6 +497,13 @@ pub fn sniper_download_clip(
     }
     let _ = fs::remove_file(out_mp4);
 
+    if let Some(ranged) = crate::smart_seek::try_http_range_sidx_slice(url, start_s, end_s, out_mp4) {
+        if verify_downloaded_media(&ranged, "video", 240).is_ok() {
+            return Ok(ranged);
+        }
+        let _ = fs::remove_file(out_mp4);
+    }
+
     let ytdlp = resolve_ytdlp_bin();
     let section = format!("*{start_s:.2}-{end_s:.2}");
     let mut cmd = Command::new(&ytdlp);

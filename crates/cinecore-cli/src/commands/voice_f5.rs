@@ -38,6 +38,15 @@ pub(super) struct Options {
     seed: u32,
     #[arg(long,default_value="auto",value_parser=["auto","cpu","cuda","mps"])]
     device: String,
+    /// Optional JSON bank mapping {curious, story, tense, calm} -> {audio, text}
+    #[arg(long)]
+    ref_bank: Option<PathBuf>,
+    /// Enable asymmetric breathing pauses + Broadcast EQ/De-ess -16 LUFS chain
+    #[arg(long)]
+    humanize: bool,
+    /// Best-of-N Whisper QC takes for first 60s Hook cues (WER=0% target)
+    #[arg(long, default_value_t = 1)]
+    hook_qc_n: u32,
 }
 
 pub(super) fn run(a: Options) -> Result<()> {
@@ -84,7 +93,15 @@ pub(super) fn run(a: Options) -> Result<()> {
         .arg("--seed")
         .arg(a.seed.to_string())
         .arg("--device")
-        .arg(a.device);
+        .arg(a.device)
+        .arg("--hook-qc-n")
+        .arg(a.hook_qc_n.to_string());
+    if let Some(bank) = a.ref_bank {
+        cmd.arg("--ref-bank").arg(bank);
+    }
+    if a.humanize {
+        cmd.arg("--humanize");
+    }
     if !cmd.status()?.success() {
         bail!("Local F5-TTS failed. Run cinecore voice-f5 --check to inspect the local setup.");
     }

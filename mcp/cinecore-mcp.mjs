@@ -344,6 +344,20 @@ const TOOLS = [
       required: ["project_dir"],
     },
   },
+  {
+    name: "cinecore_cutout_png",
+    description: "Segment a subject photo into a clean transparent RGBA PNG sticker cutout using GroundingDINO + SAM2.1 (with GrabCut fallback).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        input: { type: "string" },
+        out_png: { type: "string" },
+        target: { type: "string", default: "person. face. airplane. ship. car. building. object." },
+        border_px: { type: "integer", default: 6 },
+      },
+      required: ["input", "out_png"],
+    },
+  },
 ];
 
 async function handleToolCall(name, args) {
@@ -647,6 +661,22 @@ async function handleToolCall(name, args) {
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
     }
 
+    if (name === "cinecore_cutout_png") {
+      const outPath = args.out_png || args.out;
+      if (!outPath) {
+        return { isError: true, content: [{ type: "text", text: "Missing required argument: out_png" }] };
+      }
+      const cliArgs = [
+        "cutout-png",
+        "--input", String(args.input),
+        "--out", String(outPath),
+        "--target", String(args.target || "person. face. airplane. ship. car. building. object."),
+        "--border-px", String(args.border_px ?? 6),
+      ];
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
+    }
+
     return { isError: true, content: [{ type: "text", text: `Unknown tool: ${name}` }] };
   } finally {
     cleanup();
@@ -682,7 +712,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "cinecore-mcp", version: "9.5.0" },
+          serverInfo: { name: "cinecore-mcp", version: "10.0.0" },
         },
       });
     } else if (method === "ping") {

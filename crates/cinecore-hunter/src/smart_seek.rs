@@ -355,6 +355,56 @@ pub fn load_article_index_candidates(article_json: &Path, query: &str, scope: &s
     Ok(out)
 }
 
+pub fn is_direct_range_eligible_url(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    if !(low.starts_with("http://") || low.starts_with("https://")) {
+        return false;
+    }
+    if low.contains("youtube.com/watch") || low.contains("youtu.be/") || low.contains(".m3u8") {
+        return false;
+    }
+    let path_part = low.split('?').next().unwrap_or(&low);
+    path_part.ends_with(".mp4") || path_part.ends_with(".m4v") || path_part.ends_with(".mov")
+}
+
+/// Fast HTTP 206 Range `moov`/`sidx` byte-range slice via `workers/media_range.py` (never falls back to full download).
+pub fn try_http_range_sidx_slice(url: &str, start_s: f64, end_s: f64, out_mp4: &Path) -> Option<PathBuf> {
+    if !is_direct_range_eligible_url(url) || end_s <= start_s || end_s - start_s > 30.0 {
+        return None;
+    }
+    let script = env::var("CINECORE_WORKERS_DIR")
+        .ok()
+        .map(|d| PathBuf::from(d).join("media_range.py"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let p = PathBuf::from("workers/media_range.py");
+            p.is_file().then_some(p)
+        })?;
+    let py = env::var("CINECORE_PYTHON")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            let v = Path::new("F:\\ai_movie_editor\\.venv\\Scripts\\python.exe");
+            v.is_file().then(|| v.to_string_lossy().to_string())
+        })
+        .unwrap_or_else(|| "python".to_string());
+    let mut cmd = Command::new(py);
+    cmd.env("PYTHONUTF8", "1")
+        .arg(script)
+        .args([
+            "--url",
+            url,
+            "--start",
+            &format!("{start_s:.2}"),
+            "--end",
+            &format!("{end_s:.2}"),
+            "--out",
+        ])
+        .arg(out_mp4);
+    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(20)).ok()?;
+    (out.status.success() && out_mp4.is_file()).then(|| out_mp4.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +424,12 @@ mod tests {
     #[test]
     fn gallery_absent_returns_none_without_error() {
         assert_eq!(verify_face_if_gallery_exists(Path::new("nonexistent.jpg"), false, "Người Lạ Không Có Gallery", "now"), None);
+    }
+
+    #[test]
+    fn direct_range_url_eligibility_filters_youtube_and_hls() {
+        assert!(is_direct_range_eligible_url("https://archive.org/download/clip/demo.mp4"));
+        assert!(!is_direct_range_eligible_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert!(!is_direct_range_eligible_url("https://cdn.example.com/live/master.m3u8"));
     }
 }

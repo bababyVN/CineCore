@@ -1,4 +1,4 @@
-# CineCore (`v9.5`)
+# CineCore (`v10.0`)
 
 **Local-First, Token-Light AI Video Assembly Engine for Film Recap, Tribute, Shorts & Documentary (CapCut Desktop Ready).**
 
@@ -19,8 +19,8 @@ CineCore separates **AI Direction (Brain)** from a deterministic **Rust + Local 
 - `crates/cinecore-critic` — Multi-axis timeline critique (`audit`), Cognitive Drop-off Zone detector (`dropoff.rs`), Hard-Sub / PiP / Content ID / anti-slideshow guardrails, and structured timeline patch executor (`patches.rs` including `RefineCut ±160ms` & `missing_beats.json` refill tracking).
 - `crates/cinecore-export` — 13-track CapCut Desktop 9.x project generator (plus opt-in `V6_KineticCaptions`), DaVinci Resolve / Premiere Pro FCP7 XML + OpenTimelineIO `.otio` exporter (`xml_export.rs`), `16:9` & `9:16` canvas, `--pro-overlays`, `--master-look`, `--arrange-bgm-stems`, SAM2.1 compositing, `curve_speed` ramps, `best_in_offset_ms`, `FoleyCue`, `Dynamic EQ` mastering, and `root_meta_info.json` registration.
 - `crates/cinecore-cli` — Modular CLI & Studio 1-Click Wizard UI (`produce`, `polish-script`, `hook-tournament`, `extract-style-dna`, `seed-faces`, `export-xml`, `serve-ui`, plus `init`..`export`).
-- `workers/` — Python CV/AI workers (`workers/analyze/` modular pipeline, `rerank_candidates.py`, `video_read.py`, `web_extract.py`, `face_verify.py`, `face_seed.py`, `style_dna.py`, `hook_tournament.py`, `music_index.py`, `music_stems.py`, `sam2_track.py`, `depth_parallax.py`, `color_match.py`, `watch_critic.py` with `auto`/`gemini`/`openai` (`gpt-6.3-astra`)/`ollama`/`local`).
-- `mcp/` — Zero-dependency Node.js stdio MCP server (`cinecore-mcp.mjs`) exposing **17 tools** (including `cinecore_produce`, `cinecore_extract_style_dna`, `cinecore_seed_faces`, `cinecore_export_xml`, `cinecore_video_read`, `cinecore_extract_web`, `cinecore_rerank_sheets`).
+- `workers/` — Python CV/AI workers (`workers/analyze/` modular pipeline, `rerank_candidates.py`, `video_read.py`, `media_range.py`, `voice_f5.py` + `voice_humanize.py`, `sam2_cutout.py`, `web_extract.py`, `face_verify.py`, `face_seed.py`, `style_dna.py`, `hook_tournament.py`, `music_index.py`, `music_vault_seed.py`, `music_stems.py`, `sam2_track.py`, `depth_parallax.py`, `color_match.py`, `watch_critic.py` with `auto`/`gemini`/`openai` (`gpt-6.3-astra`)/`ollama`/`local`).
+- `mcp/` — Zero-dependency Node.js stdio MCP server (`cinecore-mcp.mjs`) exposing **18 tools** (including `cinecore_produce`, `cinecore_cutout_png`, `cinecore_extract_style_dna`, `cinecore_seed_faces`, `cinecore_export_xml`, `cinecore_video_read`, `cinecore_extract_web`, `cinecore_rerank_sheets`).
 
 ---
 
@@ -38,7 +38,8 @@ CineCore separates **AI Direction (Brain)** from a deterministic **Rust + Local 
 | **`v0.5.1-alpha`** | Stable baseline | SAM2 mask smoothing, aligned versioning & updated documentation |
 | **`v0.8.1`** | Base modularization | Modular CLI, source windows, F5-TTS, face model setup, batch graphics |
 | **`v9.0`** | Pro Studio Unified | Smart seek, face-verify gate, natural `scdet <=16s`, auto-enriched `vault-ingest`, Top-5 reranker, `16:9`/`9:16` Pro overlays, real SFX, Master Look, `openai` critic, 13-tool MCP |
-| **`v9.5`** | **85–90% Complete** | 1-Command `produce` + Wizard UI, `seed-faces`, `extract-style-dna`, `music_vault` + 4-stem BGM, `export-xml` (Resolve XMEML + OTIO), Cognitive Drop-off Audit, `polish-script`, `hook-tournament`, `int8` disk GlobalVault, and 17-tool MCP |
+| **`v9.5`** | 85–90% Core | 1-Command `produce` + Wizard UI, `seed-faces`, `extract-style-dna`, `music_vault` + 4-stem BGM, `export-xml`, Drop-off Audit, `polish-script`, `hook-tournament`, `int8` disk GlobalVault, 17-tool MCP |
+| **`v10.0`** | **Full 7-Pillar Studio** | `F5-TTS` 4-mood ref bank + Broadcast EQ + Best-of-N Whisper Hook QC + Kaggle LoRA guide, auto-SAM2 `cutout-png`, `media_range` HTTP 206 `sidx` in `sniper`, real ML packages (`librosa`/`demucs`/`trafilatura`/`insightface`/`f5_tts`), multi-mood `music_vault/`, auto-rerank & auto-BGM `produce`, 18-tool MCP |
 
 ---
 

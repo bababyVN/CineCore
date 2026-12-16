@@ -1,8 +1,8 @@
 # `cinecore-mcp` (Zero-Dependency Stdio MCP Server)
 
-`cinecore-mcp.mjs` exposes **CineCore 9.5** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
+`cinecore-mcp.mjs` exposes **CineCore 10.0** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
 
-## Available Tools (17)
+## Available Tools (18)
 1. `cinecore_preview_overlay` — Renders a fast 3-frame `[15% | 55% | 88%]` PNG strip of any 2D overlay (`16:9` or `9:16`) and returns it inline as a base64 PNG image so the LLM can visually inspect typography, contrast, and safe zones before full export.
 2. `cinecore_render_overlay` — Renders transparent WebM or H.264 MP4 overlays via Chrome CDP.
 3. `cinecore_hunt` — Multi-provider zero-key discovery (`hunt-v3`).
@@ -20,6 +20,7 @@
 15. `cinecore_seed_faces` — Auto-seed clean reference portraits into `reference_faces/` via Wikipedia, Wikimedia Commons, and optional TMDB.
 16. `cinecore_export_xml` — Export `SolvedTimeline` to DaVinci Resolve / Adobe Premiere Pro FCP7 XML (`timeline.xml`) and OpenTimelineIO (`timeline.otio`).
 17. `cinecore_produce` — 1-Command Pro Production Pipeline (`init` -> `polish-script` -> `seed-faces` -> `hunt-v3` -> `vault-ingest` -> `cut` -> targeted `watch-critic` -> CapCut + XML/OTIO export).
+18. `cinecore_cutout_png` — Segment a subject photo into a clean transparent RGBA PNG sticker cutout (`cutout-png`) via GroundingDINO + SAM2.1.
 
 ## Setup Snippets
 

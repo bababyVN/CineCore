@@ -107,8 +107,13 @@ def fit(voice,slots):
     return arr[:slots].copy()
 
 
-def synthesize(cues,infer,dest,srt=None):
+def synthesize(cues,infer,dest,srt=None,humanize=False,moods=None,hook_qc_n=1):
     """Process one cue at a time. Do not hold a full episode in RAM."""
+    if __package__:
+        from .voice_humanize import apply_broadcast_chain, natural_pause_ms, select_best_of_n_whisper
+    else:
+        from voice_humanize import apply_broadcast_chain, natural_pause_ms, select_best_of_n_whisper
+
     if dest.suffix.lower()!=".wav" or (srt and srt.suffix.lower()!=".srt"):
         raise ValueError("Use separate .wav and .srt outputs")
     for path in (dest,srt):
@@ -118,17 +123,26 @@ def synthesize(cues,infer,dest,srt=None):
     records=[]
     with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
         wave=Path(folder)/"voice.wav"
+        prev_script=""
         with sf.SoundFile(wave,mode="w",samplerate=SR,channels=1,subtype="PCM_16") as f:
             def pad(until):
                 while f.tell()<until:
                     f.write(np.zeros(min(SR,until-f.tell()),dtype=np.float32))
             for i,(a,b,script) in enumerate(cues):
-                y,sr=infer(script,i)
-                y=np.asarray(y,dtype=np.float32).ravel().copy()
-                if sr!=SR or len(y)<SR//10 or not np.isfinite(y).all() or abs(y).max()<.001:
-                    raise ValueError(f"Invalid F5-TTS waveform at cue {i+1}")
+                mood = moods[i] if moods and i < len(moods) else "story"
+                in_hook = (round(f.tell() / 24) < 60000) if a is None else (a < 60000)
+                takes = hook_qc_n if (in_hook and hook_qc_n > 1) else 1
+                cands = []
+                for attempt in range(takes):
+                    y,sr=infer(script,i,mood,attempt)
+                    y=np.asarray(y,dtype=np.float32).ravel().copy()
+                    if sr!=SR or len(y)<SR//10 or not np.isfinite(y).all() or abs(y).max()<.001:
+                        raise ValueError(f"Invalid F5-TTS waveform at cue {i+1}")
+                    cands.append(y)
+                y = select_best_of_n_whisper(cands, SR, script)[0] if len(cands) > 1 else cands[0]
                 if a is None:
-                    if i:pad(f.tell()+int(SR*.22))
+                    gap_s = (natural_pause_ms(prev_script, script, i) / 1000.0) if humanize else 0.22
+                    if i:pad(f.tell()+int(SR*gap_s))
                     a=round(f.tell()/24); b=round((f.tell()+len(y))/24)
                 else:
                     pad(a*24)
@@ -137,13 +151,19 @@ def synthesize(cues,infer,dest,srt=None):
                 y[:120]*=np.linspace(0,1,120);y[-120:]*=np.linspace(1,0,120)
                 f.write(y)
                 pad(b*24)
+                prev_script = script
                 records.append(f"{i+1}\n{timestamp(a)} --> {timestamp(b)}\n{script}\n")
             size=f.tell()
         if srt:
             with srt.open("x",encoding="utf-8") as target:
                 target.write("\n".join(records))
-        wave.rename(dest)
-    return dict(out=str(dest),duration_ms=round(size/24),sample_rate=SR,cues=len(cues))
+        if humanize:
+            mastered = Path(folder) / "voice_broadcast.wav"
+            apply_broadcast_chain(wave, mastered)
+            mastered.rename(dest)
+        else:
+            wave.rename(dest)
+    return dict(out=str(dest),duration_ms=round(size/24),sample_rate=SR,cues=len(cues),humanized=bool(humanize))
 
 
 def main():
@@ -166,6 +186,9 @@ def main():
     p.add_argument("--speed",type=float,default=1)
     p.add_argument("--steps",type=int,default=24)
     p.add_argument("--seed",type=int,default=42)
+    p.add_argument("--ref-bank",type=Path,help="Optional JSON mapping {curious,story,tense,calm} -> {audio,text}")
+    p.add_argument("--humanize",action="store_true",help="Asymmetric breathing pauses + Broadcast EQ/De-ess -16 LUFS chain")
+    p.add_argument("--hook-qc-n",type=int,default=1,help="Best-of-N Whisper QC takes for first 60s Hook cues")
     a=p.parse_args()
     if a.research:install(a.home)
     ck=a.ckpt_file or a.home/MODEL
@@ -187,6 +210,12 @@ def main():
     if a.out.exists() or (a.out_srt and a.out_srt.exists()):p.error("Specify new output paths")
     script=a.script.read_text(encoding="utf-8-sig") if a.script else a.text
     cues=lines(script,bool(a.script and a.script.suffix.lower()==".srt"))
+    if __package__:
+        from .voice_humanize import extract_cue_moods, load_ref_bank
+    else:
+        from voice_humanize import extract_cue_moods, load_ref_bank
+    cue_moods = extract_cue_moods(script)
+    ref_bank = load_ref_bank(a.ref_bank)
     os.environ.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",TOKENIZERS_PARALLELISM="false")
     with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(sys.stderr):
         ref=Path(tmp)/"reference.wav"
@@ -195,17 +224,24 @@ def main():
         y,_=sf.read(ref)
         if not 1<=len(y)/SR<=12.0 or np.max(np.abs(y))<.003:
             p.error("Reference must have audible speech and last 1–12 seconds")
+        bank_refs = {}
+        for mkey, mval in ref_bank.items():
+            mwav = Path(tmp) / f"ref_{mkey}.wav"
+            subprocess.run(["ffmpeg","-v","error","-nostdin","-protocol_whitelist","file,pipe","-i",mval["audio"],
+                            "-t","15","-ar",str(SR),"-ac","1",str(mwav)],check=True,timeout=40)
+            bank_refs[mkey] = (str(mwav), mval["text"])
         import torch
         from f5_tts.api import F5TTS
         torch.set_num_threads(min(4,os.cpu_count() or 1))
         voice=F5TTS(model=a.model,ckpt_file=str(ck),vocab_file=str(vocab),vocoder_local_path=str(vdir),
                    device=None if a.device=="auto" else a.device)
-        def infer(text,i):
+        def infer(text,i,mood="story",attempt=0):
+            rf_p, rf_t = bank_refs.get(mood, (str(ref), a.ref_text))
             with torch.inference_mode():
-                wave,sr,_=voice.infer(ref_file=str(ref),ref_text=a.ref_text,gen_text=text,seed=(a.seed+i)%2**32,
+                wave,sr,_=voice.infer(ref_file=rf_p,ref_text=rf_t,gen_text=text,seed=(a.seed+i+attempt*997)%2**32,
                                       nfe_step=a.steps,speed=a.speed,progress=None,show_info=lambda *args,**kwargs:None)
             return wave,sr
-        result=synthesize(cues,infer,a.out,a.out_srt)
+        result=synthesize(cues,infer,a.out,a.out_srt,humanize=a.humanize,moods=cue_moods,hook_qc_n=max(1,a.hook_qc_n))
     print(json.dumps({**result,"model":a.model,"steps":a.steps},ensure_ascii=False))
     return 0
 
