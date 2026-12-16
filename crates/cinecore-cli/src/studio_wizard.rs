@@ -29,7 +29,7 @@ pub(crate) struct ProduceReq {
 
 pub(crate) fn wizard_html() -> &'static str {
     r#"<div class="local-bar" style="border-color:#22c55e;background:#0f172a">
-  <span style="font-size:12px;color:#4ade80;font-weight:700">1-Click Produce (v9.5):</span>
+  <span style="font-size:12px;color:#4ade80;font-weight:700">1-Click Produce (v0.8.2):</span>
   <input id="wizProjectDir" placeholder="Project Dir (VD: projects\my_docu)" style="min-width:190px;flex:1"/>
   <input id="wizVoice" placeholder="Voice MP3/WAV hoặc Film" style="min-width:180px;flex:1"/>
   <input id="wizMedia" placeholder="Media Folder (tùy chọn)" style="min-width:150px;flex:1"/>

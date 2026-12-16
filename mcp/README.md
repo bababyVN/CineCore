@@ -1,6 +1,6 @@
 # `cinecore-mcp` (Zero-Dependency Stdio MCP Server)
 
-`cinecore-mcp.mjs` exposes **CineCore 10.0** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
+`cinecore-mcp.mjs` exposes **CineCore v0.8.2** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
 
 ## Available Tools (18)
 1. `cinecore_preview_overlay` — Renders a fast 3-frame `[15% | 55% | 88%]` PNG strip of any 2D overlay (`16:9` or `9:16`) and returns it inline as a base64 PNG image so the LLM can visually inspect typography, contrast, and safe zones before full export.

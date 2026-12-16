@@ -1,6 +1,6 @@
-# Kiến trúc Hệ thống CineCore v10.0 (LLM-Readable Architecture Guide)
+# Kiến trúc Hệ thống CineCore v0.8.2 (LLM-Readable Architecture Guide)
 
-Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v10.0** (gồm **1-Command `produce`, Studio Wizard UI + MCP Server 18 tools, F5-TTS Humanize & Whisper Hook QC, Auto-SAM2 Cutout PNG, HTTP 206 `moov/sidx` Smart Range, 4-Mood Music Vault**), được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)**.
+Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v0.8.2** (gồm **1-Command `produce`, Studio Wizard UI + MCP Server 18 tools, F5-TTS Humanize & Whisper Hook QC, Auto-SAM2 Cutout PNG, HTTP 206 `moov/sidx` Smart Range, 4-Mood Music Vault**), được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)**.
 
 ---
 
@@ -256,7 +256,7 @@ python workers\deep_analyze.py --mode transcribe-srt --input voice.mp3 --output 
 Get-Process CapCut -ErrorAction SilentlyContinue | Stop-Process -Force
 .\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --aspect 16:9 --theme auto --pro-overlays --master-look cinematic_warm --arrange-bgm-stems --export-xml --separate-quote-stems --master-audio --studio-visuals --register-in-capcut
 
-# Hoặc chạy 1 lệnh khép kín toàn bộ pipeline v10.0 (--rerank auto + auto-BGM từ music_vault):
+# Hoặc chạy 1 lệnh khép kín toàn bộ pipeline v0.8.2 (--rerank auto + auto-BGM từ music_vault):
 .\target\release\cinecore.exe produce --project-dir projects\demo --title "<Tiêu đề>" --voice voice.mp3 --auto-hunt --seed-faces --arrange-bgm-stems --export-xml --master-look cinematic_warm
 ```
 

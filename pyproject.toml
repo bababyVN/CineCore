@@ -1,6 +1,6 @@
 [project]
 name = "cinecore-workers"
-version = "9.5.0"
+version = "0.8.2"
 description = "Local-First, Token-Light AI Video Assembly Workers (MIT)"
 readme = "README.md"
 requires-python = ">=3.10"

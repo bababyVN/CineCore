@@ -1,4 +1,4 @@
-# CineCore (`v10.0`)
+# CineCore (`v0.8.2`)
 
 **Local-First, Token-Light AI Video Assembly Engine for Film Recap, Tribute, Shorts & Documentary (CapCut Desktop Ready).**
 
@@ -37,9 +37,7 @@ CineCore separates **AI Direction (Brain)** from a deterministic **Rust + Local 
 | **`v0.5.0-alpha`** | `v8.0.0-alpha` | SAM2.1 + GroundingDINO vision, Chrome CDP sniffer, Global Vault |
 | **`v0.5.1-alpha`** | Stable baseline | SAM2 mask smoothing, aligned versioning & updated documentation |
 | **`v0.8.1`** | Base modularization | Modular CLI, source windows, F5-TTS, face model setup, batch graphics |
-| **`v9.0`** | Pro Studio Unified | Smart seek, face-verify gate, natural `scdet <=16s`, auto-enriched `vault-ingest`, Top-5 reranker, `16:9`/`9:16` Pro overlays, real SFX, Master Look, `openai` critic, 13-tool MCP |
-| **`v9.5`** | 85–90% Core | 1-Command `produce` + Wizard UI, `seed-faces`, `extract-style-dna`, `music_vault` + 4-stem BGM, `export-xml`, Drop-off Audit, `polish-script`, `hook-tournament`, `int8` disk GlobalVault, 17-tool MCP |
-| **`v10.0`** | **Full 7-Pillar Studio** | `F5-TTS` 4-mood ref bank + Broadcast EQ + Best-of-N Whisper Hook QC + Kaggle LoRA guide, auto-SAM2 `cutout-png`, `media_range` HTTP 206 `sidx` in `sniper`, real ML packages (`librosa`/`demucs`/`trafilatura`/`insightface`/`f5_tts`), multi-mood `music_vault/`, auto-rerank & auto-BGM `produce`, 18-tool MCP |
+| **`v0.8.2`** | **Studio Engine & 18-Tool MCP** | Smart Seek + HTTP 206 `sidx` Range (`media_range.py`), Face Seed & Verify, natural `scdet <=16s` + `int8` GlobalVault, Top-5 Reranker + Cut-on-Action Refine, `F5-TTS` 4-Mood Humanize + Broadcast EQ + Whisper Hook QC + Kaggle LoRA guide, auto-SAM2 `cutout-png`, 4-Mood `music_vault` + Demucs 4-Stem BGM + Dynamic EQ, 1-Command `produce` + Wizard UI, Resolve XML/OTIO, Drop-off Audit & Watch-Critic, 18-tool MCP |
 
 ---
 
