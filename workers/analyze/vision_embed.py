@@ -22,6 +22,16 @@ _VIBE_PROBES = [
 ]
 
 
+_PERFORMANCE_PROBES = [
+    ("no_face", "a landscape, object, or distant scene without a clearly visible face"),
+    ("group", "several different faces in a group"),
+    ("still", "a close view of a single face with a still, relaxed mouth"),
+    ("smile", "a close view of a single face with a slight smile, corners of the mouth raised"),
+    ("downcast", "one person with lowered eyes and head bowed slightly"),
+    ("brow", "a close view of a face with knitted eyebrows and tightened lips"),
+    ("speaking", "a close view of a person speaking with their mouth open"),
+]
+
 _COMP_PROBES = [
     ("aerial_drone", "an aerial drone bird-eye wide view from high above buildings, roads, or landscapes"),
     ("wide_establishing", "a wide establishing cinematic shot showing an entire room, street, building, or environment"),
@@ -112,6 +122,28 @@ def run_5d_scene_card_probes(
     c_lbl, c_mat = _encode_probe_bank(model, processor, device, _COMP_PROBES)
     f_lbl, f_mat = _encode_probe_bank(model, processor, device, _FOOTAGE_PROBES)
     l_lbl, l_mat = _encode_probe_bank(model, processor, device, _LIGHTING_PROBES)
+
+    perf_labels, perf_bank = _encode_probe_bank(model, processor, device, _PERFORMANCE_PROBES)
+    # Reuse measured frame features and the existing local text bank.
+    # A margin is a ranking hint, never a verified character action.
+    for idx in target_indices:
+        samples = atoms[idx].get("visual_samples") or []
+        if len(samples) < 2 or any(len(s["vector"]) != v_mat.shape[1] for s in samples):
+            continue
+        rows = F.normalize(torch.tensor([s["vector"] for s in samples], dtype=torch.float32), dim=1)
+        scores, ids = (rows @ v_mat.T).topk(2, dim=1)
+        comp = (rows @ c_mat.T).argmax(dim=1)
+        perf, kinds = (rows @ perf_bank.T).topk(2, dim=1)
+        atoms[idx]["story_samples"] = [
+            dict(at_ms=s["at_ms"], tone=v_lbl[int(ids[k, 0])],
+                 expression=perf_labels[int(kinds[k, 0])] if (
+                     c_lbl[int(comp[k])] in ("portrait_closeup", "medium_shot")
+                     and perf[k, 0] >= 0.10 and perf[k, 0] - perf[k, 1] >= 0.012
+                 ) else "uncertain",
+                 margin=round(float(scores[k, 0]-scores[k, 1]), 5),
+                 composition=c_lbl[int(comp[k])], similarity=round(float(scores[k, 0]), 5))
+            for k, s in enumerate(samples)
+        ]
 
     v_scores = _calibrate_scores(emb_matrix @ v_mat.T)
     c_scores = _calibrate_scores(emb_matrix @ c_mat.T)

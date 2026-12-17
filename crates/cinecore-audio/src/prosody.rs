@@ -212,6 +212,10 @@ pub fn snap_blueprint_to_prosody(
     }
     let mut snapped = 0usize;
     for i in 0..(bp.nodes.len() - 1) {
+        if bp.nodes[i..=i+1].iter().any(|n|
+            n.tier==cinecore_ir::BeatTier::Quote || n.is_breather || n.direction.needs_observations()
+            || !n.words.is_empty() || !n.overlay_elements.is_empty() || n.pinned_atom_id.is_some()
+            || n.pre_pause_ms>0 || n.post_pause_ms>0 || n.j_cut_ms>0) {continue;}
         let cur_cut = bp.nodes[i].end_ms;
         if cur_cut != bp.nodes[i + 1].start_ms {
             continue;

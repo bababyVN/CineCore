@@ -4,7 +4,20 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+pub mod dialogue;
+mod sound_window;
+pub use sound_window::{AudioSpan,SoundWindow};
+pub use dialogue::*;
+pub mod editorial;
+pub use editorial::*;
 pub mod pacing;
+mod rhythm;
+mod reading;
+mod continuity;
+pub use continuity::{cause_index,continuity,Continuity};
+pub use reading::{StorySample,Reading,Performance};
+pub use rhythm::{edit_decisions,EditDecision};
+pub mod playback;
 pub mod music;
 pub use music::*;
 pub mod style_dna;
@@ -189,6 +202,8 @@ impl Default for OverlayElementSpec {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoryNode {
+    #[serde(default, skip_serializing_if = "ShotDirection::is_empty")]
+    pub direction: ShotDirection,
     pub id: usize,
     pub start_ms: u64,
     pub end_ms: u64,
@@ -293,7 +308,15 @@ impl StoryNode {
     }
 
     pub fn effective_cue(&self) -> String {
-        if !self.visual_subtext.trim().is_empty() {
+        if self.explicit_evidence() {
+            let mut subjects=self.direction.must_show.clone();
+            if let Some(link)=&self.direction.sync {subjects.push(link.event.clone());}
+            if !self.visual_cue.trim().is_empty() && self.visual_cue.trim()!=self.narration.trim() {
+                subjects.push(self.visual_cue.trim().to_string());
+            }
+            return subjects.join(", ");
+        }
+        if self.visual_strategy!=VisualStrategy::Literal && !self.visual_subtext.trim().is_empty() {
             return self.visual_subtext.trim().to_owned();
         }
         if self.visual_cue.trim().is_empty() {
@@ -306,6 +329,8 @@ impl StoryNode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DirectorBlueprint {
+    #[serde(default)]
+    pub premixed: bool,
     #[serde(default)]
     pub timeline_mode: TimelineMode,
     #[serde(default, alias = "breathers")]
@@ -363,6 +388,21 @@ pub struct DetectedObject {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaAtom {
+    /// Original file time corresponding to local file time zero after a partial download.
+    #[serde(default, skip_serializing_if="is_zero_ms")]
+    pub source_origin_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visual_samples: Vec<VisualSample>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub story_samples:Vec<StorySample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<VisualObservation>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub source_observations: Vec<VisualObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dialogue_spans: Vec<DialogueSpan>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub audio_spans:Vec<AudioSpan>,
     pub atom_id: String,
     pub source_id: String,
     pub source_title: String,
@@ -383,7 +423,7 @@ pub struct MediaAtom {
     pub motion_energy: f32,
     #[serde(default)]
     pub shot_size: ShotSize,
-    #[serde(default)]
+    #[serde(default, alias = "has_speech")]
     pub has_lip_flap: bool,
     #[serde(default)]
     pub transcript: String,
@@ -401,6 +441,12 @@ pub struct MediaAtom {
     pub thumb_path: String,
     #[serde(default = "default_one")]
     pub crop_zoom: f32,
+    #[serde(default)]
+    pub crop_offset_x: f32,
+    #[serde(default)]
+    pub crop_offset_y: f32,
+    #[serde(default)]
+    pub overlay_cropped_out: bool,
     #[serde(default)]
     pub has_corner_bug: bool,
     #[serde(default)]
@@ -461,11 +507,34 @@ pub struct MediaAtom {
     pub origin_packs: Vec<String>,
 }
 
+fn is_zero_ms(t:&u64)->bool{*t==0}
 fn default_half() -> f32 { 0.5 }
 fn default_one() -> f32 { 1.0 }
 fn default_true() -> bool { true }
 fn default_neg60() -> f32 { -60.0 }
 fn default_center_xy() -> [f32; 2] { [0.5, 0.45] }
+
+impl StoryNode {
+    /// Hard requirements apply equally to beam search, refinements and locks.
+    pub fn accepts_take(&self, a: &MediaAtom) -> bool {
+        a.clean && !a.has_unremoved_overlay()
+            && (self.direction.is_empty() || self.can_place(a))
+            && !self.required_source_id.as_ref().is_some_and(|s| !s.is_empty() && s != &a.source_id)
+            && !self.required_phase.as_ref().is_some_and(|s| !s.is_empty() && !a.phase.eq_ignore_ascii_case(s))
+            && !self.required_scope.as_ref().is_some_and(|s| !s.is_empty() && !a.tags.contains(s))
+            && !self.required_scene_id.as_ref().is_some_and(|s| !s.is_empty() && s != &a.scene_id)
+            && !(self.media_mode == MediaMode::Film && a.is_photo())
+            && !(self.media_mode == MediaMode::Photo && !a.is_photo())
+            && !(self.media_mode == MediaMode::Interview && a.phase != "interview")
+            && (self.tier != BeatTier::Quote || self.dialogue_window(a,0).is_ok())
+    }
+
+    pub fn accepts_auto_swap(&self, a: &MediaAtom) -> bool {
+        self.pinned_atom_id.is_none() && self.tier != BeatTier::Quote
+            && self.accepts_take(a) && self.cast_matches(a) && !self.spoken_conflict(a)
+            && (a.is_photo() || a.duration_ms() >= (self.duration_ms() * 3).div_ceil(4))
+    }
+}
 
 impl MediaAtom {
     pub fn duration_ms(&self) -> u64 {
@@ -474,6 +543,12 @@ impl MediaAtom {
 
     pub fn is_photo(&self) -> bool {
         self.kind == "photo"
+    }
+
+    /// Returns true if burned subtitles or a streamer PiP box exist and could NOT be
+    /// cleanly cropped out via Smart Safe-Zoom + Directional Pan.
+    pub fn has_unremoved_overlay(&self) -> bool {
+        (self.has_burned_subs || self.has_streamer_pip) && !self.overlay_cropped_out
     }
 }
 
@@ -534,6 +609,9 @@ impl VaultStore {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceEntry {
+    /// Observations on the original source clock. Rebased when indexing.
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub observations:Vec<VisualObservation>,
     pub id: String,
     pub title: String,
     pub path: String,
@@ -580,6 +658,10 @@ impl SourceManifest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidatePick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<MatchWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_similarity: Option<f64>,
     pub atom_id: String,
     pub score: f64,
     pub reason: String,
@@ -611,8 +693,28 @@ pub struct SolvedNode {
     pub best_in_offset_ms: u64,
 }
 
+impl SolvedNode {
+    /// Timing decisions belong to the take they were made against.
+    pub fn replace_take(&mut self, id: String, lock: bool) {
+        if self.chosen_atom_id.as_deref() != Some(id.as_str()) {
+            self.best_in_offset_ms = self.top_candidates.iter().find(|c| c.atom_id==id)
+                .and_then(|c| c.window.as_ref()).map_or(0, |w| w.offset_ms);
+            self.speed_profile = SpeedProfile::Normal;
+            self.needs_refill = false;
+            self.refill_reason.clear();
+        }
+        if lock {
+            self.node.pinned_atom_id = Some(id.clone());
+        }
+        self.chosen_atom_id = Some(id);
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SolvedTimeline {
+    /// A1 is the final program mix. Never add synthetic sounds to it.
+    #[serde(default)]
+    pub premixed: bool,
     #[serde(default)]
     pub timeline_mode: TimelineMode,
     #[serde(default, alias = "breathers")]
@@ -657,6 +759,8 @@ impl SolvedTimeline {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CartridgeSpec {
     pub name: String,
+    #[serde(default = "default_narration_media")]
+    pub narration_media: MediaMode,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_min_width")]
@@ -713,6 +817,7 @@ pub struct CartridgeSpec {
     pub enable_macro_pacing: bool,
 }
 
+fn default_narration_media() -> MediaMode { MediaMode::Film }
 fn default_min_width() -> u32 { 426 }
 fn default_min_clip_ms() -> u64 { 1800 }
 fn default_max_clip_ms() -> u64 { 4500 }
@@ -1024,9 +1129,40 @@ default_story_lock = true
         assert!(atom.audio_tags.is_empty());
         assert!(atom.ocr_text.is_empty());
         assert!(atom.motion_direction.is_empty());
+        assert_eq!(atom.crop_offset_x, 0.0);
+        assert_eq!(atom.crop_offset_y, 0.0);
+        assert!(!atom.overlay_cropped_out);
 
         let legacy_cart: CartridgeSpec = toml::from_str("name = \"legacy\"").unwrap();
         assert_eq!(legacy_cart.min_width, 426);
+    }
+
+    #[test]
+    fn accepts_take_allows_cleanly_cropped_overlays_only() {
+        let node = StoryNode {
+            id: 1,
+            start_ms: 0,
+            end_ms: 3000,
+            ..Default::default()
+        };
+        let mut atom = MediaAtom {
+            atom_id: "a1".into(),
+            clean: true,
+            has_burned_subs: true,
+            overlay_cropped_out: false,
+            ..Default::default()
+        };
+        assert!(!node.accepts_take(&atom));
+        atom.overlay_cropped_out = true;
+        atom.crop_zoom = 1.48;
+        assert!(node.accepts_take(&atom));
+
+        atom.has_burned_subs = false;
+        atom.has_streamer_pip = true;
+        atom.overlay_cropped_out = false;
+        assert!(!node.accepts_take(&atom));
+        atom.overlay_cropped_out = true;
+        assert!(node.accepts_take(&atom));
     }
 }
 

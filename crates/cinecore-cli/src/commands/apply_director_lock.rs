@@ -26,6 +26,7 @@ pub(super) fn run(args: Options) -> Result<()> {
     let (picked, rejected, notes) = apply_director_lock_impl(&mut tl, &mut vs, &lock_val)?;
     tl.save(&solved)?;
     vs.save(&vault)?;
+    edit_plan::save_selection(&solved,&tl,&vs)?;
     let (weak_cnt, md) = build_missing_checklist_md(&tl, 0.085, &notes);
     if let Some(p) = out_checklist.parent() {
         if !p.as_os_str().is_empty() {

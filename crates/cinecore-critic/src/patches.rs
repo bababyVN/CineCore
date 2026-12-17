@@ -138,7 +138,16 @@ pub fn apply_critic_patches(
         ..Default::default()
     };
 
+    let atom_map: std::collections::HashMap<_,_>=vault.into_iter().flat_map(|v|v.atoms.iter())
+        .map(|a|(a.atom_id.as_str(),a)).collect();
+    let fixed_recording = blueprint.as_ref().is_some_and(|p|!p.voice_path.trim().is_empty())
+        || solved.as_ref().is_some_and(|t|t.premixed || !t.voice_path.trim().is_empty());
     for op in ops {
+        if fixed_recording && matches!(op,CriticPatchOp::AdjustPause{..}|CriticPatchOp::InsertBreather{..}) {
+            report.skipped+=1;
+            report.notes.push("Skipped automatic pause change on an existing recording".into());
+            continue;
+        }
         match op {
             CriticPatchOp::InsertBreather {
                 after_beat,
@@ -237,7 +246,7 @@ pub fn apply_critic_patches(
                         .push(format!("SKIP reject_and_reswap beat {}: no SolvedTimeline", beat));
                     continue;
                 };
-                let Some(sn) = tl.nodes.iter_mut().find(|sn| sn.node.id == *beat) else {
+                let Some(pos)=tl.nodes.iter().position(|sn|sn.node.id==*beat) else {
                     report.skipped += 1;
                     report
                         .notes
@@ -245,36 +254,25 @@ pub fn apply_critic_patches(
                     continue;
                 };
 
+                let sn=&tl.nodes[pos];
                 let prev_atom = sn.chosen_atom_id.clone().unwrap_or_default();
-                let next_atom: Option<String> = if let Some(explicit_rep) = replacement_atom_id {
-                    let exists = vault
-                        .map(|v| v.atoms.iter().any(|a| a.atom_id == *explicit_rep))
-                        .unwrap_or(true);
-                    if exists {
-                        Some(explicit_rep.clone())
-                    } else {
-                        None
-                    }
-                } else {
-                    sn.top_candidates
-                        .iter()
-                        .find(|cand| {
-                            cand.atom_id != prev_atom
-                                && atom_id.as_deref() != Some(cand.atom_id.as_str())
-                                && vault
-                                    .map(|v| {
-                                        v.atoms
-                                            .iter()
-                                            .any(|a| a.atom_id == cand.atom_id && a.clean)
-                                    })
-                                    .unwrap_or(true)
-                        })
-                        .map(|cand| cand.atom_id.clone())
+                if sn.node.pinned_atom_id.is_some() || sn.node.tier == cinecore_ir::BeatTier::Quote
+                    || atom_id.as_ref().is_some_and(|a| a != &prev_atom) || vault.is_none() {
+                    report.skipped += 1;
+                    report.notes.push(format!("SKIP reject_and_reswap beat {}: locked, dialogue, stale selection or no vault", beat));
+                    continue;
+                }
+                let allowed = |id: &str| {
+                    id != prev_atom && tl.proposed_take(*beat,id,false,&atom_map).is_ok()
+                };
+                let next_atom = match replacement_atom_id {
+                    Some(id) => allowed(id).then(|| id.clone()),
+                    None => sn.top_candidates.iter().find(|c| allowed(&c.atom_id)).map(|c| c.atom_id.clone()),
                 };
 
+                let sn=&mut tl.nodes[pos];
                 if let Some(new_id) = next_atom {
-                    sn.chosen_atom_id = Some(new_id.clone());
-                    sn.needs_refill = false;
+                    sn.replace_take(new_id.clone(), false);
                     report.applied += 1;
                     report.notes.push(format!(
                         "reject_and_reswap beat {}: {} -> {} ({})",
@@ -365,6 +363,12 @@ pub fn apply_critic_patches(
                     report.notes.push(format!("SKIP refine_cut: beat {} not found", beat));
                     continue;
                 };
+                if sn.node.pinned_atom_id.is_some() || sn.node.tier==cinecore_ir::BeatTier::Quote ||
+                    sn.node.direction.needs_observations() || sn.chosen_candidate().is_some_and(|p|p.window.is_some()) {
+                    report.skipped+=1;
+                    report.notes.push(format!("SKIP refine_cut beat {beat}: timing protected"));
+                    continue;
+                }
                 let clamp_delta = (*delta_ms).clamp(-160, 160);
                 let max_off = sn
                     .chosen_atom_id
@@ -392,6 +396,14 @@ pub fn apply_critic_patches(
                 reason,
             } => {
                 let mut changed = false;
+                let protected=|n:&StoryNode|n.pinned_atom_id.is_some() || n.tier==cinecore_ir::BeatTier::Quote ||
+                    !n.direction.is_empty() || !n.required_characters.is_empty();
+                if solved.as_ref().is_some_and(|t|t.nodes.iter().any(|s|s.node.id==*beat && protected(&s.node))) ||
+                    blueprint.as_ref().is_some_and(|b|b.nodes.iter().any(|n|n.id==*beat && protected(n))) {
+                    report.skipped+=1;
+                    report.notes.push(format!("SKIP set_visual_strategy beat {beat}: directed shot"));
+                    continue;
+                }
                 let update_node = |n: &mut StoryNode| {
                     n.visual_strategy = *strategy;
                     if let Some(cue) = visual_cue {
@@ -409,7 +421,9 @@ pub fn apply_critic_patches(
                 }
                 if let Some(tl) = solved.as_deref_mut() {
                     if let Some(sn) = tl.nodes.iter_mut().find(|sn| sn.node.id == *beat) {
+                        let old=sn.node.effective_cue();
                         update_node(&mut sn.node);
+                        if old!=sn.node.effective_cue(){sn.invalidate_selection_score();}
                         changed = true;
                     }
                 }

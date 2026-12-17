@@ -5,14 +5,6 @@ use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
-fn extract_siglip_score(reason: &str) -> f64 {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"SigLIP=([-0-9.]+)").unwrap());
-    re.captures(reason)
-        .and_then(|c| c[1].parse::<f64>().ok())
-        .unwrap_or(0.0)
-}
-
 pub fn norm_query_key(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
@@ -311,9 +303,25 @@ fn build_query_for_node(node: &StoryNode) -> String {
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    if !node.required_characters.is_empty() && !node.visual_cue.trim().is_empty() {
+    if node.explicit_evidence(){
+        let mut phrases=node.required_characters.clone();
+        if let Some(sync)=&node.direction.sync{phrases.push(sync.event.clone());}
+        let cue=sanitize_query_tokens(&node.visual_cue);
+        let words:HashSet<_>=cue.split_whitespace().map(str::to_lowercase).collect();
+        let use_cue=!cue.is_empty() && node.visual_cue.trim()!=node.narration.trim();
+        for label in &node.direction.must_show{
+            if !use_cue || !label.split_whitespace().all(|w|words.contains(&w.to_lowercase())){
+                phrases.push(label.clone());
+            }
+        }
+        if use_cue{phrases.push(cue);}
+        let text=sanitize_query_tokens(&phrases.join(" "));
+        let request=text.split_whitespace().take(16).collect::<Vec<_>>().join(" ");
+        if !request.is_empty(){return request;}
+    }
+    if !node.required_characters.is_empty() && !node.effective_cue().trim().is_empty() {
         let chars = node.required_characters.join(" ");
-        let cue_short: String = sanitize_query_tokens(&node.visual_cue)
+        let cue_short: String = sanitize_query_tokens(&node.effective_cue())
             .split_whitespace()
             .take(6)
             .collect::<Vec<_>>()
@@ -333,7 +341,7 @@ fn build_query_for_node(node: &StoryNode) -> String {
     let section_clean = clean_section_title(&node.section_title);
 
     let proper = extract_quoted_or_proper_entity(&node.narration);
-    let cue_clean: String = sanitize_query_tokens(&node.visual_cue)
+    let cue_clean: String = sanitize_query_tokens(&node.effective_cue())
         .split_whitespace()
         .take(7)
         .collect::<Vec<_>>()
@@ -401,7 +409,9 @@ fn node_scope_phase_kind(node: &StoryNode) -> (String, String, String) {
         .required_phase
         .clone()
         .unwrap_or_else(|| if node.media_mode == MediaMode::Photo { "now".into() } else { "then".into() });
-    let desired_kind = if node.media_mode == MediaMode::Photo || phase == "now" {
+    let desired_kind = if node.tier==cinecore_ir::BeatTier::Quote || node.direction.sync.is_some() || matches!(node.media_mode,MediaMode::Interview|MediaMode::Film){
+        "video".to_string()
+    } else if node.media_mode == MediaMode::Photo {
         "photo".to_string()
     } else {
         "any".to_string()
@@ -426,13 +436,19 @@ pub fn build_query_bundle_for_node(node: &StoryNode, tried: &HashSet<String>) ->
     let primary_base = build_query_for_node(node);
 
     let mut entity_q = extract_canonical_entity(node);
-    let mut visual_q = sanitize_query_tokens(&node.visual_cue)
+    let mut visual_q = sanitize_query_tokens(&node.effective_cue())
         .split_whitespace()
         .take(7)
         .collect::<Vec<_>>()
         .join(" ");
     if visual_q.is_empty() {
         visual_q = primary_base.clone();
+    }
+    if node.explicit_evidence() && !primary_base.is_empty(){
+        visual_q=primary_base.clone();
+        if node.required_characters.is_empty() && node.section_title.trim().is_empty(){
+            entity_q=node.direction.must_show.join(" ");
+        }
     }
     let mut atmos_q = build_atmosphere_query(node, &entity_q, &visual_q);
     let mut native_q = extract_native_query(node, &primary_base);
@@ -531,6 +547,7 @@ pub fn build_query_bundle_for_node(node: &StoryNode, tried: &HashSet<String>) ->
     );
 
     EntityQuery {
+        selection:crate::smart_seek::Selection::from_node(node),
         query: picked_query,
         scope,
         phase,
@@ -566,6 +583,7 @@ pub fn build_query_bundle_from_raw(query: &str, scope: &str, phase: &str) -> Ent
         }
     };
     EntityQuery {
+        selection:Default::default(),
         query: effective.clone(),
         scope: scope.to_string(),
         phase: phase.to_string(),
@@ -676,13 +694,8 @@ pub fn plan_queries_from_blueprint_with_history(
 
     if let Some(st) = solved {
         for sn in &st.nodes {
-            let sc = sn
-                .top_candidates
-                .first()
-                .map(|c| extract_siglip_score(&c.reason))
-                .unwrap_or(0.0);
-            if sn.chosen_atom_id.is_none() || sc < siglip_threshold {
-                candidate_nodes.push((&sn.node, sc));
+            if sn.needs_search(siglip_threshold) {
+                candidate_nodes.push((&sn.node,sn.chosen_similarity().unwrap_or(-1.0)));
             }
         }
         // Weakest beats first
@@ -724,10 +737,12 @@ pub fn plan_queries_from_blueprint_with_history(
             continue;
         }
 
+        let request=serde_json::json!([bundle.selection,node.effective_cue(),node.direction,node.required_characters,bundle.desired_kind,
+            if node.tier==cinecore_ir::BeatTier::Quote {&node.narration} else {""}]).to_string();
         let scope = bundle.scope.clone();
         let phase = bundle.phase.clone();
         let dedup_key = format!(
-            "{}|{}|{}",
+            "{request}|{}|{}|{}",
             norm_query_key(&bundle.query),
             scope.to_ascii_lowercase(),
             phase.to_ascii_lowercase()
@@ -749,7 +764,7 @@ pub fn plan_queries_from_blueprint_with_history(
         let q_terms = tokenize_terms(&bundle.query);
 
         if let Some(prev_in_block) = block_queries.get(&block_key) {
-            if let Some((dup_out_idx, _)) = prev_in_block
+            if let Some((_dup_out_idx, _)) = prev_in_block
                 .iter()
                 .find(|(_, prev_terms)| jaccard_similarity(&q_terms, prev_terms) >= 0.65)
             {
@@ -758,11 +773,6 @@ pub fn plan_queries_from_blueprint_with_history(
                 {
                     bundle.query = pivot_q;
                     bundle.angle = pivot_ang;
-                } else {
-                    if !out[*dup_out_idx].beat_ids.contains(&node.id) {
-                        out[*dup_out_idx].beat_ids.push(node.id);
-                    }
-                    continue;
                 }
             }
         }
@@ -772,7 +782,7 @@ pub fn plan_queries_from_blueprint_with_history(
         }
 
         let final_key = format!(
-            "{}|{}|{}",
+            "{request}|{}|{}|{}",
             norm_query_key(&bundle.query),
             scope.to_ascii_lowercase(),
             phase.to_ascii_lowercase()
@@ -799,8 +809,7 @@ pub fn plan_queries_from_blueprint_with_history(
     out
 }
 
-/// Cluster repetitive StoryNodes into compact ConceptPacks (by scope/block/canonical entity/Jaccard >= 0.35)
-/// to avoid per-beat request explosions and favor long multi-shot documentary/gameplay sources.
+/// Merge only matching shot directions and subjects.
 pub fn plan_concept_packs_from_blueprint(
     blueprint: &DirectorBlueprint,
     solved: Option<&SolvedTimeline>,
@@ -813,12 +822,7 @@ pub fn plan_concept_packs_from_blueprint(
             if sn.node.channel.eq_ignore_ascii_case("gfx") {
                 continue;
             }
-            let sc = sn
-                .top_candidates
-                .first()
-                .map(|c| extract_siglip_score(&c.reason))
-                .unwrap_or(0.0);
-            if sn.chosen_atom_id.is_none() || sc < siglip_threshold {
+            if sn.needs_search(siglip_threshold) {
                 candidate_nodes.push(&sn.node);
             }
         }
@@ -830,87 +834,26 @@ pub fn plan_concept_packs_from_blueprint(
         }
     }
 
-    struct PackAccum {
-        bundle: EntityQuery,
-        scope_key: String,
-        block_key: String,
-        entity_key: String,
-        terms: HashSet<String>,
-    }
-
-    let mut packs: Vec<PackAccum> = Vec::new();
+    let mut packs:Vec<EntityQuery>=Vec::new();
+    let mut by_request=std::collections::HashMap::<String,usize>::new();
     let empty_tried = HashSet::new();
-
     for node in candidate_nodes {
-        let bundle = build_query_bundle_for_node(node, &empty_tried);
-        if bundle.query.is_empty() && bundle.entity_query.is_empty() {
-            continue;
-        }
-        let scope_key = node
-            .required_scope
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let block_key = node
-            .visual_block_id
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let entity_key = norm_query_key(&bundle.entity_query);
-        let node_terms = tokenize_terms(&format!("{} {}", node.narration, node.visual_cue));
-
-        let mut matched_idx: Option<usize> = None;
-        for (i, p) in packs.iter().enumerate() {
-            if !scope_key.is_empty() && p.scope_key == scope_key {
-                matched_idx = Some(i);
-                break;
-            }
-            if !block_key.is_empty() && p.block_key == block_key {
-                matched_idx = Some(i);
-                break;
-            }
-            if !entity_key.is_empty()
-                && entity_key.split_whitespace().count() >= 2
-                && p.entity_key == entity_key
-            {
-                matched_idx = Some(i);
-                break;
-            }
-            if jaccard_similarity(&node_terms, &p.terms) >= 0.35 {
-                matched_idx = Some(i);
-                break;
-            }
-        }
-
-        if let Some(idx) = matched_idx {
-            let p = &mut packs[idx];
-            if !p.bundle.beat_ids.contains(&node.id) {
-                p.bundle.beat_ids.push(node.id);
-            }
-            for t in node_terms {
-                p.terms.insert(t);
-            }
-            if p.bundle.visual_query.is_empty() && !bundle.visual_query.is_empty() {
-                p.bundle.visual_query = bundle.visual_query;
-            }
-            if p.bundle.native_query.is_empty() && !bundle.native_query.is_empty() {
-                p.bundle.native_query = bundle.native_query;
-            }
-        } else {
-            packs.push(PackAccum {
-                bundle,
-                scope_key,
-                block_key,
-                entity_key,
-                terms: node_terms,
-            });
+        let bundle=build_query_bundle_for_node(node,&empty_tried);
+        if bundle.query.is_empty() && bundle.entity_query.is_empty(){continue;}
+        let key=serde_json::json!([bundle.selection,bundle.scope,bundle.phase,bundle.desired_kind,
+            node.effective_cue(),node.direction,node.required_characters,bundle.entity_query,
+            bundle.visual_query,bundle.allow_memes,
+            if node.tier==cinecore_ir::BeatTier::Quote {&node.narration} else {""}]).to_string();
+        if let Some(&idx)=by_request.get(&key){
+            if !packs[idx].beat_ids.contains(&node.id){packs[idx].beat_ids.push(node.id);}
+        }else{
+            by_request.insert(key,packs.len());
+            packs.push(bundle);
         }
     }
 
     let cap = if max_packs == 0 { usize::MAX } else { max_packs };
-    packs.into_iter().take(cap).map(|p| p.bundle).collect()
+    packs.into_iter().take(cap).collect()
 }
 
 #[cfg(test)]
@@ -1020,7 +963,28 @@ mod tests {
     }
 
     #[test]
-    fn concept_clustering_collapses_repetitive_beats_into_few_packs() {
+    fn editorial_action_wins_over_sentence_capitalization(){
+        let mut n=StoryNode{narration:"Chìa khóa vẫn ở ngoài.".into(),visual_cue:"close up of key left outside closed door".into(),..Default::default()};
+        n.direction.must_show.push("key outside door".into());
+        let q=build_query_bundle_for_node(&n,&HashSet::new());
+        assert_eq!(q.entity_query,"key outside door");
+        assert!(q.visual_query.contains("closed"));
+    }
+
+    #[test]
+    fn editorial_same_person_different_action(){
+        let mut bp=DirectorBlueprint::default();
+        for (id,cue) in ["Lan opens door","Lan closes door","Lan opens door"].iter().enumerate(){
+            bp.nodes.push(StoryNode{id,visual_cue:cue.to_string(),required_scope:Some("Lan".into()),visual_block_id:Some("room".into()),..Default::default()});
+        }
+        let packs=plan_concept_packs_from_blueprint(&bp,None,0.085,0);
+        assert_eq!(packs.len(),2);
+        assert_eq!(packs[0].beat_ids,[0,2]);
+        assert_eq!(plan_queries_from_blueprint_with_history(&bp,None,0.085,9,&HashSet::new()).len(),2);
+    }
+
+    #[test]
+    fn editorial_concept_clustering_collapses_repetitive_beats_into_few_packs() {
         let mut nodes = Vec::new();
         let topics = [
             ("Age of Empires 1997", "Ensemble Studios Age of Empires 1997 gameplay"),

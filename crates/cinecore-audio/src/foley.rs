@@ -303,46 +303,56 @@ pub fn match_diegetic_foley(
     node: &StoryNode,
     atom: Option<&MediaAtom>,
 ) -> Option<(FoleyKind, f32, String)> {
-    if node.tier == BeatTier::Quote {
+    match_window_foley(node,atom,None)
+}
+
+pub(crate) fn match_window_foley(node:&StoryNode,atom:Option<&MediaAtom>,range:Option<(u64,u64)>)->Option<(FoleyKind,f32,String)>{
+    if node.tier == BeatTier::Quote || node.is_breather || node.channel.eq_ignore_ascii_case("gfx") {
         return None;
     }
-    let mut blob = String::new();
-    blob.push_str(&node.visual_cue);
-    blob.push(' ');
-    blob.push_str(&node.narration);
+    // The movie title and the narration describe the topic, not what
+    // makes a sound in this shot. Use scene-local evidence and word boundaries.
+    // A query can describe material that was never found. At export, require
+    // a tag, detected object or reviewed action on the actual selected shot.
+    let mut evidence = if atom.is_some() { Vec::new() } else { vec![node.effective_cue()] };
     if let Some(a) = atom {
-        blob.push(' ');
-        blob.push_str(&a.source_title);
-        blob.push(' ');
-        blob.push_str(&a.ocr_text);
-        blob.push(' ');
-        blob.push_str(&a.audio_tags.join(" "));
+        if a.is_photo() || a.has_lip_flap { return None; }
+        if let Some(sync)=&node.direction.sync {
+            // Only the actual timed event can motivate this foreground sound.
+            if node.action_ms().is_err() || !node.can_place(a){return None;}
+            evidence.push(sync.event.clone());
+        } else {
+        if let Some((start,end))=range{
+            evidence.extend(a.sound_window(start,end).tags.into_iter().map(str::to_owned));
+        }else{evidence.extend(a.audio_tags.iter().cloned());}
+        evidence.extend(a.detected_objects.iter().filter(|o| o.score >= 0.50).map(|o| o.label.clone()));
         if let Some(sc) = &a.scene_card {
-            blob.push(' ');
-            blob.push_str(&sc.literal_action);
-            blob.push(' ');
-            blob.push_str(&sc.footage_type);
+            if !sc.auto_inferred { evidence.push(sc.literal_action.clone()); }
+        }
         }
     }
-    let low = blob.to_lowercase();
+    let normalized = |s: &str| format!(" {} ", s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+        .collect::<Vec<_>>().join(" "));
+    let contexts: Vec<_> = evidence.iter().map(|s| normalized(s)).collect();
 
     let rules: &[(FoleyKind, f32, &[&str], &str)] = &[
         (
             FoleyKind::RadarSonar,
             0.09,
-            &["radar", "sonar", "ping", "satellite", "cockpit", "transponder", "tín hiệu", "vệ tinh", "buồng lái"],
+            &["radar screen", "sonar", "ping", "pings", "màn hình radar", "tín hiệu radar"],
             "diegetic_radar_sonar",
         ),
         (
             FoleyKind::KeyboardTyping,
             0.08,
-            &["keyboard", "typing", "laptop", "computer screen", "terminal", "code", "scam", "máy tính", "bàn phím", "gõ phím"],
+            &["keyboard", "typing", "keystrokes", "bàn phím", "gõ phím"],
             "diegetic_keyboard",
         ),
         (
             FoleyKind::PaperRustle,
             0.09,
-            &["newspaper", "document", "dossier", "report", "classified", "letter", "tài liệu", "hồ sơ", "báo chí", "văn bản"],
+            &["newspaper", "document", "dossier", "report", "classified", "letter", "tài liệu", "hồ sơ", "báo chí", "văn bản", "passport", "hộ chiếu", "paper"],
             "diegetic_paper_dossier",
         ),
         (
@@ -354,31 +364,34 @@ pub fn match_diegetic_foley(
         (
             FoleyKind::CityTraffic,
             0.07,
-            &["traffic", "highway", "street", "runway", "airport", "car", "city", "đường phố", "sân bay", "xe cộ", "thành phố"],
+            &["traffic", "highway", "busy street", "cars", "xe cộ", "dòng xe"],
             "diegetic_city_traffic",
         ),
         (
             FoleyKind::CrowdAmbience,
             0.07,
-            &["crowd", "protest", "passengers", "families", "press conference", "crowd_or_ambience", "đám đông", "hành khách"],
+            &["crowd", "protest", "đám đông", "biểu tình"],
             "diegetic_crowd",
         ),
         (
             FoleyKind::HeartbeatPulse,
             0.09,
-            &["heartbeat", "pulse", "panic", "mysterious", "vanished", "disappear", "nhịp tim", "biến mất", "bí ẩn"],
+            &["heartbeat", "nhịp tim"],
             "diegetic_heartbeat",
         ),
         (
             FoleyKind::ProjectorReel,
             0.07,
-            &["archival", "199", "198", "vintage", "film reel", "tư liệu cũ", "thập niên"],
+            &["projector", "film reel", "máy chiếu"],
             "diegetic_archival_reel",
         ),
     ];
 
     for (kind, vol, kws, tag) in rules {
-        if let Some(hit) = kws.iter().find(|k| low.contains(**k)) {
+        if let Some(hit) = kws.iter().find(|k| {
+            let key = normalized(k);
+            contexts.iter().any(|s| s.contains(&key))
+        }) {
             return Some((*kind, *vol, format!("{tag} ({hit})")));
         }
     }

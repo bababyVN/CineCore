@@ -1,5 +1,5 @@
 use crate::beats::{snap_time_to_downbeat, BgmBeatGrid};
-use crate::foley::{match_diegetic_foley, FoleyCue};
+use crate::foley::{match_window_foley, FoleyCue};
 use crate::prosody::VoiceProsodyProfile;
 use crate::sfx_pack::SfxKind;
 use anyhow::{Context, Result};
@@ -40,7 +40,7 @@ pub struct SfxCue {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AudioMixStats {
     pub total_duration_ms: u64,
     pub bgm_segments: usize,
@@ -50,7 +50,7 @@ pub struct AudioMixStats {
     pub sfx_per_minute: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SoundDesignPlan {
     pub project_name: String,
     #[serde(default)]
@@ -91,7 +91,7 @@ pub fn is_twist_or_reveal_beat(
     if node.start_ms < 2_500 {
         return None;
     }
-    let low = node.narration.to_ascii_lowercase();
+    let low = format!(" {} ",node.narration.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" "));
     let twist_kw = [
         "however",
         "until",
@@ -113,7 +113,7 @@ pub fn is_twist_or_reveal_beat(
         "không ngờ",
     ]
     .iter()
-    .find(|kw| low.contains(**kw))
+    .find(|kw| low.contains(&format!(" {kw} ")))
     .copied();
 
     if let Some(kw) = twist_kw {
@@ -145,10 +145,80 @@ pub fn is_twist_or_reveal_beat(
     None
 }
 
+fn reveal_anchor(n:&StoryNode,reason:&str,recorded:bool,prosody:Option<&VoiceProsodyProfile>)->Option<u64>{
+    if !recorded {return Some(n.start_ms);}
+    if n.direction.sync.is_some() || n.important_audio() {return None;}
+    if let Some(key)=reason.strip_prefix("twist_keyword:"){
+        return n.phrase_ms(key,None).map(|t|n.start_ms+t);
+    }
+    prosody?.emphasis_peaks.iter().filter(|p|p.time_ms>=n.start_ms && p.time_ms<n.end_ms && p.delta_db>=6.0)
+        .max_by(|a,b|a.delta_db.total_cmp(&b.delta_db)).map(|p|p.time_ms)
+}
+
+/// Lower only the intended spans. A reveal can be in the middle of a beat,
+/// and its approach can cross an edit. Keep the rest of the music continuous.
+fn silence_spans(cues:Vec<BgmCue>,drops:&[MusicDrop])->Vec<BgmCue> {
+    let mut out=Vec::with_capacity(cues.len()+2*drops.len());
+    for cue in cues{
+        let mut cursor=cue.start_ms;
+        for drop in drops{
+            let a=cursor.max(drop.start_ms);
+            let b=cue.end_ms.min(drop.end_ms);
+            if b<=a {continue;}
+            if cursor<a{out.push(BgmCue{start_ms:cursor,end_ms:a,..cue.clone()});}
+            out.push(BgmCue{start_ms:a,end_ms:b,volume:0.0,reason:format!("music_drop_before_beat_{}",drop.target_beat_id),..cue.clone()});
+            cursor=b;
+        }
+        if cursor<cue.end_ms{out.push(BgmCue{start_ms:cursor,..cue});}
+    }
+    out
+}
+
+// Split only where gain must fall. A J-cut begins before the incoming
+// picture. Never raise a mute, hard stop, or a lower editor-specified level.
+fn protect_music(mut bed:Vec<BgmCue>,tl:&SolvedTimeline,edits:&[cinecore_ir::EditDecision],base:f64)->Vec<BgmCue>{
+    let mut limits=Vec::new();
+    for (shot,edit) in tl.nodes.iter().zip(edits){
+        let n=&shot.node;
+        if let Some(cap)=edit.music_ceiling{
+            let lead=if n.tier==BeatTier::Quote{n.j_cut_ms.saturating_add(120)}else{0};
+            let tail=if n.tier==BeatTier::Quote{220}else{0};
+            limits.push((n.start_ms.saturating_sub(lead),n.end_ms.saturating_add(tail),cap,"dialogue_or_breath"));
+        }
+        if let Some(at)=edit.action_ms{
+            limits.push((at.saturating_sub(140).max(n.start_ms),at.saturating_add(360).min(n.end_ms),0.55,"action_detail"));
+        }
+    }
+    limits.sort_by_key(|l|l.0);
+    let mut out=Vec::new();
+    let mut first=0;
+    for c in bed.drain(..){
+        while first<limits.len() && limits[first].1<=c.start_ms{first+=1;}
+        let active:Vec<_>=limits[first..].iter().take_while(|l|l.0<c.end_ms).filter(|l|l.1>c.start_ms).collect();
+        if active.is_empty() || c.volume<=0. {out.push(c);continue;}
+        let mut edges=vec![c.start_ms,c.end_ms];
+        for l in &active{edges.extend([l.0.max(c.start_ms),l.1.min(c.end_ms)]);}
+        edges.sort_unstable();
+        edges.dedup();
+        for span in edges.windows(2){
+            let mut part=BgmCue{start_ms:span[0],end_ms:span[1],..c.clone()};
+            for l in &active{
+                if l.0<=span[0] && span[0]<l.1 && part.volume>base.max(0.)*l.2{
+                    part.volume=base.max(0.)*l.2;
+                    part.reason=l.3.into();
+                }
+            }
+            out.push(part);
+        }
+    }
+    out
+}
+
 fn node_bgm_volume(node: &StoryNode, cartridge: &CartridgeSpec) -> f64 {
+    if cartridge.bgm_volume<=0.0 {return 0.0;}
     if node.tier == BeatTier::Quote {
-        (cartridge.bgm_volume * 0.40).max(0.03)
-    } else if node.narration.trim().is_empty() || node.is_title_card {
+        cartridge.bgm_volume * 0.40
+    } else if node.narration.trim().is_empty() {
         (cartridge.bgm_volume * 1.35).min(0.32)
     } else {
         let mult = match node.mood {
@@ -158,6 +228,78 @@ fn node_bgm_volume(node: &StoryNode, cartridge: &CartridgeSpec) -> f64 {
         };
         (cartridge.bgm_volume * mult).clamp(0.04, 0.30)
     }
+}
+
+/// All automatic effects compete for a single emphasis at a time. A cue
+/// stays attached to its cause. Remove it if the interval is already owned.
+fn reserve_speech(
+    tl:&SolvedTimeline, prosody:Option<&VoiceProsodyProfile>, drops:&[MusicDrop],
+    sfx:&mut Vec<SfxCue>, foley:&mut Vec<FoleyCue>
+) {
+    let total=tl.nodes.last().map_or(0,|sn|sn.node.end_ms);
+    let narration=!tl.voice_path.trim().is_empty();
+    let measured=prosody.filter(|p|p.duration_ms.abs_diff(total)<=50);
+    let overlaps=|a:u64,b:u64,c:u64,d:u64| a<d && c<b;
+    let protected:Vec<_>=tl.nodes.iter().filter_map(|sn|{
+        let n=&sn.node;
+        let protected=n.tier==BeatTier::Quote || n.is_breather || n.intent==DirectorIntent::EmotionalBreathe
+            || n.direction.role==cinecore_ir::ShotRole::Reaction || n.shot_role()==cinecore_ir::ShotRole::Pause;
+        protected.then(||(n.start_ms.saturating_sub(n.j_cut_ms),n.end_ms))
+    }).chain(drops.iter().filter(|m|m.trigger_reason=="music_map_hard_stop")
+            .map(|m|(m.start_ms,m.end_ms))).collect();
+    let occupied=|start:u64,end:u64|protected.iter().any(|&(a,b)|overlaps(start,end,a,b));
+    let mut booked=Vec::new();
+    foley.retain_mut(|c|{
+        let Some(sn)=tl.nodes.iter().find(|s|s.node.id==c.beat_id) else{return false;};
+        let n=&sn.node;
+        if sn.chosen_atom_id.is_none() || sn.needs_refill {return false;}
+        match n.action_ms(){
+            Ok(Some(at))=>c.start_ms=n.start_ms+at,
+            Err(_)=>return false,
+            Ok(None) if narration && !matches!(c.kind,crate::foley::FoleyKind::OceanWind |
+                crate::foley::FoleyKind::CityTraffic | crate::foley::FoleyKind::CrowdAmbience)=>return false,
+            Ok(None)=>{}
+        }
+        c.duration_ms=c.duration_ms.min(n.end_ms.saturating_sub(c.start_ms));
+        if c.duration_ms<100 || occupied(c.start_ms,c.start_ms+c.duration_ms){return false;}
+        if narration {c.volume=c.volume.min(0.065);}
+        if booked.iter().any(|&(a,b)|overlaps(c.start_ms,c.start_ms+c.duration_ms,a,b)){return false;}
+        if n.direction.sync.is_some(){booked.push((c.start_ms,c.start_ms+c.duration_ms));}
+        true
+    });
+    sfx.sort_by_key(|c|(if c.kind==SfxKind::RiserTension {2} else if c.kind==SfxKind::SubBoom {0} else {1}, c.start_ms));
+    let mut impacts=Vec::new();
+    sfx.retain_mut(|c|{
+        let Some(sn)=tl.nodes.iter().find(|s|s.node.id==c.beat_id) else{return false;};
+        let n=&sn.node;
+        if sn.needs_refill || n.direction.sync.is_some(){return false;}
+        let riser=c.kind==SfxKind::RiserTension;
+        let end_limit=if riser{total}else{n.end_ms.min(total)};
+        c.duration_ms=c.duration_ms.min(end_limit.saturating_sub(c.start_ms));
+        let end=c.start_ms+c.duration_ms;
+        if c.duration_ms<80 || occupied(c.start_ms,end)
+            || booked.iter().any(|&(a,b)|overlaps(c.start_ms,end,a,b)){return false;}
+        if riser && !impacts.contains(&end){return false;}
+        if narration {
+            // A chart's downbeat is not proof of a reveal in spoken narration.
+            if c.reason=="audiomap_drop" && !(n.is_section_start || n.intent==DirectorIntent::DramaticAction) {return false;}
+            let on_voice=tl.nodes.iter().any(|s|{
+                let t=&s.node;
+                if t.start_ms>=end || t.end_ms<=c.start_ms || t.narration.trim().is_empty(){return false;}
+                if t.word_clock_current(){return t.words.iter().any(|w|overlaps(
+                    c.start_ms,end,t.start_ms+w.start_ms,t.start_ms+w.end_ms));}
+                !measured.is_some_and(|p|p.pauses.iter().any(|gap|gap.start_ms<=c.start_ms && gap.end_ms>=end))
+            });
+            if on_voice {
+                if !matches!(c.kind,SfxKind::SubBoom|SfxKind::RiserTension){return false;}
+                c.volume=c.volume.min(0.09);
+            } else {c.volume=c.volume.min(0.18);}
+        }
+        if c.kind==SfxKind::SubBoom {impacts.push(c.start_ms);}
+        booked.push((c.start_ms,end));
+        true
+    });
+    foley.retain(|f|!sfx.iter().any(|s|overlaps(f.start_ms,f.start_ms+f.duration_ms,s.start_ms,s.start_ms+s.duration_ms)));
 }
 
 pub fn build_sound_design_plan(
@@ -176,6 +318,16 @@ pub fn build_sound_design_plan_with_grid(
     prosody: Option<&VoiceProsodyProfile>,
     bgm_grid: Option<&BgmBeatGrid>,
 ) -> SoundDesignPlan {
+    if tl.premixed {
+        return SoundDesignPlan {
+            project_name: tl.project_name.clone(),
+            stats: AudioMixStats {
+                total_duration_ms: tl.nodes.last().map_or(0, |sn| sn.node.end_ms),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+    }
     let atom_map: HashMap<&str, &MediaAtom> = vault
         .atoms
         .iter()
@@ -185,7 +337,10 @@ pub fn build_sound_design_plan_with_grid(
     let mut music_drops: Vec<MusicDrop> = Vec::new();
     let mut sfx_cues: Vec<SfxCue> = Vec::new();
     let mut foley_cues: Vec<FoleyCue> = Vec::new();
-    let mut drop_by_prev_idx: HashMap<usize, MusicDrop> = HashMap::new();
+    let edits=cinecore_ir::edit_decisions(tl,vault,cartridge);
+    let recorded=!tl.voice_path.trim().is_empty();
+    let timeline_end=tl.nodes.last().map_or(0,|s|s.node.end_ms);
+    let prosody=prosody.filter(|p|p.duration_ms.abs_diff(timeline_end)<=50 && (p.voice_path.is_empty() || p.voice_path==tl.voice_path));
 
     let mut last_drop_ms: Option<u64> = None;
     let mut last_a3_ms: Option<u64> = None;
@@ -203,19 +358,21 @@ pub fn build_sound_design_plan_with_grid(
         let cur_phase = atom_opt.map(|a| a.phase.as_str()).unwrap_or("");
         let dur_ms = n.duration_ms().max(300);
 
-        let is_breathe = n.intent == DirectorIntent::EmotionalBreathe;
+        let allow_accent=edits[idx].allow_accent;
+        let is_breathe = n.is_breather || n.tier == BeatTier::Quote || sn.needs_refill
+            || n.shot_role()==cinecore_ir::ShotRole::Pause || n.direction.role==cinecore_ir::ShotRole::Reaction;
         let is_comedy = n.intent == DirectorIntent::ComedyPunchline || n.comedy_silence_ms > 0;
 
         // 1. Check Comedy Silence Drop OR Twist / Reveal Music Drop + Riser + SubBoom
         let mut fired_impact_at_beat = false;
-        if idx > 0 && is_comedy {
+        if idx > 0 && is_comedy && !is_breathe && allow_accent && !tl.nodes[idx-1].node.important_audio() {
             let prev_dur = tl.nodes[idx - 1].node.duration_ms();
             let target_silence = if n.comedy_silence_ms > 0 {
                 n.comedy_silence_ms
             } else {
                 450
             };
-            let drop_len = target_silence.min(prev_dur.max(450)).max(250);
+            let drop_len = target_silence.max(250).min(prev_dur);
             let drop_start = n.start_ms.saturating_sub(drop_len);
             let drop = MusicDrop {
                 start_ms: drop_start,
@@ -223,7 +380,6 @@ pub fn build_sound_design_plan_with_grid(
                 target_beat_id: n.id,
                 trigger_reason: "comedy_punchline_silence".into(),
             };
-            drop_by_prev_idx.insert(idx - 1, drop.clone());
             music_drops.push(drop);
             last_drop_ms = Some(n.start_ms);
 
@@ -243,28 +399,27 @@ pub fn build_sound_design_plan_with_grid(
             });
             last_a3_ms = Some(n.start_ms);
             fired_impact_at_beat = true;
-        } else if idx > 0 && !is_breathe {
+        } else if idx > 0 && !is_breathe && allow_accent {
             let cooldown_ok = last_drop_ms
                 .map(|prev_t| n.start_ms >= prev_t + 18_000)
                 .unwrap_or(true);
             let prev_dur = tl.nodes[idx - 1].node.duration_ms();
             if cooldown_ok && prev_dur >= 900 {
-                if let Some(reason) = is_twist_or_reveal_beat(n, prev_node, prosody) {
+                if let Some((reason,anchor))=is_twist_or_reveal_beat(n,prev_node,prosody)
+                    .and_then(|reason|reveal_anchor(n,&reason,recorded,prosody).map(|t|(reason,t)))
+                    .filter(|(_,at)|at.saturating_add(180)<=n.end_ms && !tl.nodes[idx-1].node.important_audio()) {
                     let drop_len = (prev_dur / 2).clamp(500, 820);
-                    let drop_start = n.start_ms.saturating_sub(drop_len);
+                    let drop_start = anchor.saturating_sub(drop_len);
                     let drop = MusicDrop {
                         start_ms: drop_start,
-                        end_ms: n.start_ms,
+                        end_ms: anchor,
                         target_beat_id: n.id,
                         trigger_reason: reason.clone(),
                     };
-                    drop_by_prev_idx.insert(idx - 1, drop.clone());
                     music_drops.push(drop);
-                    last_drop_ms = Some(n.start_ms);
-
-                    // Pre-impact Riser ending cleanly at beat.start_ms
-                    let riser_dur = SfxKind::RiserTension.default_duration_ms().min(n.start_ms.max(400));
-                    let riser_start = n.start_ms.saturating_sub(riser_dur);
+                    last_drop_ms = Some(anchor);
+                    let riser_dur = SfxKind::RiserTension.default_duration_ms().min(anchor);
+                    let riser_start = anchor-riser_dur;
                     sfx_cues.push(SfxCue {
                         track: "A4_ImpactAndRiserSFX".into(),
                         kind: SfxKind::RiserTension,
@@ -275,25 +430,25 @@ pub fn build_sound_design_plan_with_grid(
                         reason: format!("pre_reveal_riser ({reason})"),
                     });
 
-                    // Impact SubBoom landing right on beat.start_ms
+                    // The word owns the impact time.
                     let boom_dur = SfxKind::SubBoom.default_duration_ms().min(dur_ms.max(400));
                     sfx_cues.push(SfxCue {
                         track: "A4_ImpactAndRiserSFX".into(),
                         kind: SfxKind::SubBoom,
-                        start_ms: n.start_ms,
+                        start_ms: anchor,
                         duration_ms: boom_dur,
                         volume: 0.50,
                         beat_id: n.id,
                         reason: format!("reveal_impact_boom ({reason})"),
                     });
-                    last_a4_ms = Some(n.start_ms);
+                    last_a4_ms = Some(anchor);
                     fired_impact_at_beat = true;
                 }
             }
         }
 
         // 2. Title Card Opening SubBoom on A4
-        if !is_breathe && n.is_title_card && cartridge.show_section_titles && !fired_impact_at_beat {
+        if allow_accent && !recorded && !is_breathe && n.is_title_card && cartridge.show_section_titles && !fired_impact_at_beat {
             let a4_ok = last_a4_ms.map(|t| n.start_ms >= t + 8_000).unwrap_or(true);
             if a4_ok {
                 sfx_cues.push(SfxCue {
@@ -310,21 +465,28 @@ pub fn build_sound_design_plan_with_grid(
             }
         }
 
-        // 3. A3 Micro-SFX Layer (strict >= 2200ms cooldown; skipped on EmotionalBreathe)
-        let a3_ok = last_a3_ms.map(|t| n.start_ms >= t + 2_200).unwrap_or(true);
-        if !is_breathe && a3_ok && !fired_impact_at_beat {
-            if matches!(
-                n.intent,
-                DirectorIntent::HookCuriosity | DirectorIntent::ExplainerStory
-            ) {
+        // 3. A3 Micro-SFX Layer (strict >= 5000ms cooldown; skipped on EmotionalBreathe)
+        let a3_ok = last_a3_ms.map(|t| n.start_ms >= t + 5_000).unwrap_or(true);
+        if allow_accent && !is_breathe && a3_ok && !fired_impact_at_beat {
+            if (idx == 0 && n.intent == DirectorIntent::HookCuriosity)
+                || (!n.overlay_elements.is_empty()
+                    && matches!(
+                        n.intent,
+                        DirectorIntent::HookCuriosity | DirectorIntent::ExplainerStory
+                    ))
+            {
                 sfx_cues.push(SfxCue {
                     track: "A3_TransitionSFX".into(),
                     kind: SfxKind::CuriosityDing,
                     start_ms: n.start_ms,
                     duration_ms: SfxKind::CuriosityDing.default_duration_ms().min(dur_ms.max(250)),
-                    volume: 0.28,
+                    volume: 0.18,
                     beat_id: n.id,
-                    reason: "curiosity_or_explainer_ding".into(),
+                    reason: if idx == 0 {
+                        "opening_hook_ding".into()
+                    } else {
+                        "overlay_emphasis_ding".into()
+                    },
                 });
                 last_a3_ms = Some(n.start_ms);
             } else if n.is_section_start && cartridge.show_section_titles {
@@ -338,7 +500,7 @@ pub fn build_sound_design_plan_with_grid(
                     reason: "section_start_whoosh".into(),
                 });
                 last_a3_ms = Some(n.start_ms);
-            } else if idx > 0
+            } else if idx > 0 && tl.voice_path.is_empty()
                 && ((is_photo && !prev_is_photo)
                     || (is_photo && prev_phase == "then" && cur_phase == "now"))
             {
@@ -366,7 +528,7 @@ pub fn build_sound_design_plan_with_grid(
             } else if let Some(prev) = prev_node {
                 let prev_calm = !matches!(prev.mood, Mood::Tense | Mood::Action);
                 let cur_action = matches!(n.mood, Mood::Tense | Mood::Action);
-                if prev_calm && cur_action {
+                if prev_calm && cur_action && tl.voice_path.is_empty() && atom_opt.is_some_and(|a|!a.is_photo() && a.motion_energy>=0.18) {
                     sfx_cues.push(SfxCue {
                         track: "A3_TransitionSFX".into(),
                         kind: SfxKind::WhooshFast,
@@ -385,9 +547,13 @@ pub fn build_sound_design_plan_with_grid(
         let foley_ok = last_foley_ms
             .map(|t| n.start_ms >= t + 4_500)
             .unwrap_or(true);
-        if !is_breathe && foley_ok && dur_ms >= 1_200 {
-            if let Some((fkind, fvol, freason)) = match_diegetic_foley(n, atom_opt) {
-                let fdur = dur_ms.clamp(1_500, 4_500);
+        if !is_breathe && atom_opt.is_some() && foley_ok && dur_ms >= 1_200 {
+            let range=atom_opt.and_then(|a|sn.playback(a,None).ok().map(|p|{
+                let start=(p.start_us/1000).saturating_sub(a.start_ms);
+                (start,start.saturating_add(p.duration_us.div_ceil(1000)))
+            }));
+            if let Some((fkind, fvol, freason)) = range.and_then(|r|match_window_foley(n,atom_opt,Some(r))) {
+                let fdur = dur_ms.min(4_500);
                 foley_cues.push(FoleyCue {
                     kind: fkind,
                     start_ms: n.start_ms,
@@ -405,6 +571,90 @@ pub fn build_sound_design_plan_with_grid(
         prev_phase = cur_phase.to_string();
     }
 
+    // Snap the leading edge once, before splitting A2. Hits remain attached
+    // to the picture and to the end of their riser.
+    if let Some(grid) = bgm_grid.filter(|_|tl.bgm_by_mood.is_empty()) {
+        for md in &mut music_drops {
+            if let Some(t)=snap_time_to_downbeat(md.start_ms,grid,180){
+                if t<md.end_ms.saturating_sub(250){md.start_ms=t;}
+            }
+        }
+    }
+    music_drops.sort_by_key(|m|m.start_ms);
+
+    // Stabilize BGM mood per section (or >=45s window on long single-section edits) so A2 does
+    // not channel-surf across unrelated tracks every 3-7s beat. Keep short <=20s timelines responsive.
+    let timeline_span_ms = tl.nodes.last().map_or(0, |sn| sn.node.end_ms);
+    let mut node_mood_keys: Vec<String> = Vec::with_capacity(tl.nodes.len());
+    let mood_to_key = |m: Mood| -> String {
+        serde_json::to_value(m)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "neutral".to_string())
+    };
+    let has_named_sections = tl.nodes.iter().any(|sn| sn.node.section_number.unwrap_or(0) > 0);
+    if (has_named_sections || timeline_span_ms >= 20_000) && !tl.nodes.is_empty() {
+        let mut group_start = 0usize;
+        while group_start < tl.nodes.len() {
+            let start_sec = tl.nodes[group_start].node.section_number;
+            let group_t0 = tl.nodes[group_start].node.start_ms;
+            let mut group_end = group_start + 1;
+            while group_end < tl.nodes.len() {
+                let cur = &tl.nodes[group_end].node;
+                if has_named_sections {
+                    if cur.section_number != start_sec {
+                        break;
+                    }
+                } else if cur.end_ms.saturating_sub(group_t0) > 45_000 {
+                    break;
+                }
+                group_end += 1;
+            }
+            let mut dur_by_mood: HashMap<String, u64> = HashMap::new();
+            let mut best_key = mood_to_key(tl.nodes[group_start].node.mood);
+            let mut best_dur = 0u64;
+            for sn in &tl.nodes[group_start..group_end] {
+                let mk = mood_to_key(sn.node.mood);
+                let acc = dur_by_mood.entry(mk.clone()).or_insert(0);
+                *acc = acc.saturating_add(sn.node.duration_ms().max(1));
+                if *acc > best_dur {
+                    best_dur = *acc;
+                    best_key = mk;
+                }
+            }
+            for _ in group_start..group_end {
+                node_mood_keys.push(best_key.clone());
+            }
+            group_start = group_end;
+        }
+    } else {
+        for sn in &tl.nodes {
+            node_mood_keys.push(mood_to_key(sn.node.mood));
+        }
+    }
+
+    // A change of cue should outlast a passing reaction. Retain the bed
+    // through incoming dialogue, even when the chapter changes underneath.
+    let mut i=0;
+    while i<tl.nodes.len(){
+        let n=&tl.nodes[i].node;
+        let mut j=i+1;
+        while j<tl.nodes.len() && tl.nodes[j].node.mood==n.mood &&
+            !tl.nodes[j].node.is_section_start && tl.nodes[j].node.section_number==n.section_number {j+=1;}
+        let span=tl.nodes[j-1].node.end_ms.saturating_sub(n.start_ms);
+        let key=mood_to_key(n.mood);
+        if span>=12000 && !has_named_sections && tl.bgm_by_mood.get(&key).is_some_and(|p|!p.trim().is_empty()){
+            node_mood_keys[i..j].fill(key);
+        }else if i>0 && span<6000 && !n.is_section_start && n.section_number==tl.nodes[i-1].node.section_number{
+            let keep=node_mood_keys[i-1].clone();
+            node_mood_keys[i..j].fill(keep);
+        }
+        i=j;
+    }
+    for i in 1..tl.nodes.len(){
+        if tl.nodes[i].node.important_audio(){node_mood_keys[i]=node_mood_keys[i-1].clone();}
+    }
+
     // Build Dynamic BGM Arc with Silence Gaps on Music Drops
     let mut bgm_segments: Vec<BgmCue> = Vec::new();
     let mut total_duration_ms = 0u64;
@@ -416,87 +666,94 @@ pub fn build_sound_design_plan_with_grid(
         let ns = n.start_ms;
         let ne = n.end_ms;
         total_duration_ms = total_duration_ms.max(ne);
+        let mk = node_mood_keys[idx].clone();
 
         if ns > cursor_ms {
-            let mk = serde_json::to_value(n.mood)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| "neutral".to_string());
             bgm_segments.push(BgmCue {
                 start_ms: cursor_ms,
                 end_ms: ns,
                 volume: swell_vol,
                 reason: "gap_music_swell".into(),
-                mood_key: mk,
+                mood_key: mk.clone(),
             });
         }
 
-        let vol = node_bgm_volume(n, cartridge);
-        let mk = serde_json::to_value(n.mood)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "neutral".to_string());
-        if let Some(drop) = drop_by_prev_idx.get(&idx) {
-            if drop.start_ms > ns {
-                bgm_segments.push(BgmCue {
-                    start_ms: ns,
-                    end_ms: drop.start_ms,
-                    volume: vol,
-                    reason: format!("beat_{}_pre_drop", n.id),
-                    mood_key: mk.clone(),
-                });
-            }
-            bgm_segments.push(BgmCue {
-                start_ms: drop.start_ms,
-                end_ms: ne,
-                volume: 0.0,
-                reason: format!("music_drop_before_beat_{}", drop.target_beat_id),
-                mood_key: mk,
-            });
-        } else {
-            bgm_segments.push(BgmCue {
-                start_ms: ns,
-                end_ms: ne,
-                volume: vol,
-                reason: if n.tier == BeatTier::Quote {
-                    format!("beat_{}_quote_duck", n.id)
-                } else {
-                    format!("beat_{}", n.id)
-                },
-                mood_key: mk,
-            });
-        }
+        let mut vol = node_bgm_volume(n, cartridge);
+        if let Some(factor)=edits[idx].music_ceiling{vol=vol.min(cartridge.bgm_volume.max(0.)*factor);}
+        if !tl.voice_path.trim().is_empty() && !n.narration.trim().is_empty() {vol=vol.min(cartridge.bgm_volume).min(0.14);}
+        bgm_segments.push(BgmCue {
+            start_ms:ns, end_ms:ne, volume:vol,
+            reason:if n.tier==BeatTier::Quote {format!("beat_{}_quote_duck",n.id)}else{format!("beat_{}",n.id)},
+            mood_key:mk,
+        });
         cursor_ms = cursor_ms.max(ne);
     }
 
-    if let Some(grid) = bgm_grid {
-        for md in &mut music_drops {
-            if let Some(snapped) = snap_time_to_downbeat(md.start_ms, grid, 180) {
-                if snapped < md.end_ms.saturating_sub(250) {
-                    md.start_ms = snapped;
+    bgm_segments=silence_spans(bgm_segments,&music_drops);
+    // Coalesce contiguous BGM segments sharing the same resolved song & similar gain
+    // so A2 stays a smooth bed rather than chopping every 3-7s beat boundary.
+    let mut coalesced_bgm: Vec<BgmCue> = Vec::with_capacity(bgm_segments.len());
+    for cue in bgm_segments {
+        let resolved_cur = tl
+            .bgm_by_mood
+            .get(&cue.mood_key)
+            .filter(|p| !p.trim().is_empty())
+            .map(|s| s.trim().replace('\\', "/").to_ascii_lowercase())
+            .unwrap_or_default();
+        if let Some(prev) = coalesced_bgm.last_mut() {
+            let resolved_prev = tl
+                .bgm_by_mood
+                .get(&prev.mood_key)
+                .filter(|p| !p.trim().is_empty())
+                .map(|s| s.trim().replace('\\', "/").to_ascii_lowercase())
+                .unwrap_or_default();
+            let same_song = prev.mood_key == cue.mood_key || (!resolved_cur.is_empty() && resolved_cur == resolved_prev);
+            let same_silence = (prev.volume == 0.0) && (cue.volume == 0.0);
+            let both_audible = prev.volume > 0.0 && cue.volume > 0.0 && (prev.volume - cue.volume).abs() < 0.025;
+            if prev.end_ms == cue.start_ms && same_song && (same_silence || both_audible) {
+                let d_prev = (prev.end_ms - prev.start_ms) as f64;
+                let d_cur = (cue.end_ms.saturating_sub(cue.start_ms)) as f64;
+                if d_prev + d_cur > 0.0 && both_audible {
+                    prev.volume = (prev.volume * d_prev + cue.volume * d_cur) / (d_prev + d_cur);
                 }
+                prev.end_ms = cue.end_ms;
+                continue;
             }
         }
-        for sc in &mut sfx_cues {
-            if sc.track == "A4_ImpactAndRiserSFX" && sc.kind != SfxKind::RiserTension {
-                if let Some(snapped) = snap_time_to_downbeat(sc.start_ms, grid, 180) {
-                    sc.start_ms = snapped;
-                }
-            }
-        }
+        coalesced_bgm.push(cue);
     }
+    bgm_segments = coalesced_bgm;
 
     if let Some(map) = &tl.music_structure {
-        // Split the bed at exact millisecond boundaries. Silence must be an explicit
-        // zero-volume clip, otherwise CapCut's gap-filler will restore the music.
+        let norm_path = |p: &str| p.trim().replace('\\', "/").to_ascii_lowercase();
+        let cue_matches_map = |mood_key: &str| -> bool {
+            if map.path.trim().is_empty() {
+                return true;
+            }
+            let resolved = tl
+                .bgm_by_mood
+                .get(mood_key)
+                .filter(|p| !p.trim().is_empty())
+                .map(String::as_str)
+                .unwrap_or(tl.bgm_path.as_str());
+            if resolved.trim().is_empty() {
+                return true;
+            }
+            norm_path(resolved) == norm_path(&map.path)
+        };
+
+        // Split the bed at exact millisecond boundaries ONLY for cues whose song matches map.path.
+        // Silence must be an explicit zero-volume clip, otherwise CapCut's gap-filler restores the music.
         for stop in &map.hard_stops {
             if stop.start_ms >= total_duration_ms { continue; }
             let mut split = Vec::new();
+            let mut applied_any = false;
             for cue in bgm_segments.drain(..) {
-                if cue.end_ms <= stop.start_ms || cue.start_ms >= stop.end_ms {
+                if cue.end_ms <= stop.start_ms || cue.start_ms >= stop.end_ms || !cue_matches_map(&cue.mood_key) {
                     split.push(cue);
                     continue;
                 }
+                applied_any = true;
                 if cue.start_ms < stop.start_ms {
                     split.push(BgmCue{end_ms:stop.start_ms,..cue.clone()});
                 }
@@ -507,31 +764,44 @@ pub fn build_sound_design_plan_with_grid(
                 }
             }
             bgm_segments=split;
-            let id=tl.nodes.iter().find(|n|n.node.end_ms>stop.start_ms).map_or(0,|s|s.node.id);
-            music_drops.push(MusicDrop{start_ms:stop.start_ms,end_ms:stop.end_ms.min(total_duration_ms),
-                target_beat_id:id,trigger_reason:"music_map_hard_stop".into()});
-            sfx_cues.retain(|s|s.start_ms < stop.start_ms || s.start_ms>=stop.end_ms);
-            foley_cues.retain(|s|s.start_ms < stop.start_ms || s.start_ms>=stop.end_ms);
+            if applied_any {
+                let id=tl.nodes.iter().find(|n|n.node.end_ms>stop.start_ms).map_or(0,|s|s.node.id);
+                music_drops.push(MusicDrop{start_ms:stop.start_ms,end_ms:stop.end_ms.min(total_duration_ms),
+                    target_beat_id:id,trigger_reason:"music_map_hard_stop".into()});
+                sfx_cues.retain(|s|s.start_ms < stop.start_ms || s.start_ms>=stop.end_ms);
+                foley_cues.retain(|s|s.start_ms < stop.start_ms || s.start_ms>=stop.end_ms);
+            }
         }
-        if let Some(drop) = map.drop_ms.filter(|&d|d>0 && d<total_duration_ms) {
-            let id=tl.nodes.iter().find(|n|n.node.end_ms>drop).map_or(0,|s|s.node.id);
-            let length = SfxKind::RiserTension.default_duration_ms().min(drop);
-            sfx_cues.retain(|s|s.track!="A4_ImpactAndRiserSFX" ||
-                             s.start_ms+s.duration_ms <= drop-length || s.start_ms>=drop+1350);
-            for (kind, start_ms, duration_ms) in [(SfxKind::RiserTension,drop-length,length),
-                    (SfxKind::SubBoom,drop,1350.min(total_duration_ms-drop))] {
-                sfx_cues.push(SfxCue{track:"A4_ImpactAndRiserSFX".into(), kind, start_ms,duration_ms,
-                    volume:0.35,beat_id:id,reason:"audiomap_drop".into()});
+        if let Some(drop) = map.drop_ms.filter(|&d|!recorded && d>0 && d<total_duration_ms) {
+            let drop_matches = bgm_segments
+                .iter()
+                .find(|c| c.start_ms <= drop && c.end_ms > drop)
+                .map(|c| cue_matches_map(&c.mood_key))
+                .unwrap_or_else(|| tl.bgm_by_mood.is_empty());
+            if drop_matches && edits.iter().zip(&tl.nodes).any(|(edit,s)|edit.allow_accent &&
+                s.node.start_ms<=drop && drop<s.node.end_ms &&
+                (s.chosen_atom_id.is_none() || s.node.is_section_start || s.node.tier==BeatTier::Hero || s.node.shot_role()==cinecore_ir::ShotRole::Action)) {
+                let id=tl.nodes.iter().find(|n|n.node.end_ms>drop).map_or(0,|s|s.node.id);
+                let length = SfxKind::RiserTension.default_duration_ms().min(drop);
+                sfx_cues.retain(|s|s.track!="A4_ImpactAndRiserSFX" ||
+                                 s.start_ms+s.duration_ms <= drop-length || s.start_ms>=drop+1350);
+                for (kind, start_ms, duration_ms) in [(SfxKind::RiserTension,drop-length,length),
+                        (SfxKind::SubBoom,drop,1350.min(total_duration_ms-drop))] {
+                    sfx_cues.push(SfxCue{track:"A4_ImpactAndRiserSFX".into(), kind, start_ms,duration_ms,
+                        volume:0.35,beat_id:id,reason:"audiomap_drop".into()});
+                }
             }
         }
     }
+    bgm_segments=protect_music(bgm_segments,tl,&edits,cartridge.bgm_volume);
+    reserve_speech(tl,prosody,&music_drops,&mut sfx_cues,&mut foley_cues);
     sfx_cues.sort_by_key(|c| (c.start_ms, if c.track == "A3_TransitionSFX" { 0 } else { 1 }));
 
     let a3_micro_sfx = sfx_cues.iter().filter(|c| c.track == "A3_TransitionSFX").count();
     let a4_impact_risers = sfx_cues.iter().filter(|c| c.track == "A4_ImpactAndRiserSFX").count();
     let mins = (total_duration_ms as f64 / 60_000.0).max(0.01);
     let sfx_per_minute = (sfx_cues.len() as f64) / mins;
-    let ambience_volume = 0.04; // approximately -28 dB
+    let ambience_volume = if tl.voice_path.is_empty() { 0.04 } else { 0.0 };
 
     let stats = AudioMixStats {
         total_duration_ms,
@@ -550,5 +820,76 @@ pub fn build_sound_design_plan_with_grid(
         foley_cues,
         ambience_volume,
         stats,
+    }
+}
+
+#[cfg(test)]
+mod editorial_tests {
+    use super::*;
+    use cinecore_ir::{SolvedNode,WordTiming};
+
+    fn effect(kind:SfxKind,beat_id:usize,start_ms:u64,duration_ms:u64)->SfxCue{
+        SfxCue{kind,beat_id,start_ms,duration_ms,volume:0.5,track:String::new(),reason:"editorial".into()}
+    }
+    fn script()->SolvedTimeline{
+        let words=[("Đến",0),("đây",400),("bất",1200),("ngờ",1600)].into_iter()
+            .map(|(word,t)|WordTiming{word:word.into(),start_ms:t,end_ms:t+250}).collect();
+        SolvedTimeline{voice_path:"recording".into(),nodes:vec![
+            SolvedNode{node:StoryNode{id:1,end_ms:3000,narration:"Đầu".into(),..Default::default()},chosen_atom_id:Some("a".into()),..Default::default()},
+            SolvedNode{node:StoryNode{id:2,start_ms:3000,end_ms:6500,mood:Mood::Tense,narration:"Đến đây bất ngờ".into(),words,..Default::default()},
+                chosen_atom_id:Some("b".into()),..Default::default()}],..Default::default()}
+    }
+    #[test]
+    fn editorial_music_ducks_before_dialogue_and_preserves_mutes(){
+        let mut tl=script();
+        tl.nodes[1].node.tier=BeatTier::Quote;
+        tl.nodes[1].node.j_cut_ms=400;
+        let spec:CartridgeSpec=serde_json::from_str(r#"{"name":"test"}"#).unwrap();
+        let edits=cinecore_ir::edit_decisions(&tl,&VaultStore::default(),&spec);
+        let cues=protect_music(vec![BgmCue{start_ms:0,end_ms:3000,volume:0.2,..Default::default()},
+            BgmCue{start_ms:3000,end_ms:6600,volume:0.,..Default::default()}],&tl,&edits,0.2);
+        assert_eq!(cues[0].end_ms,2480);
+        assert!((cues[1].volume-0.08).abs()<1e-6);
+        assert_eq!(cues[2].volume,0.);
+        assert!(cues.windows(2).all(|p|p[0].end_ms==p[1].start_ms));
+    }
+    #[test]
+    fn editorial_reveal_is_bound_to_the_word_and_the_music_recovers_after_it(){
+        let mut tl=script();
+        let reason=is_twist_or_reveal_beat(&tl.nodes[1].node,None,None).unwrap();
+        let at=reveal_anchor(&tl.nodes[1].node,&reason,true,None);
+        assert_eq!(at,Some(4200));
+        let drop=MusicDrop{start_ms:3400,end_ms:4200,target_beat_id:2,trigger_reason:reason.clone()};
+        let spans=silence_spans(vec![BgmCue{start_ms:3000,end_ms:6500,volume:0.12,..Default::default()}],&[drop]);
+        assert_eq!(spans.iter().map(|s|(s.start_ms,s.end_ms,s.volume)).collect::<Vec<_>>(),
+            vec![(3000,3400,0.12),(3400,4200,0.0),(4200,6500,0.12)]);
+        tl.nodes[1].node.words.clear();
+        assert_eq!(reveal_anchor(&tl.nodes[1].node,&reason,true,None),None);
+    }
+
+    #[test]
+    fn editorial_j_cut_protects_speech_including_effect_tails_and_unpaired_risers(){
+        let mut tl=script();
+        tl.nodes[1].node.tier=BeatTier::Quote;
+        tl.nodes[1].node.j_cut_ms=350;
+        let mut sfx=vec![effect(SfxKind::SubBoom,1,2540,380),effect(SfxKind::RiserTension,1,1740,800),
+            effect(SfxKind::SubBoom,2,3200,300),effect(SfxKind::WhooshFast,1,100,300)];
+        let mut foley=vec![FoleyCue{kind:crate::foley::FoleyKind::OceanWind,start_ms:2500,
+            duration_ms:700,volume:0.1,beat_id:1,reason:"ambient".into()}];
+        reserve_speech(&tl,None,&[],&mut sfx,&mut foley);
+        assert!(sfx.is_empty() && foley.is_empty());
+    }
+
+    #[test]
+    fn editorial_emphases_do_not_stack_or_override_a_mute(){
+        let tl=script();
+        let mut sfx=vec![effect(SfxKind::WhooshDeep,2,3800,540),effect(SfxKind::SubBoom,2,4200,750),
+            effect(SfxKind::SubBoom,2,4250,500),effect(SfxKind::RiserTension,2,3400,800)];
+        reserve_speech(&tl,None,&[],&mut sfx,&mut Vec::new());
+        assert_eq!(sfx.len(),2);
+        assert_eq!(sfx[0].start_ms,sfx[1].start_ms+sfx[1].duration_ms);
+        assert!(sfx[0].volume<=0.09);
+        let spec:CartridgeSpec=serde_json::from_str(r#"{"name":"mute","bgm_volume":0}"#).unwrap();
+        assert_eq!(node_bgm_volume(&tl.nodes[1].node,&spec),0.0);
     }
 }

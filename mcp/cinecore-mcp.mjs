@@ -28,9 +28,17 @@ function resolvePythonBin() {
   return "python";
 }
 
+// Keep the agent server local by default. No account meter is available.
+const localAI = process.env.CINECORE_ALLOW_CLOUD_AI !== "1";
 function runProcess(bin, args) {
   return new Promise((resolve) => {
     const env = { ...process.env, PYTHONUTF8: "1" };
+    if (localAI) {
+      for (const key of Object.keys(env)) {
+        if (/^(OPENAI|GEMINI)_API_KEY$/i.test(key)) delete env[key];
+      }
+    }
+    if (!env.CINECORE_PYTHON) env.CINECORE_PYTHON = resolvePythonBin();
     if (!env.HF_HOME && fs.existsSync("F:\\AME_models\\hf")) {
       env.HF_HOME = "F:\\AME_models\\hf";
     }
@@ -102,7 +110,7 @@ const TOOLS = [
   },
   {
     name: "cinecore_hunt",
-    description: "Run multi-provider zero-key Internet source discovery (hunt-v3) for a DirectorBlueprint.",
+    description: "Search available providers using a blueprint or reviewed search.json batch. Sends search terms online. Search plans default to discovery only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -110,11 +118,15 @@ const TOOLS = [
         manifest: { type: "string" },
         media_dir: { type: "string" },
         out_index: { type: "string" },
+        search_plan: { type: "string" },
+        query_offset: { type: "integer", minimum: 0 },
+        max_queries: { type: "integer", minimum: 1, default: 12 },
         max_videos: { type: "integer", default: 2 },
         max_photos: { type: "integer", default: 2 },
-        materialize: { type: "boolean", default: true },
+        materialize: { type: "boolean", description: "Download selected candidates. Defaults to false with search_plan and true with blueprint." },
       },
-      required: ["blueprint", "manifest", "out_index"],
+      required: ["out_index"],
+      oneOf: [{required:["blueprint","manifest"]},{required:["search_plan"]}],
     },
   },
   {
@@ -178,6 +190,24 @@ const TOOLS = [
     },
   },
   {
+    name: "cinecore_edit_plan",
+    description: "Inspect a script or a selected timeline using JSON only. Reports blocked beats, review items, word and action timing and shot evidence. Never opens media or calls models.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      properties: {
+        blueprint: { type: "string", description: "Script JSON before selection." },
+        solved: { type: "string", description: "Selected edit JSON. Requires vault." },
+        vault: { type: "string", description: "Vault JSON. Optional before selection." },
+        manifest: { type: "string", description: "Optional source observations from sources.json. Requires vault." },
+        recording_ms: { type: "integer", minimum: 1, description: "Known recording length in milliseconds." },
+        strict: { type: "boolean", default: false },
+      },
+      oneOf: [{ required: ["blueprint"] }, { required: ["solved", "vault"] }],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "cinecore_cut",
     description: "Run 3-Vector Beam Search Solver to match a DirectorBlueprint against a VaultStore into solved.json.",
     inputSchema: {
@@ -188,6 +218,10 @@ const TOOLS = [
         plugin: { type: "string", default: "top15_docu" },
         out: { type: "string" },
         lock: { type: "string" },
+        word_timings: { type: "string" },
+        align_voice: { type: "boolean", default: false },
+        premixed: { type: "boolean", default: false },
+        auto_pace: { type: "boolean", default: false },
       },
       required: ["blueprint", "vault", "out"],
     },
@@ -330,6 +364,11 @@ const TOOLS = [
         plugin: { type: "string", default: "top15_docu" },
         voice: { type: "string" },
         srt: { type: "string" },
+        word_timings: { type: "string" },
+        align_voice: { type: "boolean", default: false },
+        premixed: { type: "boolean", default: false },
+        editorial_strict: { type: "boolean", default: true },
+        auto_bgm: { type: "boolean", default: false },
         media_dir: { type: "string" },
         style_dna: { type: "string" },
         auto_hunt: { type: "boolean", default: false },
@@ -359,6 +398,20 @@ const TOOLS = [
     },
   },
 ];
+
+const editSchema = TOOLS.find(t => t.name === "cinecore_edit_plan").inputSchema;
+TOOLS.push({
+  name: "cinecore_agent_folder",
+  description: "Create a fresh local planning folder for an agent. Returns up to five urgent issues. Reads project data, does not render or run searches.",
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  inputSchema: { ...editSchema, required: ["agent_dir"], properties: {
+    ...editSchema.properties,
+    agent_dir: { type: "string", minLength: 1 },
+    hunt_index: { type: "string", description: "Optional local discovery JSON." },
+    cartridge: { type: "string", description: "Style TOML for solved sound and graphics cue sheets." },
+    prosody: { type: "string", description: "Optional measured voice emphasis JSON for a solved timeline with cartridge." }
+  }}
+});
 
 async function handleToolCall(name, args) {
   const tempFiles = [];
@@ -422,16 +475,20 @@ async function handleToolCall(name, args) {
     }
 
     if (name === "cinecore_hunt") {
+      if (Boolean(args.blueprint) === Boolean(args.search_plan) || !args.out_index)
+        throw new Error("Supply out_index and exactly one of blueprint or search_plan.");
+      const download = args.materialize ?? !args.search_plan;
+      if (download && !args.manifest) throw new Error("Downloads require a manifest path.");
       const cliArgs = [
         "hunt-v3",
-        "--blueprint", String(args.blueprint),
-        "--manifest", String(args.manifest),
+        ...(args.search_plan ? ["--search-plan", String(args.search_plan), "--query-offset", String(args.query_offset ?? 0)] : ["--blueprint", String(args.blueprint)]),
+        "--max-queries", String(args.max_queries ?? 12),
         "--out-index", String(args.out_index),
         "--max-videos", String(args.max_videos ?? 2),
         "--max-photos", String(args.max_photos ?? 2),
       ];
       if (args.media_dir) cliArgs.push("--media-dir", String(args.media_dir));
-      if (args.materialize !== false) cliArgs.push("--materialize");
+      if (download) cliArgs.push("--materialize","--manifest",String(args.manifest));
       const res = await runCinecore(cliArgs);
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
     }
@@ -476,6 +533,28 @@ async function handleToolCall(name, args) {
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
     }
 
+    if (name === "cinecore_edit_plan" || name === "cinecore_agent_folder") {
+      if (Boolean(args.blueprint) === Boolean(args.solved) || (args.solved && !args.vault)) {
+        throw new Error("Choose blueprint, or solved with vault.");
+      }
+      const cliArgs = ["edit-plan"];
+      if (name === "cinecore_agent_folder") {
+        if (!args.agent_dir) throw new Error("Missing agent_dir");
+        cliArgs.push("--agent-dir", String(args.agent_dir));
+        if (args.hunt_index) cliArgs.push("--hunt-index", String(args.hunt_index));
+        if (args.cartridge) cliArgs.push("--cartridge", String(args.cartridge));
+        if (args.prosody) cliArgs.push("--prosody", String(args.prosody));
+      }
+      if (args.blueprint) cliArgs.push("--blueprint", String(args.blueprint));
+      if (args.solved) cliArgs.push("--solved", String(args.solved));
+      if (args.vault) cliArgs.push("--vault", String(args.vault));
+      if (args.manifest) cliArgs.push("--manifest", String(args.manifest));
+      if (args.recording_ms != null) cliArgs.push("--recording-ms", String(args.recording_ms));
+      if (args.strict) cliArgs.push("--strict");
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: res.stdout || res.stderr }] };
+    }
+
     if (name === "cinecore_cut") {
       const cliArgs = [
         "cut",
@@ -485,6 +564,10 @@ async function handleToolCall(name, args) {
         "--out", String(args.out),
       ];
       if (args.lock) cliArgs.push("--lock", String(args.lock));
+      if (args.word_timings) cliArgs.push("--word-timings", String(args.word_timings));
+      if (args.align_voice) cliArgs.push("--align-voice");
+      if (args.premixed) cliArgs.push("--premixed");
+      if (args.auto_pace) cliArgs.push("--auto-pace");
       const res = await runCinecore(cliArgs);
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
     }
@@ -638,11 +721,14 @@ async function handleToolCall(name, args) {
     }
 
     if (name === "cinecore_produce") {
+      if (localAI && args.backend && !["local","auto"].includes(args.backend)) {
+        throw new Error("Cloud or external AI disabled in local MCP mode.");
+      }
       const cliArgs = [
         "produce",
         "--project-dir", String(args.project_dir),
         "--plugin", String(args.plugin || "top15_docu"),
-        "--backend", String(args.backend || "auto"),
+        "--backend", localAI ? "local" : String(args.backend || "auto"),
         "--aspect", String(args.aspect || "16:9"),
         "--master-look", String(args.master_look || "cinematic_warm"),
       ];
@@ -650,12 +736,17 @@ async function handleToolCall(name, args) {
       if (args.topic) cliArgs.push("--topic", String(args.topic));
       if (args.voice) cliArgs.push("--voice", String(args.voice));
       if (args.srt) cliArgs.push("--srt", String(args.srt));
+      if (args.word_timings) cliArgs.push("--word-timings", String(args.word_timings));
+      if (args.align_voice) cliArgs.push("--align-voice");
+      if (args.premixed) cliArgs.push("--premixed");
+      cliArgs.push("--editorial-strict=" + String(args.editorial_strict !== false));
+      if (args.auto_bgm) cliArgs.push("--auto-bgm");
       if (args.media_dir) cliArgs.push("--media-dir", String(args.media_dir));
       if (args.style_dna) cliArgs.push("--style-dna", String(args.style_dna));
       if (args.auto_hunt) cliArgs.push("--auto-hunt");
       if (args.seed_faces) cliArgs.push("--seed-faces");
       if (args.arrange_bgm_stems) cliArgs.push("--arrange-bgm-stems");
-      if (args.export_xml !== false) cliArgs.push("--export-xml");
+      cliArgs.push("--export-xml", String(args.export_xml !== false));
       if (args.register_in_capcut) cliArgs.push("--register-in-capcut");
       const res = await runCinecore(cliArgs);
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };

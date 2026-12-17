@@ -1,0 +1,15 @@
+{
+  "project_name": "Ví dụ dữ liệu giả",
+  "punch_ins": [],
+  "kinetic_callouts": [],
+  "split_screens": [],
+  "newspaper_cards": [],
+  "html_overlays": [],
+  "stats": {
+    "total_punch_ins": 0,
+    "total_kinetic_callouts": 0,
+    "total_split_screens": 0,
+    "total_newspaper_cards": 0,
+    "visual_interrupts_per_min": 0.0
+  }
+}

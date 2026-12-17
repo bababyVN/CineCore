@@ -2,7 +2,7 @@
 
 `cinecore-mcp.mjs` exposes **CineCore v0.8.2** directly to any MCP-compatible LLM agent (Claude Code, Antigravity, Cursor) over standard JSON-RPC 2.0 stdio with **zero npm dependencies** (pure Node.js + `target/release/cinecore.exe`).
 
-## Available Tools (18)
+## Available Tools (20)
 1. `cinecore_preview_overlay` — Renders a fast 3-frame `[15% | 55% | 88%]` PNG strip of any 2D overlay (`16:9` or `9:16`) and returns it inline as a base64 PNG image so the LLM can visually inspect typography, contrast, and safe zones before full export.
 2. `cinecore_render_overlay` — Renders transparent WebM or H.264 MP4 overlays via Chrome CDP.
 3. `cinecore_hunt` — Multi-provider zero-key discovery (`hunt-v3`).
@@ -21,6 +21,11 @@
 16. `cinecore_export_xml` — Export `SolvedTimeline` to DaVinci Resolve / Adobe Premiere Pro FCP7 XML (`timeline.xml`) and OpenTimelineIO (`timeline.otio`).
 17. `cinecore_produce` — 1-Command Pro Production Pipeline (`init` -> `polish-script` -> `seed-faces` -> `hunt-v3` -> `vault-ingest` -> `cut` -> targeted `watch-critic` -> CapCut + XML/OTIO export).
 18. `cinecore_cutout_png` — Segment a subject photo into a clean transparent RGBA PNG sticker cutout (`cutout-png`) via GroundingDINO + SAM2.1.
+
+19. `cinecore_edit_plan` — Check script or selection metadata.
+20. `cinecore_agent_folder` — Write a new [agent folder](../docs/EDITORIAL_DESIGN.vi.md) and return a short queue.
+
+MCP defaults to local AI. It strips inherited OpenAI and Gemini API keys from child processes and selects the local production backend. Setting CINECORE_ALLOW_CLOUD_AI=1 on the server explicitly disables this guard. External agents, provider requests and standalone CLI processes have separate usage.
 
 ## Setup Snippets
 

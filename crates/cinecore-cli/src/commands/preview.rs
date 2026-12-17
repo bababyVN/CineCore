@@ -1,35 +1,90 @@
 use super::*;
+use serde_json::{json, Value};
+use std::fs;
+use std::hash::Hasher;
+use std::io::Read;
 
-pub(super) fn escape_ffmpeg_drawtext(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            ':' => out.push_str("\\:"),
-            '\'' => out.push_str("\\'"),
-            '%' => out.push_str("\\%"),
-            '\n' | '\r' => out.push(' '),
-            c => out.push(c),
-        }
+fn fingerprint(path: &Path) -> Result<String> {
+    // Cache invalidation, not a trust or security decision.
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut file = fs::File::open(path)?;
+    let mut buf = vec![0; 128 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 { break; }
+        h.write(&buf[..n]);
     }
-    out
+    Ok(format!("{:016x}", h.finish()))
 }
 
-pub(super) fn resolve_existing_file(raw: &str, base_dirs: &[&Path]) -> Option<PathBuf> {
-    if raw.trim().is_empty() {
+/// Link this exact solve to its actual exported media, including voice overrides,
+/// mastered music, stems, speed fits and baked graphics. A re-cut invalidates it.
+pub(super) fn remember_export(
+    solved: &Path, vault: &Path, draft: &Path, gfx: &[&Path],
+) -> Result<()> {
+    let doc = draft.join("draft_content.json");
+    let refs: Vec<String> = gfx.iter().filter_map(|g| fingerprint(g).ok()).collect();
+    let receipt = json!({
+        "draft": draft, "content": fingerprint(&doc)?, "solved": fingerprint(solved)?,
+        "vault": fingerprint(vault)?, "gfx": refs,
+    });
+    fs::write(solved.with_extension("review.json"), serde_json::to_vec_pretty(&receipt)?)?;
+    Ok(())
+}
+
+pub(super) fn matching_export(solved: &Path, vault: &Path, gfx: Option<&Path>) -> Option<PathBuf> {
+    let r: Value = serde_json::from_slice(&fs::read(solved.with_extension("review.json")).ok()?).ok()?;
+    let draft = PathBuf::from(r["draft"].as_str()?);
+    if r["solved"] != fingerprint(solved).ok()? || r["vault"] != fingerprint(vault).ok()?
+        || r["content"] != fingerprint(&draft.join("draft_content.json")).ok()? {
         return None;
     }
-    let p = Path::new(raw);
-    if p.is_file() {
-        return Some(p.to_path_buf());
+    if let Some(path) = gfx {
+        let hash = fingerprint(path).ok()?;
+        if !r["gfx"].as_array()?.iter().any(|v| v == &hash) { return None; }
     }
-    for dir in base_dirs {
-        let candidate = dir.join(raw);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
+    Some(draft)
+}
+
+struct ReviewTemp(PathBuf);
+
+impl Drop for ReviewTemp {
+    fn drop(&mut self) {
+        // Only the private directory created by create_dir for this invocation.
+        let _ = fs::remove_dir_all(&self.0);
     }
-    None
+}
+
+pub(super) fn review_python() -> PathBuf {
+    let mut py = python_gpu_exe();
+    if std::env::var_os("CINECORE_PYTHON").is_none()
+        && !Command::new(&py).args(["-c", "import numpy"]).output().is_ok_and(|p| p.status.success()) {
+        py = if cfg!(windows) { "python" } else { "python3" }.into();
+    }
+    py
+}
+
+pub(super) fn render_draft(
+    draft: &Path, out: &Path, height: u32, fps: u32, proxy: bool,
+    max_seconds: Option<f64>, hud: Option<&Path>, replace: bool,
+) -> Result<()> {
+    let mut proc = Command::new(review_python());
+    proc.env("PYTHONUTF8", "1")
+        .arg(worker_script_path().with_file_name("draft_preview.py"))
+        .arg("--draft").arg(draft)
+        .arg("--out").arg(out)
+        .arg("--height").arg(height.to_string())
+        .arg("--fps").arg(fps.to_string())
+        .arg("--cli").arg(std::env::current_exe()?);
+    if proxy { proc.arg("--proxy"); }
+    if replace { proc.arg("--replace"); }
+    if let Some(s) = max_seconds {
+        if !s.is_finite() || s <= 0.0 { bail!("--max-seconds must be positive"); }
+        proc.arg("--max-seconds").arg(s.to_string());
+    }
+    if let Some(path) = hud { proc.arg("--hud").arg(path); }
+    if !proc.status()?.success() { bail!("Draft preview failed"); }
+    Ok(())
 }
 
 pub(super) fn run_preview_render(
@@ -42,299 +97,52 @@ pub(super) fn run_preview_render(
     no_hud: bool,
     max_seconds: Option<f64>,
 ) -> Result<()> {
-    let tl = SolvedTimeline::load(solved_path)?;
-    let vs = VaultStore::load(vault_path)?;
-    let gp_opt = gfx_plan_path.map(|p| MotionGfxPlan::load(p)).transpose()?;
-
-    let solved_dir = solved_path.parent().unwrap_or(Path::new("."));
-    let vault_dir = vault_path.parent().unwrap_or(Path::new("."));
-    let gfx_dir = gfx_plan_path.and_then(|p| p.parent()).unwrap_or(solved_dir);
-    let base_dirs = [solved_dir, vault_dir, gfx_dir, Path::new(".")];
-
-    let h = height.max(240).next_multiple_of(2);
-    let w = ((h * 16) / 9).next_multiple_of(2);
-    let use_fps = fps.clamp(6, 60);
-
-    let atom_map: HashMap<&str, &MediaAtom> =
-        vs.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
-    let mut gfx_by_beat: HashMap<usize, PathBuf> = HashMap::new();
-    if let Some(gp) = gp_opt.as_ref() {
-        for sp in &gp.split_screens {
-            if let Some(p) = resolve_existing_file(&sp.rendered_path, &base_dirs) {
-                gfx_by_beat.entry(sp.beat_id).or_insert(p);
-            }
-        }
-        for nc in &gp.newspaper_cards {
-            if let Some(p) = resolve_existing_file(&nc.rendered_path, &base_dirs) {
-                gfx_by_beat.entry(nc.beat_id).or_insert(p);
-            }
-        }
-        for ho in &gp.html_overlays {
-            if !ho.transparent {
-                if let Some(p) = resolve_existing_file(&ho.rendered_path, &base_dirs) {
-                    gfx_by_beat.insert(ho.beat_id, p);
-                }
-            }
-        }
+    let hud = (!no_hud).then_some(solved_path);
+    let fps = fps.clamp(6, 60);
+    let height = height.clamp(240, 2160).next_multiple_of(2);
+    if let Some(draft) = matching_export(solved_path, vault_path, gfx_plan_path) {
+        println!("Previewing matched export {}", draft.display());
+        return render_draft(&draft, out_path, height, fps, false, max_seconds, hud, true);
     }
 
-    let font_arg = if Path::new("C:/Windows/Fonts/consola.ttf").is_file() {
-        "fontfile='C\\:/Windows/Fonts/consola.ttf':"
-    } else if Path::new("C:/Windows/Fonts/arial.ttf").is_file() {
-        "fontfile='C\\:/Windows/Fonts/arial.ttf':"
-    } else {
-        ""
+    // Before export, use the same draft builder. Do not maintain a second
+    // timeline by concatenating individually rounded source durations.
+    let mut tl = SolvedTimeline::load(solved_path)?;
+    let mut vs = VaultStore::load(vault_path)?;
+    let base_dirs = [solved_path.parent(), vault_path.parent(), gfx_plan_path.and_then(Path::parent)];
+    let resolve = |p: &mut String| {
+        if !p.is_empty() && !Path::new(p).is_file() {
+            if let Some(file) = base_dirs.iter().flatten().map(|d| d.join(&*p)).find(|f| f.is_file()) {
+                *p = file.to_string_lossy().to_string();
+            }
+        }
     };
-
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let seg_dir = std::env::temp_dir().join(format!(
-        "cinecore_preview_segs_{}_{}",
-        std::process::id(),
-        stamp
-    ));
-    std::fs::create_dir_all(&seg_dir)?;
-
-    let max_ms_limit = max_seconds.map(|s| (s.max(0.5) * 1000.0).round() as u64);
-    let mut seg_paths: Vec<PathBuf> = Vec::new();
-    let mut used_nvenc = true;
-    let mut rendered_beats = 0usize;
-
-    for (idx, sn) in tl.nodes.iter().enumerate() {
-        let n = &sn.node;
-        if let Some(limit) = max_ms_limit {
-            if n.start_ms >= limit {
-                break;
-            }
-        }
-        let mut dur_ms = n.duration_ms().max(300);
-        if let Some(limit) = max_ms_limit {
-            dur_ms = dur_ms.min(limit.saturating_sub(n.start_ms)).max(250);
-        }
-        let dur_s = dur_ms as f64 / 1000.0;
-
-        let chosen_atom = sn
-            .chosen_atom_id
-            .as_deref()
-            .and_then(|aid| atom_map.get(aid).copied());
-        let gfx_override = gfx_by_beat.get(&n.id).cloned();
-
-        let (src_path_opt, is_photo, src_start_ms) = if let Some(gp) = gfx_override {
-            let ext = gp
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let photo_ext = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "bmp");
-            (Some(gp), photo_ext, 0u64)
-        } else if let Some(atom) = chosen_atom {
-            let resolved = resolve_existing_file(&atom.uri, &base_dirs);
-            let photo = atom.is_photo()
-                || resolved
-                    .as_ref()
-                    .and_then(|p| p.extension())
-                    .and_then(|e| e.to_str())
-                    .map(|e| {
-                        matches!(
-                            e.to_ascii_lowercase().as_str(),
-                            "jpg" | "jpeg" | "png" | "webp" | "bmp"
-                        )
-                    })
-                    .unwrap_or(false);
-            (resolved, photo, atom.start_ms)
-        } else {
-            (None, false, 0u64)
-        };
-
-        let mut vf = format!(
-            "scale=w={w}:h={h}:force_original_aspect_ratio=decrease,\
-             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,fps={use_fps},format=yuv420p"
-        );
-        if !no_hud {
-            let aid_short = sn.chosen_atom_id.as_deref().unwrap_or("none");
-            let aid_trim: String = aid_short.chars().take(28).collect();
-            let hud_label = escape_ffmpeg_drawtext(&format!(
-                "B{:03} | {:?} | {} | {:.1}s",
-                n.id, n.tier, aid_trim, dur_s
-            ));
-            vf.push_str(&format!(
-                ",drawtext={font_arg}text='{hud_label}':x=14:y=14:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.68:boxborderw=5"
-            ));
-        }
-
-        let seg_out = seg_dir.join(format!("seg_{idx:04}.mp4"));
-        let encode_seg = |codec: &str| -> Result<()> {
-            let mut cmd = Command::new("ffmpeg");
-            cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
-            match &src_path_opt {
-                Some(p) if is_photo => {
-                    cmd.args(["-loop", "1", "-t"])
-                        .arg(format!("{dur_s:.3}"))
-                        .arg("-i")
-                        .arg(p);
-                }
-                Some(p) => {
-                    let ss_s = src_start_ms as f64 / 1000.0;
-                    cmd.args(["-ss"])
-                        .arg(format!("{ss_s:.3}"))
-                        .args(["-t"])
-                        .arg(format!("{dur_s:.3}"))
-                        .arg("-i")
-                        .arg(p);
-                }
-                None => {
-                    cmd.args(["-f", "lavfi", "-i"]).arg(format!(
-                        "color=c=0x10141c:s={w}x{h}:r={use_fps}:d={dur_s:.3}"
-                    ));
-                }
-            }
-            cmd.args(["-t"])
-                .arg(format!("{dur_s:.3}"))
-                .args(["-vf", &vf, "-an", "-c:v", codec]);
-            if codec == "h264_nvenc" {
-                cmd.args(["-preset", "p4", "-cq", "28"]);
-            } else {
-                cmd.args(["-preset", "veryfast", "-crf", "26"]);
-            }
-            cmd.arg(&seg_out);
-            let st = cmd.output()?;
-            if !st.status.success() {
-                bail!(
-                    "{codec} failed for beat {}: {}",
-                    n.id,
-                    String::from_utf8_lossy(&st.stderr).trim()
-                );
-            }
-            Ok(())
-        };
-
-        if used_nvenc {
-            if encode_seg("h264_nvenc").is_err() {
-                used_nvenc = false;
-                encode_seg("libx264")?;
-            }
-        } else {
-            encode_seg("libx264")?;
-        }
-        seg_paths.push(seg_out);
-        rendered_beats += 1;
-    }
-
-    if seg_paths.is_empty() {
-        let _ = std::fs::remove_dir_all(&seg_dir);
-        bail!("PreviewRender found 0 segments to render");
-    }
-
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let concat_list = seg_dir.join("concat.txt");
-    let mut concat_body = String::new();
-    for p in &seg_paths {
-        let norm = p
-            .to_string_lossy()
-            .replace('\\', "/")
-            .replace('\'', "'\\''");
-        concat_body.push_str(&format!("file '{norm}'\n"));
-    }
-    std::fs::write(&concat_list, concat_body)?;
-
-    let voice_opt = resolve_existing_file(&tl.voice_path, &base_dirs);
-    let bgm_opt = resolve_existing_file(&tl.bgm_path, &base_dirs);
-
-    let mut mux = Command::new("ffmpeg");
-    mux.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-    ])
-    .arg(&concat_list);
-    match (voice_opt.as_ref(), bgm_opt.as_ref()) {
-        (Some(vp), Some(bp)) => {
-            mux.arg("-i").arg(vp).arg("-i").arg(bp).args([
-                "-filter_complex",
-                "[1:a]aformat=sample_rates=48000:channel_layouts=stereo[v];\
-                     [2:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.16[b];\
-                     [v][b]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-                "-map",
-                "0:v",
-                "-map",
-                "[aout]",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-shortest",
-            ]);
-        }
-        (Some(vp), None) => {
-            mux.arg("-i").arg(vp).args([
-                "-map",
-                "0:v",
-                "-map",
-                "1:a",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-shortest",
-            ]);
-        }
-        (None, Some(bp)) => {
-            mux.arg("-i").arg(bp).args([
-                "-filter_complex",
-                "[1:a]volume=0.25[aout]",
-                "-map",
-                "0:v",
-                "-map",
-                "[aout]",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-shortest",
-            ]);
-        }
-        (None, None) => {
-            mux.args(["-map", "0:v", "-c:v", "copy"]);
-        }
-    }
-    mux.arg(out_path);
-    let mux_out = mux.output()?;
-    let _ = std::fs::remove_dir_all(&seg_dir);
-    if !mux_out.status.success() {
-        bail!(
-            "PreviewRender final mux failed: {}",
-            String::from_utf8_lossy(&mux_out.stderr).trim()
-        );
-    }
-
-    let bytes = std::fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
-    println!(
-        "PreviewRender Complete -> {} | beats={} | {}x{}@{}fps | encoder={} | size={:.2} MB | voice={} | bgm={}",
-        out_path.display(),
-        rendered_beats,
-        w,
-        h,
-        use_fps,
-        if used_nvenc { "h264_nvenc" } else { "libx264" },
-        bytes as f64 / (1024.0 * 1024.0),
-        voice_opt.is_some(),
-        bgm_opt.is_some(),
-    );
-    Ok(())
+    resolve(&mut tl.voice_path);
+    resolve(&mut tl.bgm_path);
+    for p in tl.bgm_by_mood.values_mut() { resolve(p); }
+    for a in &mut vs.atoms { resolve(&mut a.uri); }
+    let spec = load_style_plugin(Path::new("plugins"), &tl.cartridge_name)
+        .map(|(_, spec, _)| spec)
+        .unwrap_or_else(|_| serde_json::from_value(json!({"name":tl.cartridge_name})).unwrap());
+    let pros = (!tl.voice_path.is_empty()).then(|| analyze_voice_prosody(Path::new(&tl.voice_path)).ok()).flatten();
+    let grid = (!tl.bgm_path.is_empty()).then(|| detect_bgm_downbeats(Path::new(&tl.bgm_path)).ok()).flatten();
+    let sp = build_sound_design_plan_with_grid(&tl, &vs, &spec, pros.as_ref(), grid.as_ref());
+    let mut gp = if let Some(path) = gfx_plan_path {
+        MotionGfxPlan::load(path)?
+    } else {
+        build_motion_gfx_plan(&tl, &vs, &spec, pros.as_ref(), None)
+    };
+    for c in &mut gp.html_overlays { resolve(&mut c.rendered_path); }
+    for c in &mut gp.newspaper_cards { resolve(&mut c.rendered_path); }
+    for c in &mut gp.split_screens { resolve(&mut c.rendered_path); }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let path = std::env::temp_dir().join(format!("cinecore-review-{}-{stamp}", std::process::id()));
+    fs::create_dir(&path)?;
+    let tmp = ReviewTemp(path);
+    let draft = export_capcut_v9_studio(
+        &tl, &vs, &spec, &tmp.0.join("assets"), Some(&tmp.0), Some("preview"),
+        false, true, Some(&sp), Some(&gp), &CapCutExportOptions::default(),
+    )?;
+    println!("Previewing pre-export edit with the CapCut track builder");
+    render_draft(&draft.draft_dir, out_path, height, fps, false, max_seconds, hud, true)
 }

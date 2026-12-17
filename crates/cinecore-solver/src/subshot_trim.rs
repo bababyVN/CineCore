@@ -58,9 +58,10 @@ pub fn refine_solved_cuts_with_video_read(
         .map(|a| (a.atom_id.as_str(), a))
         .collect();
     let mut refined = 0usize;
-    for sn in &mut tl.nodes {
+    for i in 0..tl.nodes.len() {
+        let sn=&tl.nodes[i];
         let n = &sn.node;
-        if !(n.is_hook || n.tier == BeatTier::Hero) || n.tier == BeatTier::Quote || n.is_breather {
+        if sn.chosen_candidate().is_some_and(|c|c.window.is_some()) || n.direction.needs_observations() || n.pinned_atom_id.is_some() || !(n.is_hook || n.tier == BeatTier::Hero) || n.tier == BeatTier::Quote || n.is_breather {
             continue;
         }
         let Some(aid) = &sn.chosen_atom_id else {
@@ -72,7 +73,8 @@ pub fn refine_solved_cuts_with_video_read(
         if atom.is_photo() || atom.uri.is_empty() || !Path::new(&atom.uri).is_file() {
             continue;
         }
-        let beat_dur = n.duration_ms();
+        let Ok(playback) = sn.playback(atom, None) else { continue; };
+        let beat_dur = playback.duration_us.div_ceil(1000);
         if atom.duration_ms() <= beat_dur.saturating_add(400) {
             continue;
         }
@@ -109,7 +111,12 @@ pub fn refine_solved_cuts_with_video_read(
         let new_in_abs = clamped_abs.min(max_in).max(atom.start_ms);
         let new_off = new_in_abs.saturating_sub(atom.start_ms);
         if new_off != sn.best_in_offset_ms {
-            sn.best_in_offset_ms = new_off;
+            let mut changed=sn.clone();
+            changed.best_in_offset_ms=new_off;
+            if tl.nodes.iter().enumerate().any(|(j,other)|i!=j &&
+                other.chosen_atom_id.as_deref().and_then(|id|atom_map.get(id))
+                    .is_some_and(|a|changed.shares_source_time(atom,other,a))){continue;}
+            tl.nodes[i]=changed;
             refined += 1;
         }
     }

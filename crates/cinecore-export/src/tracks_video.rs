@@ -92,6 +92,30 @@ pub(super) fn make_video_segment(
     common_keyframes: Vec<Value>,
     refs: Vec<String>,
 ) -> Value {
+    make_video_segment_with_offset(
+        mat_id, ts, td, ss, sd, vol, alpha, scale, 0.0, 0.0, common_keyframes, refs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn make_video_segment_with_offset(
+    mat_id: &str,
+    ts: u64,
+    td: u64,
+    ss: u64,
+    sd: u64,
+    vol: f64,
+    alpha: f64,
+    scale: f64,
+    offset_x: f64,
+    offset_y: f64,
+    common_keyframes: Vec<Value>,
+    refs: Vec<String>,
+) -> Value {
+    let safe_scale = if scale.is_finite() { scale.clamp(1.0, 1.85) } else { 1.0 };
+    let max_shift = (safe_scale - 1.0).max(0.0);
+    let ox = if offset_x.is_finite() { offset_x.clamp(-max_shift, max_shift) } else { 0.0 };
+    let oy = if offset_y.is_finite() { offset_y.clamp(-max_shift, max_shift) } else { 0.0 };
     let has_scale_kf = common_keyframes.iter().any(|k| {
         k.get("property_type")
             .and_then(|v| v.as_str())
@@ -101,7 +125,7 @@ pub(super) fn make_video_segment(
     let uniform_scale = if has_scale_kf {
         json!({ "on": false, "value": 1.0 })
     } else {
-        json!({ "on": true, "value": scale })
+        json!({ "on": true, "value": safe_scale })
     };
     json!({
         "id": new_id(), "material_id": mat_id,
@@ -110,7 +134,7 @@ pub(super) fn make_video_segment(
         "render_timerange": { "start": 0, "duration": 0 },
         "desc": "", "state": 0, "speed": 1.0, "is_loop": false, "is_tone_modify": false, "reverse": false,
         "intensifies_audio": false, "cartoon": false, "volume": vol, "last_nonzero_volume": 1.0,
-        "clip": { "scale": { "x": scale, "y": scale }, "rotation": 0.0, "transform": { "x": 0.0, "y": 0.0 }, "flip": { "vertical": false, "horizontal": false }, "alpha": alpha },
+        "clip": { "scale": { "x": safe_scale, "y": safe_scale }, "rotation": 0.0, "transform": { "x": ox, "y": oy }, "flip": { "vertical": false, "horizontal": false }, "alpha": alpha },
         "uniform_scale": uniform_scale, "extra_material_refs": refs, "render_index": 0,
         "keyframe_refs": [], "enable_lut": true, "enable_adjust": true, "enable_hsl": true, "visible": true,
         "group_id": "", "track_render_index": 0, "track_attribute": 0, "is_placeholder": false,

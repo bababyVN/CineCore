@@ -3,7 +3,7 @@
 use anyhow::{bail, Result};
 use cinecore_audio::{
     arrange_four_stem_bgm, build_sound_design_plan, carve_bgm_dynamic_eq,
-    compute_breathing_voice_slices, ensure_foley_pack, ensure_sfx_pack, extract_room_tone_wav,
+    VoicePlan, ensure_foley_pack, ensure_sfx_pack, extract_room_tone_wav,
     separate_quote_vocal_stem, SfxKind, SoundDesignPlan,
 };
 use cinecore_gfx::{
@@ -130,8 +130,23 @@ pub fn validate_solved_timeline(
                         aid
                     );
                 };
+                n.validate_direction()?;
+                if n.pinned_atom_id.as_ref().is_some_and(|pin|pin!=aid) {
+                    bail!("Validation failed: beat {} no longer matches its lock",n.id);
+                }
+                if !n.cast_matches(atom) || (!n.direction.is_empty() && !n.accepts_take(atom)) {
+                    bail!("Validation failed: {} does not satisfy the direction for beat {}",aid,n.id);
+                }
+                if !n.direction.is_empty(){sn.playback(atom,None)?;}
                 if !Path::new(&atom.uri).is_file() {
                     missing_files.push(format!("Node {}: {}", n.id, atom.uri));
+                }
+                if strict && n.tier == BeatTier::Quote {
+                    let info = probe_media(Path::new(&atom.uri))?;
+                    if !info.has_audio {
+                        bail!("Quote beat {} has no audio stream in {}", n.id, atom.atom_id);
+                    }
+                    sn.playback(atom, Some(info.duration_ms * MS_TO_US))?;
                 }
                 if n.tier == BeatTier::Hero {
                     if let Some(req) = &n.required_source_id {
@@ -157,7 +172,7 @@ pub fn validate_solved_timeline(
             missing_assets
         );
     }
-    if timeline_gaps_ms > 50 {
+    if timeline_gaps_ms > 0 {
         bail!(
             "Validation failed: Timeline has {}ms gaps/overlaps between beats.",
             timeline_gaps_ms
@@ -176,6 +191,9 @@ pub fn validate_solved_timeline(
         );
     }
 
+    if strict && !tl.voice_path.trim().is_empty() {
+        recording_plan(tl)?;
+    }
     Ok(AuditReport {
         total_nodes: tl.nodes.len(),
         total_duration_ms: prev_end,
@@ -184,6 +202,19 @@ pub fn validate_solved_timeline(
         timeline_gaps_ms,
         hero_mismatches,
     })
+}
+
+/// Probe the actual stream before creating any draft or accepting a review.
+pub fn recording_plan(tl: &SolvedTimeline) -> Result<VoicePlan> {
+    let vp = Path::new(&tl.voice_path);
+    if !vp.is_file() {
+        bail!("Missing narration file: {}", vp.display());
+    }
+    let p = probe_media(vp)?;
+    if !p.has_audio {
+        bail!("No narration audio stream in {}", vp.display());
+    }
+    VoicePlan::resolve(tl, p.duration_ms)
 }
 
 pub fn ensure_default_overlays(
@@ -496,6 +527,9 @@ pub fn export_capcut_v9_studio(
         opts.max_studio_renders
     };
     let _audit = validate_solved_timeline(tl, vault, strict)?;
+    if tl.premixed && (tl.voice_path.trim().is_empty() || tl.nodes.iter().any(|sn| sn.node.tier == BeatTier::Quote)) {
+        anyhow::bail!("A premixed edit needs a full-length program recording without separate dialogue beats");
+    }
     let atom_map: HashMap<&str, &MediaAtom> = vault
         .atoms
         .iter()
@@ -504,7 +538,7 @@ pub fn export_capcut_v9_studio(
     let overlays = ensure_default_overlays(overlays_dir, &tl.watermark_label)?;
     let sfx_pack = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
     let auto_plan;
-    let active_plan: &SoundDesignPlan = match sound_plan {
+    let active_plan: &SoundDesignPlan = match sound_plan.filter(|_| !tl.premixed) {
         Some(p) => p,
         None => {
             auto_plan = build_sound_design_plan(tl, vault, cartridge, None);
@@ -547,7 +581,7 @@ pub fn export_capcut_v9_studio(
         let dur_us = if is_photo {
             10_800_000_000
         } else {
-            info.duration_ms.max(1000) * MS_TO_US
+            if info.duration_ms > 0 { info.duration_ms * MS_TO_US } else { 5_000_000 }
         };
         let mat = make_video_material(p, info.width, info.height, dur_us, is_photo, info.has_audio);
         let id = mat["id"].as_str().unwrap().to_string();
@@ -619,13 +653,12 @@ pub fn export_capcut_v9_studio(
         .unwrap_or_default();
 
     let mut total_end_us = 0u64;
-    let mut prev_was_photo = false;
-    let mut prev_seg_dur = 0u64;
+    let edits=cinecore_ir::edit_decisions(tl,vault,cartridge);
     let mut photo_idx = 0usize;
     let mut applied_punch_ins = 0usize;
-    let mut used_file_ranges: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    let mut fitted_beats = Vec::new();
 
-    for sn in &tl.nodes {
+    for (sn,edit) in tl.nodes.iter().zip(&edits) {
         let n = &sn.node;
         let start_us = n.start_ms * MS_TO_US;
         let dur_us = n.duration_ms() * MS_TO_US;
@@ -792,15 +825,17 @@ pub fn export_capcut_v9_studio(
         let (mat_id, mat_dur_us, w, h, _) = get_or_add_visual(Path::new(&effective_uri), is_photo)?;
 
         let aspect = if h > 0 { w as f64 / h as f64 } else { 1.77 };
-        let explicit_spd = if !is_photo && n.speed > 0.05 && (n.speed as f64 - 1.0).abs() > 0.02 {
-            Some((n.speed as f64).clamp(0.25, 4.0))
+        // Pre-rendered photos/SAM clips are already local to the beat.
+        let (src_start, src_dur, eff_profile, explicit_spd) = if is_photo || studio_video_replaced {
+            let len = dur_us.min(mat_dur_us);
+            (0, len, SpeedProfile::Normal, Some(len as f64 / dur_us as f64))
         } else {
-            None
-        };
-        let eff_profile = if is_photo || studio_video_replaced {
-            SpeedProfile::Normal
-        } else {
-            sn.speed_profile
+            let play = sn.playback(atom, Some(mat_dur_us))?;
+            if play.fitted {
+                fitted_beats.push(n.id);
+            }
+            let rate = (play.profile == SpeedProfile::Normal).then_some(play.speed);
+            (play.start_us, play.duration_us, play.profile, rate)
         };
         let (refs, clip_speed) = attach_visual_refs_profile(
             if aspect < 1.65 { Some(0.62) } else { None },
@@ -809,11 +844,8 @@ pub fn export_capcut_v9_studio(
         );
 
         if let Some(prev) = v1_segs.last_mut() {
-            let needs_dissolve = cartridge.dissolve_all
-                || (cartridge.dissolve_on_section && n.is_section_start)
-                || (cartridge.dissolve_on_photo_shift && prev_was_photo != is_photo);
-            if needs_dissolve && prev_seg_dur >= 1_200_000 && dur_us >= 1_200_000 {
-                let tmat = make_dissolve_transition(cartridge.dissolve_ms * MS_TO_US);
+            if edit.dissolve_ms>0 {
+                let tmat=make_dissolve_transition(edit.dissolve_ms * MS_TO_US);
                 let tid = tmat["id"].as_str().unwrap().to_string();
                 transition_mats.push(tmat);
                 if let Some(arr) = prev["extra_material_refs"].as_array_mut() {
@@ -822,53 +854,6 @@ pub fn export_capcut_v9_studio(
             }
         }
 
-        let needed_src_dur = ((dur_us as f64) * clip_speed).round() as u64;
-        let in_base_ms = if studio_video_replaced {
-            0
-        } else {
-            atom.start_ms.saturating_add(sn.best_in_offset_ms)
-        };
-        let mut src_start = if is_photo || studio_video_replaced {
-            0
-        } else {
-            (in_base_ms * MS_TO_US).min(mat_dur_us.saturating_sub(needed_src_dur.min(mat_dur_us)))
-        };
-        let mut src_dur = if is_photo {
-            dur_us
-        } else {
-            needed_src_dur
-                .min(mat_dur_us.saturating_sub(src_start))
-                .max(500_000)
-        };
-        if !is_photo {
-            let file_key = fs::canonicalize(Path::new(&atom.uri))
-                .unwrap_or_else(|_| PathBuf::from(&atom.uri))
-                .to_string_lossy()
-                .to_string();
-            let ranges = used_file_ranges.entry(file_key).or_default();
-            let orig_start = src_start;
-            for _ in 0..5 {
-                let end_pos = src_start.saturating_add(src_dur);
-                let max_hit_end = ranges
-                    .iter()
-                    .filter(|(u0, u1)| src_start < *u1 && *u0 < end_pos)
-                    .map(|(_, u1)| *u1)
-                    .max();
-                let Some(hit_end) = max_hit_end else { break };
-                let shifted = hit_end.saturating_add(100_000);
-                if shifted <= orig_start.saturating_add(4_000_000)
-                    && shifted.saturating_add(500_000) <= mat_dur_us
-                {
-                    src_start = shifted;
-                    src_dur = needed_src_dur
-                        .min(mat_dur_us.saturating_sub(src_start))
-                        .max(500_000);
-                } else {
-                    break;
-                }
-            }
-            ranges.push((src_start, src_start.saturating_add(src_dur)));
-        }
         let mut vol = compute_v1_segment_volume(n.tier, is_photo, cartridge);
         if separate_quote_stems
             && n.tier == BeatTier::Quote
@@ -912,10 +897,26 @@ pub fn export_capcut_v9_studio(
                 Err(e) => eprintln!("Keeping original dialogue for beat {}: {e}", n.id),
             }
         }
-        let base_scale = (atom.crop_zoom as f64).clamp(1.0, 1.34);
-        let keyframes = if is_photo {
+        let base_scale = (atom.crop_zoom as f64).clamp(1.0, 1.85);
+        let max_pan = (base_scale - 1.0).max(0.0);
+        let static_tx = if atom.crop_offset_x.is_finite() {
+            (atom.crop_offset_x as f64).clamp(-max_pan, max_pan)
+        } else {
+            0.0
+        };
+        let static_ty = if atom.crop_offset_y.is_finite() {
+            (atom.crop_offset_y as f64).clamp(-max_pan, max_pan)
+        } else {
+            0.0
+        };
+        let keyframes = if edit.protect_picture {
+            Vec::new()
+        } else if is_photo {
             let (fx, fy) = if let Some([cx, cy]) = n.camera_focus {
                 (cx as f64, cy as f64)
+            } else if (atom.focal_x == 0.0 && atom.focal_y == 0.0) || !atom.focal_x.is_finite() || !atom.focal_y.is_finite() {
+                // Legacy vaults serialize an absent focal point as (0, 0).
+                (0.5, 0.5)
             } else if (atom.focal_x - 0.5).abs() > 0.02 || (atom.focal_y - 0.5).abs() > 0.02 {
                 (atom.focal_x as f64, atom.focal_y as f64)
             } else {
@@ -925,27 +926,48 @@ pub fn export_capcut_v9_studio(
             let kf = make_smart_ken_burns_keyframes(dur_us, photo_idx % 2 == 0, base_scale, fx, fy);
             photo_idx += 1;
             kf
-        } else if let Some(pc) = punch_by_beat.get(&n.id) {
+        } else if let Some(pc) = punch_by_beat.get(&n.id).filter(|_|edit.dissolve_ms==0 && atom.motion_energy<0.18) {
             applied_punch_ins += 1;
             make_punch_in_keyframes(dur_us, base_scale, pc.peak_scale, pc.hold_ms * MS_TO_US)
         } else {
             Vec::new()
         };
 
-        let mut seg = make_video_segment(
-            &mat_id, start_us, dur_us, src_start, src_dur, vol, 1.0, base_scale, keyframes, refs,
+        let (seg_tx, seg_ty) = if is_photo && !keyframes.is_empty() { (0.0, 0.0) } else { (static_tx, static_ty) };
+        let mut seg = make_video_segment_with_offset(
+            &mat_id, start_us, dur_us, src_start, src_dur, vol, 1.0, base_scale, seg_tx, seg_ty, keyframes, refs,
         );
-        if (clip_speed - 1.0).abs() > 0.01 {
+        if (clip_speed - 1.0).abs() > 1e-7 {
             seg["speed"] = json!(clip_speed);
         }
         v1_segs.push(seg);
-        prev_was_photo = is_photo;
-        prev_seg_dur = dur_us;
+
+
+        let caption_supplied=gfx_plan.is_some_and(|gp|gp.kinetic_callouts.iter()
+            .any(|c|c.beat_id==n.id && c.style=="caption"));
+        let want_caption=opts.kinetic_captions && !caption_supplied && !n.is_breather
+            && !n.channel.eq_ignore_ascii_case("gfx") && !n.narration.trim().is_empty();
+        let animate_caption=want_caption && !montage && n.tier!=BeatTier::Quote &&
+            (n.word_clock_current() || (tl.voice_path.trim().is_empty() && n.words.is_empty()));
+        let animated=render_node_pro_overlays(
+            n,cartridge,opts,&canvas,eff_theme,&pro_overlays_dir,
+            &mut pending_sam2_overlays,&mut pending_kinetic_captions,&mut upgraded_l3_beats,animate_caption,
+        );
+        if want_caption && !animated {
+            // No synthetic word-by-word animation for a recording without word times.
+            for (start,end,text) in cinecore_gfx::batch::caption_lines(n,montage){
+                if end<=start {continue;}
+                let mat=make_text_material(&text,6.4,[1.,1.,1.],true,1);
+                let id=mat["id"].as_str().unwrap().to_string();
+                text_mats.push(mat);
+                t3_kinetic_segs.push(make_text_segment(&id,start*MS_TO_US,(end-start)*MS_TO_US,0.,-0.79));
+            }
+        }
 
         let already_titled = gfx_plan.is_some_and(|g| g.html_overlays.iter()
             .any(|h| h.beat_id == n.id && !h.transparent && !h.rendered_path.is_empty()));
-        if cartridge.show_section_titles && !already_titled {
-            if n.is_title_card && !tl.video_title.is_empty() {
+        if cartridge.show_section_titles && !already_titled && !n.reserves_picture() {
+            if n.is_title_card && !n.is_section_start && !tl.video_title.is_empty() {
                 let tmat = make_text_material(&tl.video_title, 13.5, [0.98, 0.82, 0.16], true, 1);
                 let tid = tmat["id"].as_str().unwrap().to_string();
                 text_mats.push(tmat);
@@ -982,6 +1004,7 @@ pub fn export_capcut_v9_studio(
             && !n.lower_third_label.is_empty()
             && !n.is_section_start
             && !upgraded_l3_beats.contains(&n.id)
+            && !n.reserves_picture() && !already_titled && !caption_supplied && !want_caption
         {
             let tmat = make_text_material(&n.lower_third_label, 6.2, [0.06, 0.06, 0.08], true, 0);
             let tid = tmat["id"].as_str().unwrap().to_string();
@@ -995,17 +1018,6 @@ pub fn export_capcut_v9_studio(
             ));
         }
 
-        render_node_pro_overlays(
-            n,
-            cartridge,
-            opts,
-            &canvas,
-            eff_theme,
-            &pro_overlays_dir,
-            &mut pending_sam2_overlays,
-            &mut pending_kinetic_captions,
-            &mut upgraded_l3_beats,
-        );
     }
 
     if total_end_us > 0 && cartridge.grain_opacity > 0.01 {
@@ -1045,7 +1057,7 @@ pub fn export_capcut_v9_studio(
             refs,
         ));
     }
-    if total_end_us > 0 && cartridge.watermark_opacity > 0.01 {
+    if total_end_us > 0 && !tl.watermark_label.trim().is_empty() && cartridge.watermark_opacity > 0.01 {
         let (wid, _, _, _, _) = get_or_add_visual(&overlays["watermark"], true)?;
         let refs = attach_visual_refs_profile(None, SpeedProfile::Normal, None).0;
         v4_wm_segs.push(make_video_segment(
@@ -1108,6 +1120,7 @@ pub fn export_capcut_v9_studio(
         }
 
         for kc in &gp.kinetic_callouts {
+            if opts.kinetic_captions && kc.style!="caption" && tl.nodes.iter().any(|sn|sn.node.id==kc.beat_id && !sn.node.narration.trim().is_empty()){continue;}
             let st_us = kc.start_ms * MS_TO_US;
             if st_us >= total_end_us {
                 continue;
@@ -1169,50 +1182,33 @@ pub fn export_capcut_v9_studio(
         refs
     };
 
-    let has_breathing_pauses = tl
-        .nodes
-        .iter()
-        .any(|sn| sn.node.pre_pause_ms > 0 || sn.node.post_pause_ms > 0);
     let mut room_tone_path: Option<PathBuf> = None;
-    if !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file() {
+    if !tl.voice_path.trim().is_empty() {
         let vp = Path::new(&tl.voice_path);
-        let vdur_ms = probe_media(vp)?.duration_ms;
-        let vdur = vdur_ms * MS_TO_US;
-        let amat = make_audio_material(vp, vdur);
+        let plan = recording_plan(tl)?;
+        if !plan.inserted_gaps && plan.speech_budget_ms < plan.timeline_ms {
+            eprintln!("VO: full-length recording. Preserving original time across pause markers.");
+        }
+        if plan.source_ms + 50 < plan.speech_budget_ms {
+            eprintln!("VO: {}ms of picture after the recording ends.", plan.speech_budget_ms - plan.source_ms);
+        }
+        let amat = make_audio_material(vp, plan.source_ms * MS_TO_US);
         let aid = amat["id"].as_str().unwrap().to_string();
         audio_mats.push(amat);
-        let tl_nodes: Vec<cinecore_ir::StoryNode> =
-            tl.nodes.iter().map(|sn| sn.node.clone()).collect();
-        let spoken_tl_ms: u64 = tl_nodes
-            .iter()
-            .filter(|n| !n.is_breather)
-            .map(|n| n.duration_ms().saturating_sub(n.pre_pause_ms.saturating_add(n.post_pause_ms)))
-            .sum();
-        let effective_vdur_ms = if spoken_tl_ms > 0 && vdur_ms > spoken_tl_ms.saturating_add(200) {
-            spoken_tl_ms
-        } else {
-            vdur_ms
-        };
-        let slices = compute_breathing_voice_slices(&tl_nodes, effective_vdur_ms);
-        for sl in slices {
-            let sl_dur_us = sl.duration_ms * MS_TO_US;
-            let tl_start_us = sl.timeline_start_ms * MS_TO_US;
-            let src_start_us = sl.source_start_ms * MS_TO_US;
-            if sl_dur_us == 0 {
-                continue;
-            }
-            let refs = attach_audio_refs();
+        for sl in &plan.slices {
             a1_segs.push(make_audio_segment(
                 &aid,
-                tl_start_us,
-                sl_dur_us,
-                src_start_us,
+                sl.timeline_start_ms * MS_TO_US,
+                sl.duration_ms * MS_TO_US,
+                sl.source_start_ms * MS_TO_US,
                 1.0,
-                refs,
+                attach_audio_refs(),
             ));
-            total_end_us = total_end_us.max(tl_start_us + sl_dur_us);
         }
-        if has_breathing_pauses {
+        if tl.premixed && plan.inserted_gaps {
+            anyhow::bail!("A premixed recording must span the complete timeline");
+        }
+        if plan.inserted_gaps {
             let rt_wav = overlays_dir.join("mastered_audio").join("room_tone.wav");
             match extract_room_tone_wav(vp, None, &rt_wav) {
                 Ok(true) => room_tone_path = Some(rt_wav),
@@ -1237,7 +1233,7 @@ pub fn export_capcut_v9_studio(
         let target = if montage { &mut a1_segs } else { &mut a3_segs };
         target.push(make_audio_segment(&aid, st_us, stem_dur_us, 0, q_vol, refs));
     }
-    if total_end_us > 0 {
+    if !tl.premixed && total_end_us > 0 {
         let mut mastered_bgm_paths: HashMap<String, String> = HashMap::new();
         let mut bgm_mat_cache: HashMap<String, (String, u64)> = HashMap::new();
         let voice_ok = !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file();
@@ -1406,8 +1402,11 @@ pub fn export_capcut_v9_studio(
         let mut source_offset = 0;
         let use_dur = if cue.kind == SfxKind::RiserTension {
             let end = (start_us + cue.duration_ms * MS_TO_US).min(total_end_us);
-            start_us = end.saturating_sub(sdur);
-            source_offset = sdur.saturating_sub(end);
+            // Use the tail of the actual riser, never extend a cue back
+            // across several unrelated beats just because the WAV is long.
+            let length = sdur.min(end.saturating_sub(start_us));
+            start_us = end - length;
+            source_offset = sdur - length;
             end - start_us
         } else {
             (cue.duration_ms * MS_TO_US)
@@ -1418,7 +1417,7 @@ pub fn export_capcut_v9_studio(
             continue;
         }
         let refs = attach_audio_refs();
-        let gain = sfx_pack.gains.get(&cue.kind).copied().unwrap_or(cue.volume);
+        let gain = sfx_pack.gains.get(&cue.kind).copied().unwrap_or(cue.volume).min(cue.volume);
         let seg = make_audio_segment(&aid, start_us, use_dur, source_offset, gain, refs);
         if cue.track == "A4_ImpactAndRiserSFX" {
             a4_segs.push(seg);
@@ -1432,20 +1431,57 @@ pub fn export_capcut_v9_studio(
         let rdur = probe_media(rt_wav)
             .map(|p| p.duration_ms.max(250) * MS_TO_US)
             .unwrap_or(1_000_000);
-        let amat = make_audio_material(rt_wav, rdur);
-        let aid = amat["id"].as_str().unwrap().to_string();
-        audio_mats.push(amat);
-        let mut cursor = 0u64;
-        while cursor < total_end_us {
-            let chunk = rdur.min(total_end_us - cursor);
-            if chunk < 200_000 {
-                break;
+        let mut looped_ok = false;
+        if rdur < total_end_us && rdur < 15_000_000 {
+            let bed_wav = overlays_dir.join("mastered_audio").join("room_tone_bed.wav");
+            if let Some(parent) = bed_wav.parent() {
+                let _ = fs::create_dir_all(parent);
             }
-            let refs = attach_audio_refs();
-            a5_segs.push(make_audio_segment(&aid, cursor, chunk, 0, 0.15, refs));
-            cursor += chunk;
+            let total_sec = format!("{:.3}", total_end_us as f64 / 1_000_000.0);
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-stream_loop",
+                    "-1",
+                    "-i",
+                    &rt_wav.to_string_lossy(),
+                    "-t",
+                    &total_sec,
+                    "-c:a",
+                    "pcm_s16le",
+                    &bed_wav.to_string_lossy(),
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            if matches!(status, Ok(st) if st.success()) && bed_wav.is_file() {
+                let bdur = probe_media(&bed_wav)
+                    .map(|p| (p.duration_ms * MS_TO_US).min(total_end_us))
+                    .unwrap_or(total_end_us);
+                let amat = make_audio_material(&bed_wav, bdur);
+                let aid = amat["id"].as_str().unwrap().to_string();
+                audio_mats.push(amat);
+                let refs = attach_audio_refs();
+                a5_segs.push(make_audio_segment(&aid, 0, bdur, 0, 0.15, refs));
+                looped_ok = true;
+            }
         }
-    } else if total_end_us >= 10_000_000 || !active_plan.music_drops.is_empty() {
+        if !looped_ok {
+            let amat = make_audio_material(rt_wav, rdur);
+            let aid = amat["id"].as_str().unwrap().to_string();
+            audio_mats.push(amat);
+            let mut cursor = 0u64;
+            while cursor < total_end_us {
+                let chunk = rdur.min(total_end_us - cursor);
+                if chunk < 200_000 {
+                    break;
+                }
+                let refs = attach_audio_refs();
+                a5_segs.push(make_audio_segment(&aid, cursor, chunk, 0, 0.15, refs));
+                cursor += chunk;
+            }
+        }
+    } else if !tl.premixed && active_plan.ambience_volume > 0.0 && (total_end_us >= 10_000_000 || !active_plan.music_drops.is_empty()) {
         let (aid, adur) = get_or_add_sfx(SfxKind::AmbienceCinemaBed)?;
         let mut cursor = 0u64;
         while cursor < total_end_us {
@@ -1470,7 +1506,10 @@ pub fn export_capcut_v9_studio(
     let jcuts_dir = overlays_dir.join("jcuts");
     for sn in &tl.nodes {
         let n = &sn.node;
-        if montage || n.j_cut_ms == 0 || n.start_ms < 250 {
+        // Preserve intentional pre-roll in music-led edits. Never leak an
+        // unrelated film/news voice under a recorded narrator.
+        if montage || (!tl.voice_path.is_empty() && n.tier != BeatTier::Quote)
+            || n.j_cut_ms == 0 || n.start_ms < 250 {
             continue;
         }
         let Some(aid) = &sn.chosen_atom_id else {
@@ -1482,13 +1521,23 @@ pub fn export_capcut_v9_studio(
         if atom.is_photo() || atom.uri.is_empty() || !Path::new(&atom.uri).is_file() {
             continue;
         }
-        let jcut_ms = n.j_cut_ms.min(n.start_ms).min(2500);
+        if !probe_media(Path::new(&atom.uri)).is_ok_and(|p| p.has_audio) {
+            continue;
+        }
+        let src_start_ms = sn.playback(atom, None)?.start_us / MS_TO_US;
+        let mut jcut_ms = n.j_cut_ms.min(n.start_ms).min(src_start_ms).min(2500);
+        for seg in &a1_segs {
+            let r = &seg["target_timerange"];
+            let end_ms = (r["start"].as_u64().unwrap_or(0) + r["duration"].as_u64().unwrap_or(0)) / MS_TO_US;
+            if r["start"].as_u64().unwrap_or(0) < n.start_ms * MS_TO_US {
+                jcut_ms = jcut_ms.min(n.start_ms.saturating_sub(end_ms));
+            }
+        }
         if jcut_ms < 200 {
             continue;
         }
         let _ = fs::create_dir_all(&jcuts_dir);
         let jwav = jcuts_dir.join(format!("jcut_beat_{}.wav", n.id));
-        let src_start_ms = atom.start_ms;
         let pre_start_s = src_start_ms.saturating_sub(jcut_ms) as f64 / 1000.0;
         let jdur_s = jcut_ms as f64 / 1000.0;
         let ok = std::process::Command::new("ffmpeg")
@@ -1566,6 +1615,9 @@ pub fn export_capcut_v9_studio(
         }
     }
 
+    if !fitted_beats.is_empty() {
+        eprintln!("Fitted V1 to source handles at beats {fitted_beats:?}. Review speed or select longer takes.");
+    }
     let mut tracks = vec![
         json!({ "id": new_id(), "name": "V1_MainFootage", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v1_segs }),
         json!({ "id": new_id(), "name": "V2_FilmGrain", "type": "video", "flag": 0, "attribute": 0, "is_default_name": false, "segments": v2_grain_segs }),

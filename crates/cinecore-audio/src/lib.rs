@@ -3,6 +3,8 @@ pub mod foley;
 pub mod master;
 pub mod planner;
 pub mod prosody;
+pub mod voice_plan;
+pub use voice_plan::VoicePlan;
 pub mod sfx_pack;
 pub mod stem;
 pub mod stems_bgm;
@@ -425,5 +427,106 @@ mod tests {
         assert!(match_diegetic_foley(&quote, None).is_none());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bgm_holds_dominant_mood_per_section_and_merges_contiguous_cues() {
+        use cinecore_ir::DirectorIntent;
+        let vault = VaultStore::default();
+        let mk = |id: usize, st: u64, en: u64, sec: u32, mood: Mood, hook: bool| {
+            let mut n = StoryNode {
+                id,
+                start_ms: st,
+                end_ms: en,
+                section_number: Some(sec),
+                mood,
+                is_hook: hook,
+                narration: "Narration beat".into(),
+                ..Default::default()
+            };
+            if hook {
+                n.intent = DirectorIntent::HookCuriosity;
+            }
+            SolvedNode { node: n, ..Default::default() }
+        };
+        // Section 1 is dominated by Tense (18s Tense vs 4s Curious); Section 2 by Warm (12s Warm vs 3s Tense)
+        let mut bgm_map = std::collections::HashMap::new();
+        bgm_map.insert("tense".into(), "tracks/tense.wav".into());
+        bgm_map.insert("curious".into(), "tracks/curious.wav".into());
+        bgm_map.insert("warm".into(), "tracks/warm.wav".into());
+
+        let tl = SolvedTimeline {
+            project_name: "p".into(),
+            video_title: "t".into(),
+            cartridge_name: "docu".into(),
+            bgm_path: "tracks/tense.wav".into(),
+            bgm_by_mood: bgm_map,
+            nodes: vec![
+                mk(1, 0, 9_000, 1, Mood::Tense, true),
+                mk(2, 9_000, 13_000, 1, Mood::Curious, true),
+                mk(3, 13_000, 22_000, 1, Mood::Tense, true),
+                mk(4, 22_000, 25_000, 2, Mood::Tense, false),
+                mk(5, 25_000, 37_000, 2, Mood::Warm, false),
+            ],
+            ..Default::default()
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu","bgm_volume":0.16}"#).unwrap();
+        let plan = build_sound_design_plan(&tl, &vault, &spec, None);
+
+        assert_eq!(plan.bgm_segments.len(), 2, "Expected 2 merged section beds, got {:?}", plan.bgm_segments);
+        assert_eq!(plan.bgm_segments[0].mood_key, "tense");
+        assert_eq!((plan.bgm_segments[0].start_ms, plan.bgm_segments[0].end_ms), (0, 22_000));
+        assert_eq!(plan.bgm_segments[1].mood_key, "warm");
+        assert_eq!((plan.bgm_segments[1].start_ms, plan.bgm_segments[1].end_ms), (22_000, 37_000));
+
+        // Only opening beat 1 (idx==0) may trigger CuriosityDing even though beats 1..3 all have is_hook=true
+        let dings: Vec<_> = plan.sfx_cues.iter().filter(|c| c.kind == SfxKind::CuriosityDing).collect();
+        assert_eq!(dings.len(), 1);
+        assert_eq!(dings[0].beat_id, 1);
+        assert!(dings[0].volume <= 0.20);
+    }
+
+    #[test]
+    fn audiomap_hard_stops_skip_different_mood_tracks() {
+        use cinecore_ir::music::{Interval, MusicStructureMap};
+        let vault = VaultStore::default();
+        let mut bgm_map = std::collections::HashMap::new();
+        bgm_map.insert("tense".into(), r"C:\music\tension.wav".into());
+        bgm_map.insert("curious".into(), r"C:\music\investigative.wav".into());
+
+        let tl = SolvedTimeline {
+            project_name: "p".into(),
+            video_title: "t".into(),
+            cartridge_name: "docu".into(),
+            bgm_path: r"C:\music\tension.wav".into(),
+            bgm_by_mood: bgm_map,
+            music_structure: Some(MusicStructureMap {
+                path: r"C:\music\investigative.wav".into(),
+                hard_stops: vec![Interval { start_ms: 4_000, end_ms: 5_500 }],
+                drop_ms: Some(12_000),
+                ..Default::default()
+            }),
+            nodes: vec![
+                SolvedNode {
+                    node: StoryNode { id: 1, start_ms: 0, end_ms: 10_000, section_number: Some(1), mood: Mood::Tense, ..Default::default() },
+                    ..Default::default()
+                },
+                SolvedNode {
+                    node: StoryNode { id: 2, start_ms: 10_000, end_ms: 20_000, section_number: Some(2), mood: Mood::Curious, ..Default::default() },
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"docu","bgm_volume":0.16}"#).unwrap();
+        let plan = build_sound_design_plan(&tl, &vault, &spec, None);
+
+        // Hard stop at 4000..5500 belongs to investigative.wav, NOT tension.wav playing at 0..10s
+        assert!(
+            plan.bgm_segments.iter().all(|c| c.reason != "music_map_hard_stop" && c.volume > 0.0),
+            "Unexpected hard stop on unrelated track: {:?}", plan.bgm_segments
+        );
+        // Drop at 12_000 DOES overlap curious/investigative.wav at 10..20s -> allowed
+        assert!(plan.sfx_cues.iter().any(|c| c.reason == "audiomap_drop" && c.start_ms == 12_000));
     }
 }

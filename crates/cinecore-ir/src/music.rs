@@ -11,7 +11,7 @@ pub enum TimelineMode {
     DialogueMontage,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SearchQuery {
     Legacy(String),

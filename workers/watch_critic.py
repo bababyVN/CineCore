@@ -16,6 +16,10 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+if __package__:
+    from .editorial_metadata import chosen_similarity
+else:
+    from editorial_metadata import chosen_similarity
 
 
 def _extract_json_array(raw: str) -> list[dict] | None:
@@ -236,7 +240,7 @@ def _run_local_critic(solved: dict, audit: dict) -> list[dict]:
         if not hit:
             continue
         sn = by_id.get(bid)
-        if not sn:
+        if not sn or sn["node"].get("pinned_atom_id") or sn["node"].get("tier") == "quote":
             continue
         cur_id = sn.get("chosen_atom_id")
         cands = sn.get("top_candidates", [])
@@ -252,25 +256,8 @@ def _run_local_critic(solved: dict, audit: dict) -> list[dict]:
                 }
             )
 
-    # Insert one clean breather after the Hook beat (if none exists yet)
-    has_any_pause = any(
-        (sn["node"].get("pre_pause_ms", 0) > 0 or sn["node"].get("post_pause_ms", 0) > 0)
-        for sn in nodes
-    )
-    if not has_any_pause and len(nodes) >= 3 and solved.get("timeline_mode") != "dialogue_montage":
-        hook_sn = next((sn for sn in nodes if sn["node"].get("is_hook")), nodes[0])
-        hn = hook_sn["node"]
-        dur = int(hn.get("end_ms", 0)) - int(hn.get("start_ms", 0))
-        if dur >= 2200:
-            patches.append(
-                {
-                    "op": "insert_breather",
-                    "after_beat": hn["id"],
-                    "duration_ms": 1200,
-                    "reason": "hook_breathing_room_before_narrative_turn",
-                }
-            )
-
+    # The critic has no verified word boundary here. Do not splice the VO,
+    # especially mid-sentence in reference recordings with baked-in music.
     return patches
 
 
@@ -282,10 +269,9 @@ def review_windows(solved, duration):
         ranked.append((-2., drop, "drop"))
     for sn in solved.get("nodes", []):
         n = sn["node"]
-        top = next((c for c in sn.get("top_candidates", []) if c.get("atom_id") == sn.get("chosen_atom_id")), {})
-        score = re.search(r"SigLIP=(-?\d+(?:\.\d+)?)", top.get("reason", ""))
-        if not sn.get("chosen_atom_id") or sn.get("needs_refill") or (score and float(score[1]) < .12):
-            ranked.append((float(score[1]) if score else -1., (n["start_ms"]+n["end_ms"])//2, f"beat {n['id']}"))
+        score = chosen_similarity(sn)
+        if not sn.get("chosen_atom_id") or sn.get("needs_refill") or score is None or score < .12:
+            ranked.append((score if score is not None else -1., (n["start_ms"]+n["end_ms"])//2, f"beat {n['id']}"))
     for _, center, why in sorted(ranked):
         if not 0 <= center < duration or any(a <= center < b for a, b, _ in windows):
             continue

@@ -146,16 +146,14 @@ fn detect_shot_windows_from_input_checked(
     timeout_secs: u64,
 ) -> Result<Vec<(u64, u64)>> {
     let cap = adaptive_max_shots(duration_ms, max_shots);
-    if duration_ms < 2500 {
+    if duration_ms < 700 {
         return Ok(Vec::new());
     }
     let (safe_start, safe_end) = shot_slicer::safe_clip_bounds_ms(duration_ms);
-    if safe_end <= safe_start + 2000 {
-        return Ok(vec![(0, duration_ms.min(8000))]);
-    }
 
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-i", input_arg, "-vf", "scdet=threshold=11:sc_pass=0", "-an", "-f", "null", "-"]);
+    cmd.args(["-nostdin", "-nostats", "-hide_banner", "-i", input_arg, "-vf",
+        "setpts=PTS-STARTPTS,scale=320:-2,scdet=threshold=7.5:sc_pass=0", "-an", "-f", "null", "-"]);
     let out = cinecore_hunter::run_command_with_timeout(&mut cmd, std::time::Duration::from_secs(timeout_secs))?;
     if !out.status.success() {
         bail!(
@@ -171,26 +169,16 @@ fn detect_shot_windows_from_input_checked(
     for cap_re in re.captures_iter(&stderr) {
         if let Ok(sec) = cap_re[1].parse::<f64>() {
             let ms = (sec * 1000.0).round() as u64;
-            if ms > safe_start + 1800 && ms < safe_end - 1800 && cuts_ms.last().is_none_or(|&p| ms >= p + 1800) {
+            // Reject a short shot, never its boundary. Dropping the cut
+            // itself would silently glue two distinct camera angles together.
+            if ms > safe_start && ms < safe_end && cuts_ms.last().is_none_or(|&p| ms > p) {
                 cuts_ms.push(ms);
             }
         }
     }
     cuts_ms.push(safe_end);
 
-    let mut windows = build_shot_windows_from_cuts(&cuts_ms, cap);
-
-    if windows.is_empty() && safe_end > safe_start + 1800 {
-        let span = safe_end - safe_start;
-        let step = (span / cap.max(1) as u64).max(4000);
-        let win_len = span.min(12_000).min(step);
-        let mut cur = safe_start;
-        while cur + win_len <= safe_end && windows.len() < cap {
-            windows.push((cur, cur + win_len));
-            cur += step;
-        }
-    }
-    Ok(windows)
+    Ok(build_shot_windows_from_cuts(&cuts_ms, cap))
 }
 
 pub fn detect_shot_windows(video_path: &Path, info: MediaProbe, max_shots: usize) -> Vec<(u64, u64)> {
@@ -203,7 +191,7 @@ pub fn detect_shot_windows(video_path: &Path, info: MediaProbe, max_shots: usize
     .unwrap_or_default()
 }
 
-/// Run FFmpeg `scdet=threshold=11` directly over a remote HTTP/HLS stream URL (0 MB MP4 downloaded).
+/// Run FFmpeg scene detection directly over a remote HTTP/HLS stream URL (0 MB MP4 downloaded).
 pub fn detect_shot_windows_on_stream(
     stream_url: &str,
     duration_ms: u64,
@@ -212,9 +200,10 @@ pub fn detect_shot_windows_on_stream(
     detect_shot_windows_from_input_checked(stream_url, duration_ms, max_shots, 90)
 }
 
-fn map_srt_to_window(cues: &[SrtCue], s_ms: u64, e_ms: u64) -> (String, bool) {
+fn map_srt_to_window(cues: &[SrtCue], s_ms: u64, e_ms: u64) -> (String, bool, Vec<cinecore_ir::DialogueSpan>) {
+    let mut spans=Vec::new();
     if cues.is_empty() {
-        return (String::new(), false);
+        return (String::new(), false,spans);
     }
     let dur = e_ms.saturating_sub(s_ms).max(1) as f64;
     let mut ov_ms = 0u64;
@@ -224,9 +213,11 @@ fn map_srt_to_window(cues: &[SrtCue], s_ms: u64, e_ms: u64) -> (String, bool) {
         if ov > 0 {
             ov_ms += ov;
             texts.push(c.text.as_str());
+            spans.push(cinecore_ir::DialogueSpan{text:c.text.clone(),start_ms:c.start_ms.saturating_sub(s_ms),
+                end_ms:c.end_ms.min(e_ms)-s_ms,partial:c.start_ms<s_ms || c.end_ms>e_ms});
         }
     }
-    (texts.join(" "), (ov_ms as f64 / dur) >= 0.35)
+    (texts.join(" "), (ov_ms as f64 / dur) >= 0.35,spans)
 }
 
 pub fn python_gpu_exe() -> PathBuf {
@@ -816,7 +807,8 @@ pub fn build_deep_vault(
         if let Ok(existing) = VaultStore::load(&vault_json) {
             for a in existing.atoms {
                 let thumb_ok = !a.thumb_path.is_empty() && Path::new(&a.thumb_path).is_file();
-                if !a.embedding.is_empty() && thumb_ok && a.crop_zoom >= 1.0 {
+                let outdated=a.clean && !a.visual_samples.is_empty() && (a.story_samples.is_empty() || a.story_samples.iter().any(|s|s.expression.is_empty())) && !a.uri.is_empty() && Path::new(&a.uri).is_file();
+                if !outdated && !a.embedding.is_empty() && thumb_ok && a.crop_zoom >= 1.0 {
                     if let Some(ref vurl) = a.virtual_url {
                         cached_by_remote_key.entry(vurl.clone()).or_default().push(a.clone());
                     }
@@ -1072,16 +1064,18 @@ pub fn build_deep_vault(
                         c.origin_packs.push(p.clone());
                     }
                 }
-                if !srt_cues.is_empty() && c.transcript.is_empty() {
-                    let (tr, lf) = map_srt_to_window(&srt_cues, s_ms, e_ms);
-                    c.transcript = tr;
-                    c.has_lip_flap = lf;
+                if !srt_cues.is_empty() {
+                    let (tr, lf,spans) = map_srt_to_window(&srt_cues, s_ms, e_ms);
+                    if c.transcript.is_empty(){c.has_lip_flap=lf;}
+                    c.transcript=tr;
+                    c.dialogue_spans=spans;
                 }
                 cached_atoms.push(c);
                 continue;
             }
-            let (transcript, has_lip_flap) = map_srt_to_window(&srt_cues, s_ms, e_ms);
+            let (transcript, has_lip_flap,dialogue_spans) = map_srt_to_window(&srt_cues, s_ms, e_ms);
             new_atoms.push(MediaAtom {
+                dialogue_spans,
                 atom_id: aid,
                 source_id: src.id.clone(),
                 source_title: src.title.clone(),
@@ -1176,6 +1170,7 @@ pub fn build_deep_vault(
         atoms: all_atoms,
         video_digests,
     };
+    store.bind_source_observations(manifest)?;
     let _ = graph::build_temporal_context_graph(&mut store);
     let _ = enrich_missing_scene_cards_gpu(&mut store.atoms, vault_dir, model_id, &manifest.topic);
     let skip_story = env::var("CINECORE_SKIP_STORY_EMB").as_deref() == Ok("1");

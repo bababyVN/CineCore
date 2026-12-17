@@ -1,10 +1,9 @@
 use crate::firewall::is_clean_media_url;
 use crate::net::{extract_domain, run_command_with_timeout, stable_id};
-use crate::ram_probe::{filter_ram_frames_with_gpu, probe_stream_metadata_in_ram, probe_url_in_ram, sample_keyframes_rgb384_in_ram, RamProbeConfig};
-use crate::sniper::{
-    fetch_transcript_from_entry, fetch_youtube_entry_metadata, pick_stream_url_from_entry,
-    TranscriptLine,
+use crate::ram_probe::{
+    filter_ram_frames_with_gpu, probe_stream_metadata_in_ram, probe_url_in_ram, RamProbeConfig,
 };
+use crate::sniper::{fetch_youtube_entry_metadata, pick_stream_url_from_entry, TranscriptLine};
 use crate::MediaCandidate;
 use anyhow::Result;
 use serde_json::Value;
@@ -112,7 +111,11 @@ pub fn pick_best_window_from_metadata(
 
     let max_start = (duration_s - eff_slice).max(0.0);
     let raw_start = (best_center - eff_slice * 0.35).clamp(0.0, max_start);
-    let start_s = if intro_guard > 0.0 && raw_start < intro_guard && max_start >= intro_guard && best_center >= intro_guard {
+    let start_s = if intro_guard > 0.0
+        && raw_start < intro_guard
+        && max_start >= intro_guard
+        && best_center >= intro_guard
+    {
         intro_guard.min(max_start)
     } else {
         raw_start
@@ -132,55 +135,233 @@ fn gpu_worker_paths() -> Option<(PathBuf, PathBuf)> {
     let script = env::var("CINECORE_ANALYZER")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("workers").join("deep_analyze.py"));
-    if py.is_file() && script.is_file() {
+    if (py.is_file() || py == PathBuf::from("python") || py == PathBuf::from("python3"))
+        && script.is_file()
+    {
         Some((py, script))
     } else {
         None
     }
 }
 
-/// Probe up to 3 non-intro timestamps (`22%`, `50%`, `75%`) in RAM with SigLIP2 and pick cleanest match.
-pub fn pick_best_stream_offset_in_ram(stream_url: &str, duration_s: f64, query: &str, slice_dur_s: f64) -> f64 {
-    if duration_s <= slice_dur_s + 2.0 {
-        return 0.3;
+/// Search a bounded set of actual intervals. Transcript hits are proposals,
+/// never proof that the requested object is visible.
+fn starts(duration: f64, length: f64, hint: Option<f64>) -> Vec<f64> {
+    let last = (duration - length).max(0.0);
+    let mut out = Vec::new();
+    for t in hint
+        .into_iter()
+        .chain([0., 0.25 * last, 0.5 * last, 0.75 * last, last])
+    {
+        let t = t.clamp(0., last);
+        if out.iter().all(|x: &f64| (*x - t).abs() >= 0.5) {
+            out.push(t);
+        }
     }
-    let ratios = if duration_s > 45.0 { [0.22, 0.50, 0.75] } else { [0.15, 0.45, 0.75] };
-    let max_start = (duration_s - slice_dur_s).max(0.0);
-    let cfg = RamProbeConfig::default();
-    let Some((py, script)) = gpu_worker_paths() else {
-        return (duration_s * 0.25).clamp(2.0, max_start.max(2.0));
-    };
+    out
+}
 
-    let mut best_start = (duration_s * 0.22).clamp(2.0, max_start.max(2.0));
-    let mut best_score = f64::NEG_INFINITY;
-    for r in ratios {
-        let cand_s = (duration_s * r).clamp(1.0, max_start.max(1.0));
-        if let Ok(frames) = sample_keyframes_rgb384_in_ram(stream_url, (cand_s + slice_dur_s * 0.5).min(duration_s), 1) {
-            if let Ok(mut meta) = probe_stream_metadata_in_ram(stream_url, &cfg) {
-                meta.frames_rgb384 = frames;
-                meta.url = format!("{stream_url}#t={cand_s:.1}");
-                if let Ok(verdicts) = filter_ram_frames_with_gpu(&[meta], query, query, &py, &script) {
-                    if let Some(v) = verdicts.first() {
-                        if v.pass && v.combined_score > best_score {
-                            best_score = v.combined_score;
-                            best_start = cand_s;
-                        }
-                    }
+fn window_score(samples: [Option<f64>; 3], transcript_hit: bool) -> Option<f64> {
+    let pair = samples
+        .windows(2)
+        .filter_map(|p| Some(p[0]?.min(p[1]?)))
+        .max_by(f64::total_cmp)?;
+    if pair < 0.085 {
+        return None;
+    }
+    let mean = samples.into_iter().flatten().sum::<f64>() / 3.;
+    Some(0.7 * pair + 0.3 * mean + if transcript_hit { 0.008 } else { 0. })
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Selection {
+    pub line: Option<String>,
+    pub dialogue: bool,
+    pub duration_ms: u64,
+}
+impl Selection {
+    pub fn from_node(n: &cinecore_ir::StoryNode) -> Self {
+        Self {
+            line: n.requested_line().map(str::to_owned),
+            dialogue: n.tier == cinecore_ir::BeatTier::Quote,
+            duration_ms: n.duration_ms(),
+        }
+    }
+    pub fn key(&self) -> String {
+        stable_id("seek", &serde_json::to_string(self).unwrap_or_default())
+    }
+}
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Pick {
+    pub start: f64,
+    pub end: f64,
+    pub score: f64,
+    pub caption: bool,
+    pub focus_start: f64,
+    pub focus_end: f64,
+}
+
+impl Pick {
+    // A caption may break a near tie, never override a large visual mismatch.
+    pub(crate) fn rank(self)->f64{self.score+if self.caption{0.012}else{0.}}
+}
+
+#[test]
+fn editorial_caption_only_breaks_close_ties(){
+    let raw=Pick{start:0.,end:10.,score:0.16,caption:false,focus_start:0.,focus_end:2.};
+    assert!(raw.rank()>Pick{score:0.09,caption:true,..raw}.rank());
+    assert!(raw.rank()<Pick{score:0.155,caption:true,..raw}.rank());
+}
+
+// Locate complete utterances, never substrings inside a negation. The local
+// transcript must still validate the final cut, including neighboring speech.
+fn line_anchors(lines: &[TranscriptLine], target: &str, len: f64, duration: f64) -> Vec<f64> {
+    let mut hits = Vec::new();
+    for (i, first) in lines.iter().enumerate() {
+        if !first.start_s.is_finite() || first.start_s < 0. || first.start_s >= duration {
+            continue;
+        }
+        let mut text = String::new();
+        for line in lines.iter().skip(i).take(8) {
+            if line.start_s < first.start_s || line.start_s - first.start_s >= len - 0.5 {
+                break;
+            }
+            text.push(' ');
+            text.push_str(&line.text);
+            if cinecore_ir::same_label(&text, target) {
+                let s = (first.start_s - 0.5).max(0.);
+                if !hits.contains(&s) {
+                    hits.push(s);
                 }
+                break;
+            }
+        }
+        if hits.len() == 5 {
+            break;
+        }
+    }
+    hits
+}
+
+fn verified_window(
+    stream: &str,
+    duration: f64,
+    query: &str,
+    length: f64,
+    hint: Option<f64>,
+    lines: &[TranscriptLine],
+    intent: &Selection,
+) -> Option<Pick> {
+    let (py, script) = gpu_worker_paths()?;
+    let meta = probe_stream_metadata_in_ram(stream, &RamProbeConfig::default()).ok()?;
+    if !meta.physics_pass || query.trim().is_empty() {
+        return None;
+    }
+    let dur = if duration > 0.0 {
+        duration.min(meta.duration_s)
+    } else {
+        meta.duration_s
+    };
+    let need = intent.duration_ms as f64 / 1000.;
+    let len = length.max(need + 2.).min(dur).min(90.);
+    if len < 1.0 || len < need {
+        return None;
+    }
+    let exact = intent
+        .line
+        .as_deref()
+        .map(|t| line_anchors(lines, t, len, dur))
+        .unwrap_or_default();
+    let windows = if exact.is_empty() {
+        starts(dur, len, hint)
+    } else {
+        exact.clone()
+    };
+    let focus_range = |start: f64| {
+        if need <= 0. {
+            return (start, start + len);
+        }
+        if !exact.is_empty() {
+            return (start, (start + need + 0.5).min(dur));
+        }
+        let center = if hint.is_some_and(|t| (t - start).abs() < 0.5) {
+            0.35
+        } else {
+            0.5
+        };
+        let offset = (center * len - need / 2.).clamp(0., len - need);
+        (start + offset, start + offset + need)
+    };
+    let mut batch = Vec::new();
+    let mut positions = Vec::new();
+    for (i, &start) in windows.iter().enumerate() {
+        let (lo, hi) = focus_range(start);
+        if hi - lo < need {
+            continue;
+        }
+        for (j, r) in [0.2, 0.5, 0.8].into_iter().enumerate() {
+            if let Ok(frames) = crate::ram_probe::sample_at_seconds(stream, &[lo + (hi - lo) * r]) {
+                let mut row = meta.clone();
+                row.url = format!("window-{i}-{j}");
+                row.frames_rgb384 = frames;
+                batch.push(row);
+                positions.push((i, j));
             }
         }
     }
-    best_start
+    let results = filter_ram_frames_with_gpu(&batch, query, query, &py, &script).ok()?;
+    let mut scores = vec![[None; 3]; windows.len()];
+    for ((i, j), v) in positions.into_iter().zip(results) {
+        if v.pass && v.cue_sim.is_finite() {
+            scores[i][j] = Some(v.cue_sim);
+        }
+    }
+    windows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, start)| {
+            let anchored = hint.is_some_and(|t| (t - start).abs() < 0.5);
+            let score = window_score(scores[i], anchored)?;
+            let (focus_start, focus_end) = focus_range(start);
+            let start = start.min(dur - len);
+            Some(Pick {
+                start,
+                end: start + len,
+                score,
+                caption: !exact.is_empty(),
+                focus_start,
+                focus_end,
+            })
+        })
+        .max_by(|a, b| a.score.total_cmp(&b.score))
 }
 
-/// Smart Seek for YouTube: transcript/chapters first (0 MB video), then distributed RAM probe, never blind 15..27s!
-pub fn find_best_youtube_window_s(url: &str, query: &str, slice_dur_s: f64) -> Option<(f64, f64, String)> {
+pub fn find_best_youtube_window_s(
+    url: &str,
+    query: &str,
+    slice_dur_s: f64,
+) -> Option<(f64, f64, String)> {
+    youtube_pick(url, query, slice_dur_s, &Selection::default())
+        .map(|p| (p.start, p.end, format!("visual_support={:.4}", p.score)))
+}
+
+fn youtube_pick(url: &str, query: &str, slice_dur_s: f64, intent: &Selection) -> Option<Pick> {
     let entry = fetch_youtube_entry_metadata(url).ok()?;
-    let duration_s = entry.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let duration_s = entry
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     if duration_s < 4.0 {
         return None;
     }
-    let transcripts = fetch_transcript_from_entry(&entry);
+    let prefer_vi = intent
+        .line
+        .as_deref()
+        .unwrap_or(query)
+        .chars()
+        .any(|c| matches!(c, 'đ' | 'Đ' | 'ạ'..='ỹ' | 'ơ' | 'ư' | 'ă'));
+    let transcripts = crate::sniper::seek_transcript(&entry, prefer_vi);
     let chapters: Vec<(f64, String)> = entry
         .get("chapters")
         .and_then(|c| c.as_array())
@@ -195,37 +376,128 @@ pub fn find_best_youtube_window_s(url: &str, query: &str, slice_dur_s: f64) -> O
         })
         .unwrap_or_default();
 
-    if let Some(hit) = pick_best_window_from_metadata(duration_s, &transcripts, &chapters, query, slice_dur_s) {
-        return Some(hit);
+    let hint =
+        pick_best_window_from_metadata(duration_s, &transcripts, &chapters, query, slice_dur_s)
+            .map(|v| v.0);
+    let stream = pick_stream_url_from_entry(&entry)?;
+    let mut p = verified_window(
+        &stream,
+        duration_s,
+        query,
+        slice_dur_s,
+        hint,
+        &transcripts,
+        intent,
+    )?;
+    if intent.dialogue {
+        let audio = entry
+            .get("formats")?
+            .as_array()?
+            .iter()
+            .filter(|f| {
+                f["acodec"].as_str().is_some_and(|v| v != "none")
+                    && f["url"].as_str().is_some_and(|s| s.starts_with("https://"))
+            })
+            .min_by_key(|f| {
+                (
+                    f["vcodec"].as_str() != Some("none"),
+                    f["abr"].as_f64().unwrap_or(128.) as u32,
+                )
+            })?;
+        p.score += audibility(audio["url"].as_str()?, p)?;
     }
-
-    let eff_slice = slice_dur_s.clamp(4.0, 20.0).min(duration_s);
-    if let Some(stream) = pick_stream_url_from_entry(&entry) {
-        let start_s = pick_best_stream_offset_in_ram(&stream, duration_s, query, eff_slice);
-        return Some((start_s, (start_s + eff_slice).min(duration_s), "ram_probe_seek".into()));
-    }
-
-    let max_start = (duration_s - eff_slice).max(0.0);
-    let start_s = if duration_s > 45.0 { (duration_s * 0.25).min(max_start) } else { 2.0f64.min(max_start) };
-    Some((start_s, (start_s + eff_slice).min(duration_s), "non_intro_midpoint".into()))
+    Some(p)
 }
 
-pub fn select_direct_stream_offset_s(stream_url: &str, query: &str, provider: &str, slice_dur_s: f64) -> (f64, f64) {
-    if provider == "mixkit_video" || stream_url.contains("assets.mixkit.co") {
-        return (0.3, 10.0);
+// A bounded local level check only. Energy never certifies dialogue or speaker identity.
+fn audibility(url: &str, p: Pick) -> Option<f64> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-rw_timeout",
+        "6000000",
+        "-ss",
+        &format!("{:.3}", p.focus_start),
+        "-i",
+        url,
+        "-t",
+        &format!("{:.3}", p.focus_end - p.focus_start),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "8000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]);
+    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(15)).ok()?;
+    if !out.status.success()
+        || out.stdout.len() < 3200
+        || (out.stdout.len() as f64) < (p.focus_end - p.focus_start) * 14400.
+    {
+        return None;
     }
-    if let Ok(meta) = probe_stream_metadata_in_ram(stream_url, &RamProbeConfig::default()) {
-        if meta.duration_s > 36.0 {
-            let st = pick_best_stream_offset_in_ram(stream_url, meta.duration_s, query, slice_dur_s);
-            return (st, slice_dur_s);
+    let mut peak_count = 0;
+    let mut sum = 0.;
+    for pair in out.stdout.chunks_exact(2) {
+        let v = i16::from_le_bytes([pair[0], pair[1]]) as f64 / 32768.;
+        sum += v * v;
+        if v.abs() > 0.999 {
+            peak_count += 1;
         }
     }
-    (2.0, slice_dur_s)
+    let count = (out.stdout.len() / 2) as f64;
+    if (sum / count).sqrt() < 0.0018 {
+        return None;
+    }
+    Some(if peak_count as f64 / count > 0.01 {
+        -0.012
+    } else {
+        0.
+    })
+}
+
+pub(crate) fn inspect(c: &MediaCandidate, s: &Selection) -> Option<Pick> {
+    if c.media_url.contains("youtube.com") || c.media_url.contains("youtu.be") {
+        youtube_pick(&c.media_url, &c.query, 14., s)
+    } else if crate::is_direct_video_url(&c.media_url) {
+        let mut p = verified_window(&c.media_url, 0., &c.query, 12., None, &[], s)?;
+        if s.dialogue {
+            p.score += audibility(&c.media_url, p)?;
+        }
+        Some(p)
+    } else {
+        None
+    }
+}
+
+pub fn select_direct_stream_offset_s(
+    stream_url: &str,
+    query: &str,
+    _provider: &str,
+    slice_dur_s: f64,
+) -> Option<(f64, f64)> {
+    verified_window(
+        stream_url,
+        0.,
+        query,
+        slice_dur_s,
+        None,
+        &[],
+        &Selection::default(),
+    )
+    .map(|p| (p.start, p.end - p.start))
 }
 
 /// Optional In-RAM verification for direct video streams prior to downloading slices.
 pub fn verify_candidate_in_ram(cand: &MediaCandidate, query: &str) -> bool {
-    if cand.kind != "video" || cand.media_url.contains("youtube.com") || cand.media_url.contains("youtu.be") {
+    if cand.kind != "video"
+        || cand.media_url.contains("youtube.com")
+        || cand.media_url.contains("youtu.be")
+    {
         return true;
     }
     let cfg = RamProbeConfig::default();
@@ -247,7 +519,12 @@ pub fn verify_candidate_in_ram(cand: &MediaCandidate, query: &str) -> bool {
 
 /// Run InsightFace verification when `reference_faces/<entity>` exists (for both photos AND extracted video mid-frames).
 /// Returns `None` if no reference gallery exists or face_verify is unavailable; `Some(true/false)` otherwise.
-pub fn verify_face_if_gallery_exists(media_path: &Path, is_video: bool, entity: &str, phase: &str) -> Option<bool> {
+pub fn verify_face_if_gallery_exists(
+    media_path: &Path,
+    is_video: bool,
+    entity: &str,
+    phase: &str,
+) -> Option<bool> {
     let slug = entity_slug(entity);
     if slug.is_empty() {
         return None;
@@ -261,7 +538,11 @@ pub fn verify_face_if_gallery_exists(media_path: &Path, is_video: bool, entity: 
         _ => "",
     };
     let folder = ref_root.join(&slug);
-    let wanted = if !era.is_empty() && folder.join(era).is_dir() { folder.join(era) } else { folder };
+    let wanted = if !era.is_empty() && folder.join(era).is_dir() {
+        folder.join(era)
+    } else {
+        folder
+    };
     if !wanted.is_dir() {
         return None;
     }
@@ -276,14 +557,29 @@ pub fn verify_face_if_gallery_exists(media_path: &Path, is_video: bool, entity: 
 
     let mut temp_frame: Option<PathBuf> = None;
     let image_target = if is_video {
-        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let uniq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let fp = env::temp_dir().join(format!("cc_face_{uniq}.jpg"));
         let mut ff = Command::new("ffmpeg");
-        ff.args(["-hide_banner", "-loglevel", "error", "-y", "-ss", "2.0", "-i"])
-            .arg(media_path)
-            .args(["-frames:v", "1", "-q:v", "2"])
-            .arg(&fp);
-        if run_command_with_timeout(&mut ff, Duration::from_secs(10)).ok().is_some_and(|o| o.status.success()) && fp.is_file() {
+        ff.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            "2.0",
+            "-i",
+        ])
+        .arg(media_path)
+        .args(["-frames:v", "1", "-q:v", "2"])
+        .arg(&fp);
+        if run_command_with_timeout(&mut ff, Duration::from_secs(10))
+            .ok()
+            .is_some_and(|o| o.status.success())
+            && fp.is_file()
+        {
             temp_frame = Some(fp.clone());
             fp
         } else {
@@ -313,7 +609,12 @@ pub fn verify_face_if_gallery_exists(media_path: &Path, is_video: bool, entity: 
 }
 
 /// Convert `workers/web_extract.py` output JSON (`images[]`) into clean `MediaCandidate` entries with paragraph context.
-pub fn load_article_index_candidates(article_json: &Path, query: &str, scope: &str, phase: &str) -> Result<Vec<MediaCandidate>> {
+pub fn load_article_index_candidates(
+    article_json: &Path,
+    query: &str,
+    scope: &str,
+    phase: &str,
+) -> Result<Vec<MediaCandidate>> {
     let raw = fs::read_to_string(article_json)?;
     let val: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
     let q_tokens = unicode_tokens(query);
@@ -322,19 +623,32 @@ pub fn load_article_index_candidates(article_json: &Path, query: &str, scope: &s
         return Ok(out);
     };
     for item in arr {
-        let url = item.get("hd_url").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let url = item
+            .get("hd_url")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim();
         if url.is_empty() || !is_clean_media_url(url) {
             continue;
         }
         let page_url = item.get("page_url").and_then(|x| x.as_str()).unwrap_or("");
         let title = item.get("title").and_then(|x| x.as_str()).unwrap_or("");
-        let ctx = item.get("context_text").and_then(|x| x.as_str()).unwrap_or("");
-        let overlap = unicode_tokens(&format!("{title} {ctx}")).intersection(&q_tokens).count() as f64;
+        let ctx = item
+            .get("context_text")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let overlap = unicode_tokens(&format!("{title} {ctx}"))
+            .intersection(&q_tokens)
+            .count() as f64;
         out.push(MediaCandidate {
             candidate_id: stable_id("art", url),
             query: query.to_string(),
             scope: scope.to_string(),
-            phase: if phase.is_empty() { "now".into() } else { phase.to_string() },
+            phase: if phase.is_empty() {
+                "now".into()
+            } else {
+                phase.to_string()
+            },
             provider: "web_extract_article".into(),
             domain: extract_domain(page_url),
             kind: "photo".into(),
@@ -368,7 +682,12 @@ pub fn is_direct_range_eligible_url(url: &str) -> bool {
 }
 
 /// Fast HTTP 206 Range `moov`/`sidx` byte-range slice via `workers/media_range.py` (never falls back to full download).
-pub fn try_http_range_sidx_slice(url: &str, start_s: f64, end_s: f64, out_mp4: &Path) -> Option<PathBuf> {
+pub fn try_http_range_sidx_slice(
+    url: &str,
+    start_s: f64,
+    end_s: f64,
+    out_mp4: &Path,
+) -> Option<PathBuf> {
     if !is_direct_range_eligible_url(url) || end_s <= start_s || end_s - start_s > 30.0 {
         return None;
     }
@@ -410,26 +729,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editorial_anchors_reject_negation_and_keep_late_captions() {
+        let lines = vec![
+            TranscriptLine {
+                start_s: 1.,
+                text: "Tôi không đi".into(),
+            },
+            TranscriptLine {
+                start_s: 901.,
+                text: "Tôi".into(),
+            },
+            TranscriptLine {
+                start_s: 902.,
+                text: "đi!".into(),
+            },
+        ];
+        assert_eq!(line_anchors(&lines, "Tôi đi", 12., 904.), vec![900.5]);
+    }
+
+    #[test]
+    fn editorial_metadata_cannot_override_unrelated_images() {
+        assert_eq!(starts(6., 12., None), [0.]);
+        assert_eq!(starts(100., 12., Some(46.)), [46., 0., 22., 44., 66., 88.]);
+        assert_eq!(
+            window_score([Some(0.01), Some(0.7), Some(0.01)], true),
+            None
+        );
+        assert_eq!(window_score([Some(0.2), None, Some(0.2)], true), None);
+        assert!(window_score([Some(0.16), Some(0.17), None], false).is_some());
+    }
+
+    #[test]
     fn unicode_smart_seek_matches_vietnamese_and_skips_intro() {
         let lines = vec![
-            TranscriptLine { start_s: 3.0, text: "Chào mừng các bạn quay lại kênh".into() },
-            TranscriptLine { start_s: 78.5, text: "Tín hiệu radar cuối cùng của chuyến bay MH370 biến mất lúc nửa đêm".into() },
-            TranscriptLine { start_s: 140.0, text: "Kết thúc video hôm nay".into() },
+            TranscriptLine {
+                start_s: 3.0,
+                text: "Chào mừng các bạn quay lại kênh".into(),
+            },
+            TranscriptLine {
+                start_s: 78.5,
+                text: "Tín hiệu radar cuối cùng của chuyến bay MH370 biến mất lúc nửa đêm".into(),
+            },
+            TranscriptLine {
+                start_s: 140.0,
+                text: "Kết thúc video hôm nay".into(),
+            },
         ];
-        let win = pick_best_window_from_metadata(200.0, &lines, &[], "Tín hiệu radar chuyến bay MH370", 14.0).unwrap();
+        let win = pick_best_window_from_metadata(
+            200.0,
+            &lines,
+            &[],
+            "Tín hiệu radar chuyến bay MH370",
+            14.0,
+        )
+        .unwrap();
         assert!(win.0 >= 68.0 && win.0 <= 80.0, "got window {:?}", win);
         assert!(win.2.contains("transcript_match"));
     }
 
     #[test]
     fn gallery_absent_returns_none_without_error() {
-        assert_eq!(verify_face_if_gallery_exists(Path::new("nonexistent.jpg"), false, "Người Lạ Không Có Gallery", "now"), None);
+        assert_eq!(
+            verify_face_if_gallery_exists(
+                Path::new("nonexistent.jpg"),
+                false,
+                "Người Lạ Không Có Gallery",
+                "now"
+            ),
+            None
+        );
     }
 
     #[test]
     fn direct_range_url_eligibility_filters_youtube_and_hls() {
-        assert!(is_direct_range_eligible_url("https://archive.org/download/clip/demo.mp4"));
-        assert!(!is_direct_range_eligible_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
-        assert!(!is_direct_range_eligible_url("https://cdn.example.com/live/master.m3u8"));
+        assert!(is_direct_range_eligible_url(
+            "https://archive.org/download/clip/demo.mp4"
+        ));
+        assert!(!is_direct_range_eligible_url(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(!is_direct_range_eligible_url(
+            "https://cdn.example.com/live/master.m3u8"
+        ));
     }
 }

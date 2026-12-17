@@ -18,8 +18,9 @@ import torch
 import torch.nn.functional as F
 import urllib.request
 
-from .motion_physics import _detect_subject_center_and_gaze, _load_face_cascade, _load_profile_and_hog, _read_wav_as_float32, analyze_micro_editing_signals, compute_flat_banner_ratio, compute_optical_flow_direction, compute_phash, compute_visual_cinematography, detect_burned_subs_and_pip, detect_letterbox_and_corner_bug, estimate_shot_size, extract_audio_tags_in_ram, sample_stream_window_in_ram, save_three_frame_strip
+from .motion_physics import speech_face_risk, _detect_subject_center_and_gaze, _load_face_cascade, _load_profile_and_hog, _read_wav_as_float32, analyze_micro_editing_signals, analyze_safe_crop, compute_flat_banner_ratio, compute_optical_flow_direction, compute_phash, compute_visual_cinematography, detect_letterbox_and_corner_bug, estimate_shot_size, timed_audio_evidence, sample_stream_window_in_ram, save_three_frame_strip
 from .vision_embed import run_5d_scene_card_probes
+from .visual_samples import pack_samples, source_offset_ms, reaction_offsets
 from .topic_gate import apply_semantic_topic_gate
 
 def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: str, no_whisper: bool, topic: str = "") -> None:
@@ -89,7 +90,10 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             continue
         if has_sidecar_srt.get(a["uri"], False):
             continue
-        segs = source_segments.get(a["uri"], [])
+        if a["uri"] not in source_segments:
+            continue
+        segs = source_segments[a["uri"]]
+        a["dialogue_spans"] = []
         s_ms, e_ms = int(a.get("start_ms", 0)), int(a.get("end_ms", 0))
         dur = max(1, e_ms - s_ms)
         overlap_ms = 0
@@ -99,6 +103,8 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             if ov > 0:
                 overlap_ms += ov
                 texts.append(txt)
+                a["dialogue_spans"].append(dict(text=txt, start_ms=max(ts, s_ms)-s_ms,
+                                                end_ms=min(te, e_ms)-s_ms, partial=ts < s_ms or te > e_ms))
         a["transcript"] = " ".join(texts).strip()
         a["has_lip_flap"] = (overlap_ms / float(dur)) >= 0.35
         apcm = source_audio_rms.get(a["uri"])
@@ -115,6 +121,10 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
     for idx, a in enumerate(atoms):
         by_uri[a["uri"]].append(idx)
 
+    measured_offsets: dict[int, list[int | None]] = {}
+    for atom in atoms:
+        atom.pop("story_samples", None)
+        atom.pop("visual_samples", None)
     sampled_pil_groups: list[list[Image.Image]] = [[] for _ in range(len(atoms))]
     peak_frame_rel_idx: dict[int, int] = {}
     sprite_cache: dict[str, np.ndarray] = {}
@@ -189,16 +199,23 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
                 a["action_curve"] = micro["action_curve"]
                 a["shot_size"] = estimate_shot_size(mid_frm, face_cascade, profile_cascade, hog_person)
                 a["phash"] = compute_phash(mid_frm)
-                lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
-                has_subs, has_pip = detect_burned_subs_and_pip(frames_bgr, face_cascade)
-                a["letterbox_ratio"] = lb_ratio
-                a["has_corner_bug"] = has_bug
-                a["has_burned_subs"] = has_subs
-                a["has_streamer_pip"] = has_pip
-                a["crop_zoom"] = c_zoom
+                safe = analyze_safe_crop(frames_bgr, face_cascade, focal_xy=micro.get("eye_start"))
+                a["letterbox_ratio"] = safe["letterbox_ratio"]
+                a["has_corner_bug"] = safe["has_corner_bug"]
+                a["has_burned_subs"] = safe["has_burned_subs"]
+                a["has_streamer_pip"] = safe["has_streamer_pip"]
+                a["crop_zoom"] = safe["crop_zoom"]
+                a["crop_offset_x"] = safe["crop_offset_x"]
+                a["crop_offset_y"] = safe["crop_offset_y"]
+                a["overlay_cropped_out"] = safe["overlay_cropped_out"]
                 flat_ratio = compute_flat_banner_ratio(mid_frm)
                 a["flat_banner_ratio"] = round(flat_ratio, 4)
-                a["clean"] = bool(a.get("clean", True)) and (0.06 <= luma <= 0.94) and (flat_ratio < 0.86)
+                starlit_space = luma >= 0.025 and (
+                    int(mid_frm.max()) >= 140
+                    or float(cv2.Laplacian(cv2.cvtColor(mid_frm, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) >= 20.0
+                )
+                luma_ok = (0.06 <= luma <= 0.94) or (starlit_space and luma <= 0.94)
+                a["clean"] = bool(a.get("clean", True)) and luma_ok and (flat_ratio < 0.86 or starlit_space)
                 a["has_lip_flap"] = (a["shot_size"] == "CU") and bool(str(a.get("transcript", "")).strip())
                 thumb_p = thumbs_dir / f"{a['atom_id']}.jpg"
                 cv2.imwrite(str(thumb_p), cv2.resize(mid_frm, (320, 180), interpolation=cv2.INTER_CUBIC))
@@ -256,14 +273,20 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
         for idx in idxs:
             a = atoms[idx]
             s_ms, e_ms = int(a.get("start_ms", 0)), int(a.get("end_ms", 0))
-            span = max(300, e_ms - s_ms)
+            span = max(1, e_ms - s_ms)
             # 1.0 fps Tier-1 coverage on 5s atoms (5 frames: 10%, 30%, 50%, 70%, 90%)
             pts = [s_ms + int(span * f) for f in (0.10, 0.30, 0.50, 0.70, 0.90)]
             frames_bgr: list[np.ndarray] = []
+            measured_offsets[idx] = []
             for t_ms in pts:
-                cap.set(cv2.CAP_PROP_POS_MSEC, float(t_ms))
+                if not cap.set(cv2.CAP_PROP_POS_MSEC, float(t_ms)):
+                    continue
                 ok, frm = cap.read()
                 if ok and frm is not None:
+                    actual = cap.get(cv2.CAP_PROP_POS_MSEC)
+                    if np.isfinite(actual) and actual > 0 and not s_ms <= actual < e_ms:
+                        continue
+                    measured_offsets[idx].append(source_offset_ms(actual, t_ms, s_ms, e_ms, fps))
                     frames_bgr.append(frm)
             if not frames_bgr:
                 a["clean"] = False
@@ -294,36 +317,72 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             a["action_curve"] = micro["action_curve"]
             a["shot_size"] = estimate_shot_size(mid_frm, face_cascade, profile_cascade, hog_person)
             a["phash"] = compute_phash(mid_frm)
-            lb_ratio, has_bug, c_zoom = detect_letterbox_and_corner_bug(frames_bgr)
-            has_subs, has_pip = detect_burned_subs_and_pip(frames_bgr, face_cascade)
-            a["letterbox_ratio"] = lb_ratio
-            a["has_corner_bug"] = has_bug
-            a["has_burned_subs"] = has_subs
-            a["has_streamer_pip"] = has_pip
-            a["crop_zoom"] = c_zoom
-            in_tail_endscreen = (s_ms > total_dur_ms * 0.86)
+            safe = analyze_safe_crop(frames_bgr, face_cascade, focal_xy=micro.get("eye_start"))
+            a["letterbox_ratio"] = safe["letterbox_ratio"]
+            a["has_corner_bug"] = safe["has_corner_bug"]
+            a["has_burned_subs"] = safe["has_burned_subs"]
+            a["has_streamer_pip"] = safe["has_streamer_pip"]
+            a["crop_zoom"] = safe["crop_zoom"]
+            a["crop_offset_x"] = safe["crop_offset_x"]
+            a["crop_offset_y"] = safe["crop_offset_y"]
+            a["overlay_cropped_out"] = safe["overlay_cropped_out"]
+            if a.get("has_lip_flap"):
+                # Preserve the spoken soundtrack regardless of visible face detection.
+                a["has_lip_flap"] = speech_face_risk(frames_bgr, face_cascade, profile_cascade)
+                if not a["has_lip_flap"]:
+                    a.setdefault("audio_tags", []).append("speech_without_detected_face")
             flat_ratio = compute_flat_banner_ratio(mid_frm)
             a["flat_banner_ratio"] = round(flat_ratio, 4)
-            a["clean"] = (0.06 <= luma <= 0.94) and (not in_tail_endscreen) and (flat_ratio < 0.86)
+            starlit_space = luma >= 0.025 and (
+                int(mid_frm.max()) >= 140
+                or float(cv2.Laplacian(cv2.cvtColor(mid_frm, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()) >= 20.0
+            )
+            luma_ok = (0.06 <= luma <= 0.94) or (starlit_space and luma <= 0.94)
+            a["clean"] = luma_ok and (flat_ratio < 0.86 or starlit_space)
 
             thumb_p = thumbs_dir / f"{a['atom_id']}.jpg"
             cv2.imwrite(str(thumb_p), cv2.resize(mid_frm, (320, 180)))
             a["thumb_path"] = str(thumb_p)
             a["filmstrip_path"] = save_three_frame_strip(frames_bgr, thumbs_dir / f"{a['atom_id']}_strip.jpg", peak_idx)
 
-            sampled_pil_groups[idx] = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in frames_bgr]
+            group = [Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in frames_bgr]
+            # Keep physical measurements on the original grid. Only densify local
+            # semantic observations, preserving the original motion peak by identity.
+            offsets = measured_offsets[idx]
+            extras = reaction_offsets(offsets, a["shot_size"]) if a["clean"] else []
+            if extras and all(t is not None for t in offsets) and offsets == sorted(set(offsets)):
+                peak_time = offsets[peak_idx]
+                by_time = dict(zip(offsets, group))
+                for rel in extras:
+                    if not cap.set(cv2.CAP_PROP_POS_MSEC, float(s_ms + rel)):
+                        continue
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        continue
+                    t = source_offset_ms(cap.get(cv2.CAP_PROP_POS_MSEC), s_ms + rel, s_ms, e_ms, fps)
+                    if t is not None and t not in by_time:
+                        probe = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                        probe.thumbnail((768, 768))
+                        by_time[t] = probe
+                measured_offsets[idx] = sorted(by_time)
+                peak_frame_rel_idx[idx] = measured_offsets[idx].index(peak_time)
+                group = [by_time[t] for t in measured_offsets[idx]]
+            sampled_pil_groups[idx] = group
         cap.release()
 
         # In-RAM acoustic event tagging per shot window
         windows_ms = [(int(atoms[idx].get("start_ms", 0)), int(atoms[idx].get("end_ms", 0))) for idx in idxs]
         pcm_cached = source_audio_rms.get(uri)
-        a_tags_list = extract_audio_tags_in_ram(str(p), windows_ms, pcm_16k=pcm_cached)
-        for idx, atags in zip(idxs, a_tags_list):
-            if atoms[idx].get("has_lip_flap") and "dialogue_active" not in atags:
+        a_tags_list, spans = timed_audio_evidence(str(p), windows_ms, pcm_16k=pcm_cached)
+        for idx, atags, measured in zip(idxs, a_tags_list, spans):
+            atoms[idx]["audio_spans"] = measured
+            if "speech_without_detected_face" in atoms[idx].get("audio_tags", []):
+                atags = ["speech_without_detected_face", *atags]
+            if (atoms[idx].get("has_lip_flap") or "speech_without_detected_face" in atags) and "dialogue_active" not in atags:
                 atags = ["dialogue_active"] + atags
             atoms[idx]["audio_tags"] = atags[:4]
 
-    # Stage 3: SigLIP2-So400m temporal mean-pooled embeddings across all 3 frames per shot
+    # Stage 3: keep both a search vector and time-local evidence from the same inference.
     processor = AutoProcessor.from_pretrained(model_id, local_files_only=True)
     dtype = torch.float16 if device == "cuda" else torch.float32
     model = AutoModel.from_pretrained(model_id, local_files_only=True, torch_dtype=dtype).to(device).eval()
@@ -388,6 +447,10 @@ def analyze_atoms(atoms_path: Path, out_path: Path, thumbs_dir: Path, model_id: 
             else:
                 pooled = F.normalize(mat[s_i:e_i].mean(dim=0, keepdim=True), p=2, dim=-1).squeeze(0)
             atoms[idx]["embedding"] = [round(float(x), 6) for x in pooled.tolist()]
+            if idx in measured_offsets:
+                samples = pack_samples(measured_offsets[idx], mat[s_i:e_i].tolist())
+                if samples:
+                    atoms[idx]["visual_samples"] = samples
             bad_sim = float((pooled @ bf.T).max())
             good_sim = float((pooled @ gf.T).max())
             diff = bad_sim - good_sim
@@ -737,15 +800,18 @@ def enrich_deep_mode(
     by_uri: dict[str, list[int]] = defaultdict(list)
     for idx, a in enumerate(atoms):
         if a.get("clean", True) and a.get("kind") == "video" and a.get("uri") and Path(a["uri"]).is_file():
-            if not a.get("audio_tags"):
+            if not a.get("audio_spans") and not a.get("audio_tags"):
                 by_uri[a["uri"]].append(idx)
 
     audio_tagged = 0
     for uri, idxs in by_uri.items():
         windows = [(int(atoms[i].get("start_ms", 0)), int(atoms[i].get("end_ms", 0))) for i in idxs]
-        tags_list = extract_audio_tags_in_ram(uri, windows)
-        for i, atags in zip(idxs, tags_list):
-            if atoms[i].get("has_lip_flap") and "dialogue_active" not in atags:
+        tags_list, spans = timed_audio_evidence(uri, windows)
+        for i, atags, measured in zip(idxs, tags_list, spans):
+            atoms[i]["audio_spans"] = measured
+            if "speech_without_detected_face" in atoms[i].get("audio_tags", []):
+                atags = ["speech_without_detected_face", *atags]
+            if (atoms[i].get("has_lip_flap") or "speech_without_detected_face" in atags) and "dialogue_active" not in atags:
                 atags = ["dialogue_active"] + atags
             atoms[i]["audio_tags"] = atags[:4]
             audio_tagged += 1

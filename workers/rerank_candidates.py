@@ -8,6 +8,10 @@ import os
 import re
 import urllib.request
 from pathlib import Path
+if __package__:
+    from .editorial_metadata import chosen_similarity, visual_request
+else:
+    from editorial_metadata import chosen_similarity, visual_request
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -18,11 +22,6 @@ def _load_font(size: int):
         except OSError:
             pass
     return ImageFont.load_default()
-
-
-def _parse_siglip(reason: str) -> float:
-    m = re.search(r"SigLIP=(-?\d+(?:\.\d+)?)", reason or "")
-    return float(m.group(1)) if m else 0.0
 
 
 def _select_target_beats(solved: dict, siglip_floor: float) -> list[dict]:
@@ -36,9 +35,10 @@ def _select_target_beats(solved: dict, siglip_floor: float) -> list[dict]:
         if not cands:
             continue
         chosen = sn.get("chosen_atom_id")
-        top_reason = next((c.get("reason", "") for c in cands if c.get("atom_id") == chosen), cands[0].get("reason", ""))
-        sim = _parse_siglip(top_reason)
-        is_target = bool(n.get("is_hook")) or n.get("tier") == "hero" or bool(sn.get("needs_refill")) or (chosen is None) or (sim < siglip_floor)
+        if n.get("tier") == "quote" or n.get("direction"):
+            continue
+        sim = chosen_similarity(sn)
+        is_target = bool(n.get("is_hook")) or n.get("tier") == "hero" or bool(sn.get("needs_refill")) or (chosen is None) or (sim is None or sim < siglip_floor)
         if not is_target:
             continue
         prev_narr = (nodes[idx - 1].get("node") or {}).get("narration", "") if idx > 0 else ""
@@ -49,7 +49,7 @@ def _select_target_beats(solved: dict, siglip_floor: float) -> list[dict]:
             "is_hook": bool(n.get("is_hook")),
             "sim": sim,
             "narration": n.get("narration", ""),
-            "visual_cue": n.get("visual_subtext") or n.get("visual_cue") or "",
+            "visual_cue": visual_request(n),
             "prev_narration": prev_narr,
             "next_narration": next_narr,
             "candidates": cands[:5],
@@ -83,7 +83,8 @@ def render_rerank_batches(solved: dict, vault: dict, out_dir: Path, siglip_floor
             bid = item["beat_id"]
             tag = "HOOK" if item["is_hook"] else item["tier"].upper()
             cue = (item["visual_cue"] or item["narration"])[:110]
-            hdr = f"Beat #{bid} [{tag} | SigLIP={item['sim']:.3f}] Voice: {item['narration'][:75]} | Cue: {cue}"
+            measured = "unmeasured" if item["sim"] is None else f'{item["sim"]:.3f}'
+            hdr = f"Beat #{bid} [{tag} | SigLIP={measured}] Voice: {item['narration'][:75]} | Cue: {cue}"
             draw.rectangle([6, y0, sheet_w - 6, y0 + row_hdr_h - 4], fill=(24, 34, 54))
             draw.text((12, y0 + 10), hdr[:155], fill=(248, 250, 252), font=font_hdr)
 

@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,14 +23,24 @@ def run(*args):
 
 
 def samples(t):
-    return round(t * SR / 1_000_000)
+    return (t * SR + 500_000) // 1_000_000
 
 
-def inspect(draft):
+def frames_at(t, fps):
+    # Match the Rust interchange exporters on exact half-frame boundaries.
+    return (t * fps + 500_000) // 1_000_000
+
+
+def inspect(draft, max_seconds=None):
     data = json.loads((draft / "draft_content.json").read_text(encoding="utf-8-sig"))
     total = data["duration"]
     if not isinstance(total, int) or not 0 < total <= 14_400_000_000:
         raise ValueError("A positive duration up to 4 hours is required")
+    limit = total
+    if max_seconds is not None:
+        if not math.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError("Expected a positive preview length")
+        limit = min(total, round(max_seconds * 1e6))
     materials = {
         item["id"]: item
         for key in ("videos", "audios")
@@ -61,19 +72,23 @@ def inspect(draft):
             gain = float(seg.get("volume", 1))
             if not math.isfinite(gain) or not 0 <= gain <= 32:
                 raise ValueError("Invalid audio gain")
-            item = (p, start, dur, source["start"], source["duration"])
             if channel == "V1":
                 if start != cursor:
                     raise ValueError(f"V1 gap or overlap at {cursor} us")
-                videos.append((*item, media.get("type") == "photo"))
                 cursor += dur
+            if start >= limit:
+                continue
+            length = min(dur, limit - start)
+            item = (p, start, length, source["start"], max(1, round(source["duration"] * length / dur)))
+            if channel == "V1":
+                videos.append((*item, media.get("type") == "photo"))
                 if not media.get("has_audio"):
                     continue
-            if gain > 0:
+            if gain > 0 and seg.get("visible", True):
                 audios.append((*item, gain))
     if cursor != total:
         raise ValueError("Missing end of V1")
-    return total, videos, audios
+    return limit, videos, audios
 
 
 def mix(total, audio, pcm):
@@ -123,12 +138,26 @@ def mix(total, audio, pcm):
         del output
 
 
-def render(draft, out, cli, height=720, fps=30, proxy=False):
-    if height % 2 or not 240 <= height <= 2160 or not 8 <= fps <= 60:
-        raise ValueError("Expected an even 240–2160 height and 8–60 fps")
-    if out.suffix.lower() != ".mp4" or out.exists():
+def hud_filter(node):
+    n = node["node"]
+    tag = re.sub(r"[^a-zA-Z0-9_.-]", "_", node.get("chosen_atom_id") or "none")[:28]
+    tier = re.sub(r"[^a-zA-Z]", "", n.get("tier", ""))[:12]
+    text = f'B{int(n["id"]):03d} | {tier} | {tag}'
+    font = r"fontfile='C\:/Windows/Fonts/consola.ttf':" if os.name == "nt" else ""
+    return f",drawtext={font}text='{text}':x=14:y=14:fontsize=18:fontcolor=white:box=1:boxcolor=black@0.68:boxborderw=5"
+
+
+def render(draft, out, cli, height=720, fps=30, proxy=False, max_seconds=None, hud=None, replace=False):
+    if height % 2 or not 240 <= height <= 2160 or not 6 <= fps <= 60:
+        raise ValueError("Expected an even 240–2160 height and 6–60 fps")
+    if out.suffix.lower() != ".mp4" or (out.exists() and not replace):
         raise ValueError("Choose a new MP4 path")
-    total, videos, audios = inspect(draft)
+    total, videos, audios = inspect(draft, max_seconds)
+    if any(p == out.resolve() for p, *_ in videos + audios):
+        raise ValueError("Preview cannot overwrite an input clip")
+    if frames_at(total, fps) < 1:
+        raise ValueError("Preview shorter than a frame")
+    labels = json.loads(hud.read_text(encoding="utf-8-sig"))["nodes"] if hud else None
     if __package__:
         from .draft_layers import Layers
     else:
@@ -138,7 +167,8 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
     )
     details = {}
     out.parent.mkdir(exist_ok=True, parents=True)
-    width = round(height * 8 / 9) * 2
+    canvas = json.loads((draft / "draft_content.json").read_text(encoding="utf-8-sig")).get("canvas_config", {})
+    width = max(2, round(height * canvas.get("width", 1920) / (2 * max(canvas.get("height", 1080), 1))) * 2)
     with tempfile.TemporaryDirectory(dir=out.parent) as folder:
         tmp = Path(folder)
         raw = tmp / "program.f32"
@@ -167,7 +197,7 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
         )
         parts = []
         for i, (p, start, dur, off, src, photo) in enumerate(videos):
-            n = round((start + dur) * fps / 1e6) - round(start * fps / 1e6)
+            n = frames_at(start + dur, fps) - frames_at(start, fps)
             if n <= 0:
                 continue
             name = f"shot-{i:06d}.mp4"
@@ -176,12 +206,22 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
                 if photo
                 else ["-ss", off / 1e6, "-t", src / 1e6]
             )
+            fit = f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+            if layers and layers.has_blur(i):
+                canvas_filter = (
+                    f"split[bg][fg];[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                    f"crop={width}:{height},setsar=1,boxblur={max(2,height//32)}:2[fill];"
+                    f"[fg]{fit}[center];[fill][center]overlay=(W-w)/2:(H-h)/2:shortest=1"
+                )
+            else:
+                canvas_filter = f"{fit},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x08141b"
             filt = (
-                f"setpts=(PTS-STARTPTS)*{dur / src:.9f},fps={fps},"
-                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x08141b,setsar=1,"
-                f"tpad=stop_mode=clone:stop_duration={dur / 1e6:.5f},format=yuv420p"
+                f"setpts=(PTS-STARTPTS)*{dur / src:.9f},fps={fps},{canvas_filter},"
+                f"tpad=stop_mode=clone:stop_duration={dur / 1e6:.5f},format=yuv420p,"
+                "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
             )
+            if labels:
+                filt += hud_filter(labels[i])
             run(
                 *FF,
                 *LOCAL,
@@ -204,6 +244,7 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
                 "veryfast",
                 "-crf",
                 17,
+                "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                 "-video_track_timescale",
                 fps * 1000,
                 tmp / name,
@@ -235,8 +276,8 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
                 "256k",
                 "-movflags",
                 "+faststart",
-                "-t",
-                str(total / 1e6),
+                "-af",
+                f"apad,atrim=end_sample={samples(total)}",
                 tmp / "review.mp4",
             )
         check = subprocess.check_output(
@@ -254,17 +295,20 @@ def render(draft, out, cli, height=720, fps=30, proxy=False):
         )
         streams = {s["codec_type"]: s for s in json.loads(check)["streams"]}
         if (
-            int(streams["video"]["nb_frames"]) != round(total * fps / 1e6)
+            int(streams["video"]["nb_frames"]) != frames_at(total, fps)
             or abs(float(streams["audio"]["duration"]) - total / 1e6) > 0.05
         ):
-            raise ValueError("Preview clock differs from draft")
-        (tmp / "review.mp4").rename(out)
+            raise ValueError(f"Preview clock differs from draft ({total}us @ {fps}fps): {streams}")
+        if replace:
+            (tmp / "review.mp4").replace(out)
+        else:
+            (tmp / "review.mp4").rename(out)
     return dict(
         output=str(out),
         shots=len(videos),
         audio_segments=len(audios),
         duration_us=total,
-        scope="CineCore V1–V5, text, motion, dissolves and A1–A5. Editor interpolation may differ."
+        scope="CineCore V1–V6, text, motion, dissolves and A1–A5. Editor interpolation may differ."
         if layers
         else "V1 and A1–A5 proxy.",
         **details,
@@ -279,4 +323,7 @@ if __name__ == "__main__":
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--proxy", action="store_true")
+    parser.add_argument("--hud", type=Path)
+    parser.add_argument("--max-seconds", type=float)
+    parser.add_argument("--replace", action="store_true")
     print(json.dumps(render(**vars(parser.parse_args())), ensure_ascii=False))

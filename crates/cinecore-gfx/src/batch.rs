@@ -79,14 +79,18 @@ pub fn automatic_scenes(tl: &SolvedTimeline, gp: &MotionGfxPlan, limit: usize) -
         };
         if (idx != 0 && !n.is_section_start)
             || title.trim().is_empty()
-            || n.is_breather
+            || n.reserves_picture() || n.shot_role()==cinecore_ir::ShotRole::Evidence || sn.needs_refill
+            || gp.punch_ins.iter().any(|c|c.beat_id==n.id)
             || n.start_ms < prev_end
             || n.duration_ms() < 1200
         {
             continue;
         }
         let dur = n.duration_ms().min(2400);
-        if gp
+        if gp.kinetic_callouts.iter().any(|c|overlaps(n.start_ms,dur,c.start_ms,c.duration_ms))
+            || gp.newspaper_cards.iter().any(|c|overlaps(n.start_ms,dur,c.start_ms,c.duration_ms))
+            || gp.split_screens.iter().any(|c|overlaps(n.start_ms,dur,c.start_ms,c.duration_ms))
+            || gp
             .html_overlays
             .iter()
             .any(|c| overlaps(n.start_ms, dur, c.start_ms, c.duration_ms))
@@ -222,30 +226,55 @@ pub fn render_scenes(
 }
 
 /// Convert dialogue or VO to timed, editable text on T3. T3 callouts yield to captions.
+pub fn caption_lines(n:&cinecore_ir::StoryNode,montage:bool)->Vec<(u64,u64,String)>{
+    if n.is_breather || n.narration.trim().is_empty(){return vec![];}
+    let start=if montage {n.start_ms.saturating_sub(n.j_cut_ms)}else{n.start_ms};
+    if !n.word_clock_current() || montage || n.tier==cinecore_ir::BeatTier::Quote{
+        let line=n.requested_line().unwrap_or(n.narration.trim());
+        return vec![(start,n.end_ms,line.into())];
+    }
+    let mut lines=Vec::new();
+    let mut first=0;
+    let tokens:Vec<_>=n.narration.split_whitespace().collect();
+    if tokens.len()!=n.words.len() || !tokens.iter().zip(&n.words).all(|(a,b)|cinecore_ir::same_label(a,&b.word)){
+        return vec![(n.start_ms+n.words[0].start_ms,n.start_ms+n.words.last().unwrap().end_ms,n.narration.trim().into())];
+    }
+    let mut chars=0;
+    for (i,w) in n.words.iter().enumerate(){
+        chars+=tokens[i].chars().count()+1;
+        if let Some(next)=n.words.get(i+1){
+            let pause=next.start_ms.saturating_sub(w.end_ms);
+            let dur=w.end_ms.saturating_sub(n.words[first].start_ms);
+            let phrase=tokens[i].ends_with(['.','?','!',',','。','！','？','，']);
+            if pause<400 && (dur<850 || (!phrase && dur<3000 && chars+tokens[i+1].chars().count()<=55)){continue;}
+        }
+        let stop=n.words.get(i+1).map_or(n.duration_ms(),|next|next.start_ms);
+        let end=w.end_ms.saturating_add(100).min(stop);
+        if end>n.words[first].start_ms{
+            lines.push((n.start_ms+n.words[first].start_ms,n.start_ms+end,tokens[first..=i].join(" ")));
+        }
+        first=i+1;
+        chars=0;
+    }
+    lines
+}
+
 pub fn attach_captions(tl: &SolvedTimeline, plan: &mut MotionGfxPlan, scenes: &[Scene]) {
     let mut captions: Vec<KineticCallout> = Vec::new();
     for sn in &tl.nodes {
         let n = &sn.node;
-        let text = n.narration.trim();
-        if n.is_breather || text.is_empty() {
-            continue;
-        }
-        let start = if tl.timeline_mode == TimelineMode::DialogueMontage {
-            n.start_ms.saturating_sub(n.j_cut_ms)
-        } else {
-            n.start_ms
-        };
+        for (start,end,text) in caption_lines(n,tl.timeline_mode==TimelineMode::DialogueMontage) {
         if scenes.iter().any(|s| {
             matches!(
                 s.template.to_ascii_lowercase().as_str(),
                 "caption_skin" | "karaoke"
-            ) && overlaps(s.start_ms, s.duration_ms, start, n.end_ms - start)
+            ) && overlaps(s.start_ms, s.duration_ms, start, end - start)
         }) {
             continue;
         }
         if let Some(prev) = captions.last_mut() {
             if prev.text == text && prev.start_ms + prev.duration_ms == start {
-                prev.duration_ms = n.end_ms - prev.start_ms;
+                prev.duration_ms = end - prev.start_ms;
                 continue;
             }
             prev.duration_ms = prev.duration_ms.min(start.saturating_sub(prev.start_ms));
@@ -253,14 +282,15 @@ pub fn attach_captions(tl: &SolvedTimeline, plan: &mut MotionGfxPlan, scenes: &[
         captions.push(KineticCallout {
             beat_id: n.id,
             start_ms: start,
-            duration_ms: n.end_ms - start,
-            text: text.to_string(),
+            duration_ms: end - start,
+            text,
             style: "caption".into(),
             color_rgb: [1., 1., 1.],
             font_size: 6.4,
             pos_x: 0.,
             pos_y: -0.79,
         });
+        }
     }
     plan.kinetic_callouts.retain(|c| {
         !captions

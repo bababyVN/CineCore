@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from functools import lru_cache
 import cv2
 import numpy as np
 import subprocess
@@ -200,12 +201,12 @@ def _load_profile_and_hog():
     return prof, hog
 
 
-def detect_letterbox_and_corner_bug(frames_bgr: list[np.ndarray]) -> tuple[float, bool, float]:
-    """Detect top/bottom letterbox black bars and static TV/channel corner watermarks."""
+def _detect_letterbox_and_corners(frames_bgr: list[np.ndarray]) -> tuple[float, float, float, list[tuple[float, float, float, float]], bool]:
+    """Detect letterbox (top/bot frac), vertical pillarbox (left/right frac), and static corner bugs."""
     if not frames_bgr:
-        return 0.0, False, 1.0
+        return 0.0, 0.0, 0.0, [], False
 
-    # 1. Letterbox detection from middle frame luminance strips
+    # 1. Letterbox detection: uniform dark matte strips at top & bottom separated by a horizontal step
     mid = frames_bgr[len(frames_bgr) // 2]
     gray_mid = cv2.cvtColor(mid, cv2.COLOR_BGR2GRAY)
     gh, gw = gray_mid.shape[:2]
@@ -213,29 +214,67 @@ def detect_letterbox_and_corner_bug(frames_bgr: list[np.ndarray]) -> tuple[float
     bar_frac = 0.0
     if mid_band_mean > 28.0:
         row_means = gray_mid.mean(axis=1)
+        row_stds = gray_mid.std(axis=1)
         max_check = int(gh * 0.18)
         top_dark = 0
         for r in range(max_check):
-            if row_means[r] < 14.0:
+            if row_means[r] < 14.0 and row_stds[r] < 12.0:
                 top_dark += 1
             else:
                 break
         bot_dark = 0
         for r in range(gh - 1, gh - 1 - max_check, -1):
-            if row_means[r] < 14.0:
+            if row_means[r] < 14.0 and row_stds[r] < 12.0:
                 bot_dark += 1
             else:
                 break
         if top_dark >= max(4, int(gh * 0.04)) and bot_dark >= max(4, int(gh * 0.04)):
-            bar_frac = min(top_dark, bot_dark) / float(max(1, gh))
+            # Digital matte letterboxes are nearly noise-free flat strips (std < 6.0);
+            # soft natural space fades around planets fail this flat-matte or step check.
+            top_matte_std = float(gray_mid[:top_dark, :].std())
+            bot_matte_std = float(gray_mid[gh - bot_dark:, :].std())
+            top_jump = abs(float(row_means[min(gh - 1, top_dark + 5)]) - float(row_means[max(0, top_dark - 1)]))
+            bot_jump = abs(float(row_means[max(0, gh - 1 - bot_dark - 5)]) - float(row_means[min(gh - 1, gh - bot_dark)]))
+            if max(top_matte_std, bot_matte_std) < 7.5 and (top_jump >= 6.0 or bot_jump >= 6.0):
+                bar_frac = min(top_dark, bot_dark) / float(max(1, gh))
 
-    letterbox_ratio = round(2.0 * bar_frac, 4)
-    crop_zoom = 1.0
-    if bar_frac > 0.03:
-        crop_zoom = min(1.34, 1.0 / max(0.72, 1.0 - 2.0 * bar_frac))
+    # 2. Vertical pillarbox detection (requires uniform sidebar + crisp vertical border edge >= 68% of rows)
+    small_mid = cv2.resize(gray_mid, (320, 180), interpolation=cv2.INTER_AREA)
+    col_means = small_mid.mean(axis=0)
+    col_stds = small_mid.std(axis=0)
+    center_std = float(small_mid[:, 80:240].std())
+    center_mean = float(small_mid[:, 80:240].mean())
+    col_step = np.abs(np.diff(small_mid[20:160, :].astype(np.float32), axis=1))
+    strong_rows_frac = (col_step >= 7.0).mean(axis=0)
+    p_left_px = 0
+    p_right_px = 0
+    if center_std > 12.0:
+        max_side = int(320 * 0.20)
+        for c in range(max_side):
+            if col_stds[c] < 9.5 and (col_means[c] < 95.0 or abs(col_means[c] - center_mean) > 14.0):
+                p_left_px += 1
+            else:
+                break
+        for c in range(319, 319 - max_side, -1):
+            if col_stds[c] < 9.5 and (col_means[c] < 95.0 or abs(col_means[c] - center_mean) > 14.0):
+                p_right_px += 1
+            else:
+                break
+        # Must terminate at an authentic vertical boundary step edge (prevents false crop on dark outer space)
+        if p_left_px > 0:
+            edge_l = float(strong_rows_frac[max(0, p_left_px - 2) : min(319, p_left_px + 3)].max(initial=0.0))
+            if edge_l < 0.68 or p_left_px < int(320 * 0.045):
+                p_left_px = 0
+        if p_right_px > 0:
+            edge_r_idx = 319 - p_right_px
+            edge_r = float(strong_rows_frac[max(0, edge_r_idx - 2) : min(319, edge_r_idx + 3)].max(initial=0.0))
+            if edge_r < 0.68 or p_right_px < int(320 * 0.045):
+                p_right_px = 0
+    pillar_l = p_left_px / 320.0
+    pillar_r = p_right_px / 320.0
 
-    # 2. Corner TV/channel bug detection (4 corners 12% x 14% with high Canny edge density & low temporal variance)
-    has_corner_bug = False
+    # Corner TV/channel bug detection (4 corners 14% x 12% with high static Canny edge density)
+    corner_boxes: list[tuple[float, float, float, float]] = []
     sample_f = frames_bgr[:3]
     small_grays = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (320, 180)) for f in sample_f]
     sh, sw = 180, 320
@@ -251,59 +290,219 @@ def detect_letterbox_and_corner_bug(frames_bgr: list[np.ndarray]) -> tuple[float
         edge_densities = [float((e[y0:y1, x0:x1] > 0).mean()) for e in edge_imgs]
         mean_ed = float(np.mean(edge_densities))
         if mean_ed >= 0.06:
+            is_static = True
             if len(small_grays) >= 2:
                 rois = [g[y0:y1, x0:x1].astype(np.float32) for g in small_grays]
                 temporal_diff = float(np.mean([np.abs(rois[k + 1] - rois[k]).mean() for k in range(len(rois) - 1)]))
-                if temporal_diff < 12.0:
-                    has_corner_bug = True
-                    break
-            else:
-                has_corner_bug = True
-                break
+                is_static = temporal_diff < 12.0
+            if is_static:
+                corner_boxes.append((x0 / sw, y0 / sh, x1 / sw, y1 / sh))
 
-    if has_corner_bug:
+    letterbox_ratio = round(2.0 * bar_frac, 4)
+    return letterbox_ratio, pillar_l, pillar_r, corner_boxes, bool(corner_boxes)
+
+
+def detect_letterbox_and_corner_bug(frames_bgr: list[np.ndarray]) -> tuple[float, bool, float]:
+    """Detect top/bottom letterbox black bars and static TV/channel corner watermarks."""
+    lb_ratio, _, _, corner_boxes, has_bug = _detect_letterbox_and_corners(frames_bgr)
+    crop_zoom = 1.0
+    if lb_ratio > 0.06:
+        crop_zoom = min(1.34, 1.0 / max(0.72, 1.0 - lb_ratio))
+    if has_bug or corner_boxes:
         crop_zoom = max(crop_zoom, 1.12)
+    return lb_ratio, has_bug, round(float(crop_zoom), 4)
 
-    return letterbox_ratio, has_corner_bug, round(float(crop_zoom), 4)
+
+def detect_edge_text_bands(frame: np.ndarray) -> dict:
+    """Detect top, bottom, and center text lines with vertical isolation filtering to avoid texture false positives."""
+    grey = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (640, 360), interpolation=cv2.INTER_AREA)
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 13))
+    x0_roi, x1_roi = 32, 608
+    roi_w = x1_roi - x0_roi
+
+    top_lines: list[tuple[int, int, int]] = []
+    bot_lines: list[tuple[int, int, int]] = []
+    center_lines: list[tuple[int, int, int]] = []
+
+    zones = (
+        ("top", 0, 82),
+        ("center", 96, 240),
+        ("bot", 248, 358),
+    )
+    for zone_name, y0, y1 in zones:
+        roi = grey[y0:y1, x0_roi:x1_roi]
+        rh, rw = roi.shape[:2]
+        for op in (cv2.MORPH_TOPHAT, cv2.MORPH_BLACKHAT):
+            contrast = cv2.morphologyEx(roi, op, kernel)
+            thresh = np.uint8(contrast > 96 if zone_name != "center" else contrast > 112)
+            _, _, stats, _ = cv2.connectedComponentsWithStats(thresh, connectivity=8)
+            glyphs = []
+            for x, y, w, h, area in stats[1:]:
+                if (
+                    6 <= h <= 34
+                    and 2 <= w <= 46
+                    and w <= 2.5 * h
+                    and 9 <= area
+                    and (w <= 3 or 0.12 <= area / float(w * h) <= 0.88)
+                ):
+                    glyphs.append((int(x), int(y + h), int(w), int(h)))
+            if len(glyphs) < 6:
+                continue
+            glyphs.sort()
+            seen_bases: list[int] = []
+            for base in sorted({g[1] for g in glyphs}):
+                if any(abs(base - sb) <= 3 for sb in seen_bases):
+                    continue
+                line = [g for g in glyphs if abs(g[1] - base) <= 2]
+                if len(line) < 6:
+                    continue
+                hs = [g[3] for g in line]
+                h_med = float(np.median(hs))
+                h_std = float(np.std(hs))
+                if h_med <= 0.0 or (h_std / h_med) > 0.30:
+                    continue
+                run = []
+                matched_run = None
+                for g in line:
+                    if not (0.62 * h_med <= g[3] <= 1.50 * h_med):
+                        continue
+                    if run and g[0] - run[-1][0] - run[-1][2] > 2.45 * h_med:
+                        run = []
+                    run.append(g)
+                    span = g[0] + g[2] - run[0][0]
+                    min_glyphs = 7 if zone_name == "center" else 6
+                    if len(run) >= min_glyphs and span >= 46 and sum(v[2] for v in run) >= 0.36 * span:
+                        matched_run = list(run)
+                        break
+                if not matched_run:
+                    continue
+
+                # Vertical isolation check: text sits on horizontal whitespace/strip gaps, unlike planet ridges/stars.
+                rx_min = max(0, matched_run[0][0] - 2)
+                rx_max = min(rw, matched_run[-1][0] + matched_run[-1][2] + 2)
+                y_top_l = max(0, base - int(round(h_med)) - 1)
+                y_bot_l = min(rh, base + 1)
+                in_density = float(thresh[y_top_l:y_bot_l, rx_min:rx_max].mean()) if y_bot_l > y_top_l else 0.0
+                above_d = float(thresh[max(0, y_top_l - 4):y_top_l, rx_min:rx_max].mean()) if y_top_l >= 2 else 0.0
+                below_d = float(thresh[y_bot_l:min(rh, y_bot_l + 4), rx_min:rx_max].mean()) if y_bot_l + 2 <= rh else 0.0
+                min_neighbor_d = min(above_d, below_d)
+                if in_density <= 0.04 or min_neighbor_d > 0.60 * in_density:
+                    continue
+
+                seen_bases.append(base)
+                abs_top = y0 + y_top_l
+                abs_bot = y0 + y_bot_l
+                abs_base = y0 + base
+                if zone_name == "top":
+                    top_lines.append((abs_top, abs_bot, abs_base))
+                elif zone_name == "bot":
+                    bot_lines.append((abs_top, abs_bot, abs_base))
+                else:
+                    # Only treat center band as uncroppable when spans central band significantly (not near border)
+                    if abs_top >= 96 and abs_bot <= 245:
+                        center_lines.append((abs_top, abs_bot, abs_base))
+
+    # Pill-strip check requires character strokes inside the band so horizon/clouds never trigger false positives.
+    for zone_name, y0, y1 in (("top", 4, 68), ("bot", 268, 354)):
+        band = grey[y0:y1, 120:520]
+        row_grad_x = np.abs(np.diff(band.astype(np.float32), axis=1)).mean(axis=1)
+        row_max_diff = np.percentile(band, 95, axis=1) - np.percentile(band, 20, axis=1)
+        peak_rows = np.where((row_grad_x >= 4.2) & (row_max_diff >= 60.0))[0]
+        if peak_rows.size >= 8:
+            r_min = int(y0 + peak_rows.min())
+            r_max = int(y0 + peak_rows.max())
+            span_h = r_max - r_min
+            if 8 <= span_h <= 48:
+                target = top_lines if zone_name == "top" else bot_lines
+                if not any(abs(b - r_max) <= 6 for (_, _, b) in target):
+                    strip = grey[max(0, r_min - 2):min(360, r_max + 2), 120:520]
+                    c_th = cv2.morphologyEx(strip, cv2.MORPH_TOPHAT, kernel)
+                    c_bh = cv2.morphologyEx(strip, cv2.MORPH_BLACKHAT, kernel)
+                    stroke_cnt = 0
+                    for cm in (c_th, c_bh):
+                        _, _, st, _ = cv2.connectedComponentsWithStats(np.uint8(cm > 105), connectivity=8)
+                        stroke_cnt = max(stroke_cnt, sum(1 for _, _, gw, gh, ga in st[1:] if 6 <= gh <= 30 and 2 <= gw <= 36 and ga >= 10))
+                    if stroke_cnt >= 5:
+                        if zone_name == "bot" and r_min >= 256:
+                            outer_g = float(np.abs(np.diff(grey[max(230, r_min - 8):r_min - 1, 120:520].astype(np.float32), axis=1)).mean())
+                            inner_g = float(row_grad_x[peak_rows].mean())
+                            if inner_g >= outer_g * 1.45:
+                                target.append((r_min, r_max, r_max))
+                        elif zone_name == "top" and r_max <= 70:
+                            outer_g = float(np.abs(np.diff(grey[r_max + 2:min(96, r_max + 10), 120:520].astype(np.float32), axis=1)).mean())
+                            inner_g = float(row_grad_x[peak_rows].mean())
+                            if inner_g >= outer_g * 1.45:
+                                target.append((r_min, r_max, r_max))
+
+    rows = {b for (_, _, b) in top_lines + bot_lines}
+    top_margin = max([b / 360.0 for (_, b, _) in top_lines], default=0.0)
+    bot_margin = max([(360.0 - t) / 360.0 for (t, _, _) in bot_lines], default=0.0)
+    return {
+        "rows": rows,
+        "top_lines": top_lines,
+        "bot_lines": bot_lines,
+        "center_lines": center_lines,
+        "top_margin": float(top_margin),
+        "bot_margin": float(bot_margin),
+        "has_center_text": len(center_lines) > 0,
+    }
 
 
-def detect_burned_subs_and_pip(frames_bgr: list[np.ndarray], face_cascade) -> tuple[bool, bool]:
-    """Detect burned-in lower/upper subtitles and fixed corner streamer webcam PiP boxes."""
-    if not frames_bgr:
-        return False, False
+def caption_rows(frame: np.ndarray) -> set[int]:
+    """Backwards-compatible wrapper returning detected edge text baseline rows."""
+    return detect_edge_text_bands(frame)["rows"]
 
+
+@lru_cache(maxsize=1)
+def local_face_detector():
+    """Optional second opinion using the detector weights bundled with facenet-pytorch.
+
+    No identities or embeddings are collected. Never download weights.
+    """
+    try:
+        from facenet_pytorch import MTCNN
+        import torch
+        return MTCNN(keep_all=True, min_face_size=23, device="cuda" if torch.cuda.is_available() else "cpu")
+    except (ImportError, RuntimeError, OSError, AttributeError):
+        return None
+
+
+def visible_face(frames, detector):
+    """Check for faces large enough for visible mouth motion, not speaker identity."""
+    if detector is None:
+        return False
+    import torch
+    batch = np.stack([cv2.cvtColor(cv2.resize(im, (512,288), interpolation=cv2.INTER_AREA),
+                                   cv2.COLOR_BGR2RGB) for im in frames])
+    with torch.inference_mode():
+        boxes, probs = detector.detect(batch)
+    return any(p is not None and p >= .92 and box[3]-box[1] >= 25
+               for group, scores in zip(boxes, probs) if group is not None
+               for box, p in zip(group, scores))
+
+
+def speech_face_risk(frames, frontal, profile):
+    """Conservative proxy for visible speech. No claim about actual lip movement."""
+    if (frontal is None and profile is None) or len(frames) < 3:
+        return True
+    for frame in frames:
+        g = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (448,252), interpolation=cv2.INTER_AREA)
+        g = cv2.equalizeHist(g)
+        for detector, view in ((frontal, g), (profile, g), (profile, cv2.flip(g, 1))):
+            if detector is not None and len(detector.detectMultiScale(
+                    view, scaleFactor=1.16, minNeighbors=3, minSize=(24,24))):
+                return True
+    return visible_face(frames, local_face_detector())
+
+
+def _detect_pip_boxes(frames_bgr: list[np.ndarray], face_cascade) -> list[tuple[float, float, float, float]]:
+    """Detect corner streamer PiP webcam bounding boxes in normalized [0..1] coords."""
+    if not frames_bgr or face_cascade is None:
+        return []
     sample_f = frames_bgr[:3]
-    small_grays = [cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (320, 180)) for f in sample_f]
+    mid_bgr = sample_f[len(sample_f) // 2]
     sh, sw = 180, 320
-
-    # 1. Burned-in subtitles / news tickers: horizontal glyph clusters across >= 2/3 sampled frames
-    horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 2))
-    sub_hits = 0
-    for g in small_grays:
-        edges = cv2.Canny(g, 110, 220)
-        bands = [
-            edges[int(sh * 0.76) : int(sh * 0.96), int(sw * 0.12) : int(sw * 0.88)],
-            edges[int(sh * 0.02) : int(sh * 0.16), int(sw * 0.12) : int(sw * 0.88)],
-        ]
-        band_hit = False
-        for band in bands:
-            dil = cv2.dilate(band, horiz_kernel, iterations=1)
-            cnts, _ = cv2.findContours(dil, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            glyph_cnt = 0
-            for c in cnts:
-                _, _, cw_b, ch_b = cv2.boundingRect(c)
-                if 6 <= cw_b <= 95 and 5 <= ch_b <= 26 and cw_b >= ch_b:
-                    glyph_cnt += 1
-            if glyph_cnt >= 3:
-                band_hit = True
-                break
-        if band_hit:
-            sub_hits += 1
-    has_burned_subs = sub_hits >= max(1, (len(small_grays) * 2) // 3)
-
-    # 2. Streamer PiP box: face inside a corner + sharp persistent vertical/horizontal box edge
-    has_streamer_pip = False
-    mid_g = small_grays[len(small_grays) // 2]
+    mid_g = cv2.resize(cv2.cvtColor(mid_bgr, cv2.COLOR_BGR2GRAY), (sw, sh))
     edges_mid = cv2.Canny(mid_g, 90, 190)
     bw, bh = int(sw * 0.30), int(sh * 0.30)
     corner_rois = [
@@ -312,25 +511,247 @@ def detect_burned_subs_and_pip(frames_bgr: list[np.ndarray], face_cascade) -> tu
         (sh - bh, sh, 0, bw),
         (sh - bh, sh, sw - bw, sw),
     ]
-    if face_cascade is not None:
-        faces = face_cascade.detectMultiScale(mid_g, scaleFactor=1.12, minNeighbors=3, minSize=(18, 18))
-        for fx, fy, fw, fh in faces:
-            cx_f = fx + fw * 0.5
-            cy_f = fy + fh * 0.5
-            for y0, y1, x0, x1 in corner_rois:
-                if x0 <= cx_f <= x1 and y0 <= cy_f <= y1:
-                    # Verify straight border along inner boundary of the corner quadrant
-                    inner_x = x1 - 2 if x0 == 0 else x0 + 2
-                    inner_y = y1 - 2 if y0 == 0 else y0 + 2
-                    v_line = float((edges_mid[y0:y1, max(0, inner_x - 3) : min(sw, inner_x + 3)] > 0).mean())
-                    h_line = float((edges_mid[max(0, inner_y - 3) : min(sh, inner_y + 3), x0:x1] > 0).mean())
-                    if v_line >= 0.20 or h_line >= 0.20:
-                        has_streamer_pip = True
-                        break
-            if has_streamer_pip:
-                break
+    pip_boxes: list[tuple[float, float, float, float]] = []
+    faces = face_cascade.detectMultiScale(mid_g, scaleFactor=1.12, minNeighbors=3, minSize=(18, 18))
+    for fx, fy, fw, fh in faces:
+        cx_f = fx + fw * 0.5
+        cy_f = fy + fh * 0.5
+        for y0, y1, x0, x1 in corner_rois:
+            if x0 <= cx_f <= x1 and y0 <= cy_f <= y1:
+                inner_x = x1 - 2 if x0 == 0 else x0 + 2
+                inner_y = y1 - 2 if y0 == 0 else y0 + 2
+                v_line = float((edges_mid[y0:y1, max(0, inner_x - 3) : min(sw, inner_x + 3)] > 0).mean())
+                h_line = float((edges_mid[max(0, inner_y - 3) : min(sh, inner_y + 3), x0:x1] > 0).mean())
+                if v_line >= 0.20 or h_line >= 0.20:
+                    bx0 = 0.0 if x0 == 0 else min(float(x0) / sw, (float(fx) - 0.05 * sw) / sw)
+                    bx1 = 1.0 if x1 == sw else max(float(x1) / sw, (float(fx + fw) + 0.05 * sw) / sw)
+                    by0 = 0.0 if y0 == 0 else min(float(y0) / sh, (float(fy) - 0.05 * sh) / sh)
+                    by1 = 1.0 if y1 == sh else max(float(y1) / sh, (float(fy + fh) + 0.05 * sh) / sh)
+                    pip_boxes.append((max(0.0, bx0), max(0.0, by0), min(1.0, bx1), min(1.0, by1)))
+                    break
+    return pip_boxes
 
-    return bool(has_burned_subs), bool(has_streamer_pip)
+
+def detect_burned_subs_and_pip(frames_bgr: list[np.ndarray], face_cascade) -> tuple[bool, bool]:
+    """Detect burned-in lower/upper subtitles and fixed corner streamer webcam PiP boxes."""
+    if not frames_bgr:
+        return False, False
+    samples = np.linspace(0, len(frames_bgr) - 1, min(5, len(frames_bgr)), dtype=int)
+    bands = [detect_edge_text_bands(frames_bgr[i]) for i in samples]
+    row_sets = [b["rows"] for b in bands]
+    required = max(1, (2 * len(row_sets) + 2) // 3)
+    has_edge_subs = any(
+        sum(any(abs(y - base) <= 4 for y in rows) for rows in row_sets) >= required
+        for base in set().union(*row_sets)
+    )
+    center_cnt = sum(1 for b in bands if b["has_center_text"])
+    has_center_subs = center_cnt >= required
+    pip_boxes = _detect_pip_boxes(frames_bgr, face_cascade)
+    return bool(has_edge_subs or has_center_subs), bool(pip_boxes)
+
+
+def compute_safe_crop_transform(
+    width: int,
+    height: int,
+    margins: tuple[float, float, float, float],
+    corner_boxes: list[tuple[float, float, float, float]],
+    has_center_text: bool = False,
+    focal_xy: list[float] | tuple[float, float] | None = None,
+) -> dict:
+    """Compute aspect-ratio-preserving CapCut Smart Safe-Zoom + Directional Pan transform.
+
+    margins = (left, right, top, bottom) in [0..1] to push completely off-canvas.
+    CapCut / draft_layers.py NDC convention:
+      crop_x = iw/2 - iw/(2*z) - ox * iw/(2*z)  => ox = z * (1 - 2*cx), +ox moves image RIGHT
+      crop_y = ih/2 - ih/(2*z) + oy * ih/(2*z)  => oy = z * (2*cy - 1), +oy moves image UP, -oy moves DOWN
+    """
+    h_eff = int(height or 1080)
+    if h_eff >= 2000:
+        max_zoom = 1.85
+    elif h_eff >= 1000:
+        max_zoom = 1.65
+    elif h_eff >= 700:
+        max_zoom = 1.50
+    else:
+        max_zoom = 1.32
+
+    l, r, t, b = [max(0.0, float(v)) for v in margins]
+    # Add small edge cushion when a crop margin is active so border pixels stay hidden.
+    pad = 0.015
+    if l > 0.0:
+        l += pad
+    if r > 0.0:
+        r += pad
+    if t > 0.0:
+        t += pad
+    if b > 0.0:
+        b += pad
+
+    # For each corner box (logo bug or corner PiP), pick whichever edge direction requires minimum extra zoom.
+    for x0, y0, x1, y1 in corner_boxes:
+        horiz_l, horiz_r = l, r
+        vert_t, vert_b = t, b
+        if x0 < 0.45 and x1 < 0.48:
+            horiz_l = max(l, x1 + pad)
+        elif x1 > 0.55 and x0 > 0.52:
+            horiz_r = max(r, (1.0 - x0) + pad)
+        if y0 < 0.45 and y1 < 0.48:
+            vert_t = max(t, y1 + pad)
+        elif y1 > 0.55 and y0 > 0.52:
+            vert_b = max(b, (1.0 - y0) + pad)
+
+        z_h = max(1.0 / max(0.35, 1.0 - horiz_l - horiz_r), 1.0 / max(0.35, 1.0 - t - b))
+        z_v = max(1.0 / max(0.35, 1.0 - l - r), 1.0 / max(0.35, 1.0 - vert_t - vert_b))
+        can_h = (horiz_l != l or horiz_r != r) and (horiz_l + horiz_r <= 0.46)
+        can_v = (vert_t != t or vert_b != b) and (vert_t + vert_b <= 0.46)
+        if can_v and (not can_h or z_v <= z_h):
+            t, b = vert_t, vert_b
+        elif can_h:
+            l, r = horiz_l, horiz_r
+        else:
+            # Box too large to exclude along a single axis safely
+            t = max(t, vert_t)
+
+    w_span = 1.0 - l - r
+    h_span = 1.0 - t - b
+    req_z = max(1.0, 1.0 / max(0.30, w_span), 1.0 / max(0.30, h_span))
+    fits_budget = (not has_center_text) and (req_z <= max_zoom + 1e-4) and (w_span >= 0.50) and (h_span >= 0.50)
+
+    if has_center_text:
+        # Leave uncroppable center title cards unzoomed unless letterbox/pillarbox already needs trim.
+        z = max(1.0, min(req_z, max_zoom)) if (l > 0.0 or r > 0.0) else 1.0
+    else:
+        z = max(1.0, min(req_z, max_zoom))
+
+    fx = float(focal_xy[0]) if focal_xy and len(focal_xy) >= 2 else 0.5
+    fy = float(focal_xy[1]) if focal_xy and len(focal_xy) >= 2 else 0.5
+    if not np.isfinite(fx):
+        fx = 0.5
+    if not np.isfinite(fy):
+        fy = 0.5
+
+    half = 0.5 / z
+    cx_lo = max(half, min(1.0 - half, l + half))
+    cx_hi = min(1.0 - half, max(half, 1.0 - r - half))
+    cy_lo = max(half, min(1.0 - half, t + half))
+    cy_hi = min(1.0 - half, max(half, 1.0 - b - half))
+
+    if cx_lo <= cx_hi:
+        cx = float(np.clip(fx, cx_lo, cx_hi))
+    else:
+        cx = float(np.clip(0.5 * (l + 1.0 - r), half, 1.0 - half))
+    if cy_lo <= cy_hi:
+        cy = float(np.clip(fy, cy_lo, cy_hi))
+    else:
+        cy = float(np.clip(0.5 * (t + 1.0 - b), half, 1.0 - half))
+
+    max_shift = max(0.0, z - 1.0)
+    ox = float(np.clip(z * (1.0 - 2.0 * cx), -max_shift, max_shift))
+    oy = float(np.clip(z * (2.0 * cy - 1.0), -max_shift, max_shift))
+    if z <= 1.005:
+        z, ox, oy = 1.0, 0.0, 0.0
+
+    return {
+        "crop_zoom": round(z, 4),
+        "crop_offset_x": round(ox, 4),
+        "crop_offset_y": round(oy, 4),
+        "fits_budget": bool(fits_budget),
+        "margins": (round(l, 4), round(r, 4), round(t, 4), round(b, 4)),
+    }
+
+
+def analyze_safe_crop(
+    frames_bgr: list[np.ndarray],
+    face_cascade,
+    focal_xy: list[float] | tuple[float, float] | None = None,
+) -> dict:
+    """Unified edge-overlay detector + aspect-preserving Smart Safe-Zoom + Directional Pan solver."""
+    if not frames_bgr:
+        return {
+            "letterbox_ratio": 0.0,
+            "has_corner_bug": False,
+            "has_burned_subs": False,
+            "has_streamer_pip": False,
+            "crop_zoom": 1.0,
+            "crop_offset_x": 0.0,
+            "crop_offset_y": 0.0,
+            "overlay_cropped_out": False,
+        }
+
+    h, w = frames_bgr[0].shape[:2]
+    lb_ratio, p_left, p_right, corner_boxes, has_bug = _detect_letterbox_and_corners(frames_bgr)
+    lb_each = lb_ratio * 0.5
+
+    samples = np.linspace(0, len(frames_bgr) - 1, min(5, len(frames_bgr)), dtype=int)
+    bands = [detect_edge_text_bands(frames_bgr[i]) for i in samples]
+    row_sets = [b["rows"] for b in bands]
+    required = max(1, (2 * len(row_sets) + 2) // 3)
+
+    all_bases = set().union(*row_sets) if row_sets else set()
+    edge_required = min(required, 2) if len(row_sets) >= 2 else 1
+    persistent_bases = {
+        base
+        for base in all_bases
+        if sum(any(abs(y - base) <= 6 for y in rows) for rows in row_sets) >= edge_required
+    }
+    txt_top = 0.0
+    txt_bot = 0.0
+    for b in bands:
+        for t_px, b_px, base_px in b["top_lines"]:
+            if base_px in persistent_bases:
+                txt_top = max(txt_top, b_px / 360.0)
+        for t_px, b_px, base_px in b["bot_lines"]:
+            if base_px in persistent_bases:
+                txt_bot = max(txt_bot, (360.0 - t_px) / 360.0)
+
+    has_edge_subs = bool(persistent_bases)
+    has_center_text = sum(1 for b in bands if b["has_center_text"]) >= edge_required
+    has_burned_subs = bool(has_edge_subs or has_center_text)
+
+    pip_boxes = _detect_pip_boxes(frames_bgr, face_cascade)
+    has_pip = bool(pip_boxes)
+
+    # Combine all edge exclusions cleanly; corner bugs & PiP are passed as corner_boxes
+    top_m = max(lb_each if lb_each > 0.03 else 0.0, txt_top)
+    bot_m = max(lb_each if lb_each > 0.03 else 0.0, txt_bot)
+
+    # Face safety guard: never slice through a main subject's head/face in frame
+    if face_cascade is not None and top_m > 0.02:
+        fg = cv2.resize(cv2.cvtColor(frames_bgr[len(frames_bgr) // 2], cv2.COLOR_BGR2GRAY), (320, 180))
+        faces = face_cascade.detectMultiScale(fg, scaleFactor=1.15, minNeighbors=4, minSize=(20, 20))
+        for _, fy, _, fh in faces:
+            face_top_norm = max(0.0, (float(fy) - 0.15 * float(fh)) / 180.0)
+            if top_m > face_top_norm and txt_top > 0.0:
+                # Top crop would chop off a visible person's head; mark overlay uncroppable instead of beheading
+                has_center_text = True
+                top_m = lb_each if lb_each > 0.03 else 0.0
+                break
+    solve = compute_safe_crop_transform(
+        width=w,
+        height=h,
+        margins=(p_left, p_right, top_m, bot_m),
+        corner_boxes=corner_boxes + pip_boxes,
+        has_center_text=has_center_text,
+        focal_xy=focal_xy,
+    )
+
+    overlay_cropped_out = bool(
+        (has_burned_subs or has_pip)
+        and (not has_center_text)
+        and solve["fits_budget"]
+        and solve["crop_zoom"] > 1.01
+    )
+
+    return {
+        "letterbox_ratio": lb_ratio,
+        "has_corner_bug": has_bug,
+        "has_burned_subs": has_burned_subs,
+        "has_streamer_pip": has_pip,
+        "crop_zoom": solve["crop_zoom"],
+        "crop_offset_x": solve["crop_offset_x"],
+        "crop_offset_y": solve["crop_offset_y"],
+        "overlay_cropped_out": overlay_cropped_out,
+    }
 
 
 def _detect_subject_center_and_gaze(img_bgr: np.ndarray, face_cascade, profile_cascade=None, hog_person=None) -> tuple[list[float], float]:
@@ -559,6 +980,35 @@ def _decode_audio_16k_in_ram(media_path: str) -> np.ndarray:
         return np.zeros(0, dtype=np.float32)
     usable = len(proc.stdout) - (len(proc.stdout) % 2)
     return np.frombuffer(proc.stdout[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def timed_audio_evidence(media_path, windows_ms, pcm_16k=None):
+    """Decode once, align short acoustic measurements to each take. Empty means unknown."""
+    audio = pcm_16k if pcm_16k is not None else _decode_audio_16k_in_ram(media_path)
+    spans = [[] for _ in windows_ms]
+    if not windows_ms or not audio.size:
+        return [[] for _ in windows_ms], spans
+    ranges, owners = [], []
+    for idx, (start, end) in enumerate(windows_ms):
+        stop = min(end, audio.size // 16)
+        if not 0 <= start < stop:
+            continue
+        step = max(500, (stop - start + 119) // 120)
+        for lo in range(start, stop, step):
+            hi = min(lo + step, stop)
+            if hi - lo >= 20:
+                ranges.append((lo, hi))
+                owners.append((idx, start))
+    tags = extract_audio_tags_in_ram(media_path, windows_ms + ranges, pcm_16k=audio)
+    for (idx, origin), (lo, hi), labels in zip(owners, ranges, tags[len(windows_ms):]):
+        samples = audio[lo * 16:hi * 16]
+        if not np.isfinite(samples).all():
+            continue
+        rms = float(np.sqrt(np.mean(samples ** 2)))
+        spans[idx].append(dict(start_ms=lo-origin, end_ms=hi-origin, tags=labels,
+                               rms_db=round(float(20*np.log10(max(rms, 1e-5))), 2),
+                               clipped_fraction=round(float(np.mean(np.abs(samples) >= 0.999)), 5)))
+    return tags[:len(windows_ms)], spans
 
 
 def extract_audio_tags_in_ram(

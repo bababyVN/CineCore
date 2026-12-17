@@ -3,7 +3,7 @@ use cinecore_ir::SrtCue;
 /// Preserve natural `scdet` camera shots up to 16s without artificial 4.5s chopping.
 /// Ultra-long uncut takes (>16s) are divided cleanly into 12s windows (covering start to tail).
 pub fn build_natural_shot_windows(cuts_ms: &[u64], cap: usize) -> Vec<(u64, u64)> {
-    const MIN_SHOT_MS: u64 = 1800;
+    const MIN_SHOT_MS: u64 = 700;
     const NATURAL_KEEP_MAX_MS: u64 = 16_000;
     const LONG_CHUNK_MS: u64 = 12_000;
 
@@ -100,6 +100,12 @@ mod tests {
         for pair in lw.windows(2) {
             assert_eq!(pair[0].1, pair[1].0);
         }
+    }
+
+    #[test]
+    fn preserve_boundaries_around_fast_cuts() {
+        assert_eq!(build_natural_shot_windows(&[0, 2000, 2300, 3500, 5900], 10),
+            vec![(0, 2000), (2300, 3500), (3500, 5900)]);
     }
 
     #[test]

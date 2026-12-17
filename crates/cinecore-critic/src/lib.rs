@@ -1,18 +1,18 @@
 use anyhow::{Context, Result};
 
 pub mod dropoff;
+pub mod editorial;
+mod sequence;
 pub use dropoff::{detect_cognitive_dropoffs, DropoffZone};
 pub mod patches;
 pub use patches::{apply_critic_patches, parse_critic_patches, CriticPatchOp, PatchApplyReport};
 use cinecore_audio::SoundDesignPlan;
 use cinecore_gfx::{MotionGfxPlan, PunchInCue};
 use cinecore_ir::{BeatTier, CartridgeSpec, MediaAtom, ShotSize, SolvedNode, SolvedTimeline, VaultStore};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BeatCritique {
@@ -47,6 +47,11 @@ pub struct TimelineCritiqueReport {
     pub score_before_refine: f64,
     #[serde(default)]
     pub weak_beats: Vec<BeatCritique>,
+    /// Include issues even when a strong score elsewhere masks the problem.
+    #[serde(default)]
+    pub issue_beats: std::collections::BTreeMap<String, Vec<usize>>,
+    #[serde(default)]
+    pub requires_review: bool,
     #[serde(default)]
     pub refill_queries: Vec<String>,
     #[serde(default)]
@@ -73,8 +78,8 @@ impl TimelineCritiqueReport {
 
     pub fn to_markdown(&self) -> String {
         let mut md = format!(
-            "# CineCore 3.0 Critic-Refiner Audit Report — {}\n\n\
-             - **Final Score:** `{:.2}/10` (Grade `{}` | Before Auto-Refine: `{:.2}/10`)\n\
+            "# CineCore Critic-Refiner Audit Report — {}\n\n\
+             - **Timeline estimate:** `{:.2}/10` (Grade `{}` | Before Auto-Refine: `{:.2}/10`)\n\
              - **Threshold:** `{:.2}/10` | **Beats < Threshold:** `{}/{}`\n\
              - **Auto-Refinements Applied:** `{}`\n\
              - **Axis Breakdown:** Entity `{:.2}` | Cleanliness `{:.2}` | Pacing `{:.2}` | Polish `{:.2}`\n\n\
@@ -94,6 +99,12 @@ impl TimelineCritiqueReport {
         );
         for line in &self.actionable_summary {
             md.push_str(&format!("- {line}\n"));
+        }
+        if !self.issue_beats.is_empty() {
+            md.push_str("\n## Flags across all beats\n");
+            for (issue, ids) in &self.issue_beats {
+                md.push_str(&format!("- `{issue}` ({} beats) {:?}\n", ids.len(), ids));
+            }
         }
         if !self.dropoff_zones.is_empty() {
             md.push_str("\n## Cognitive Drop-off Risk Zones\n");
@@ -135,24 +146,6 @@ impl TimelineCritiqueReport {
     }
 }
 
-fn parse_siglip_from_reason(reason: &str) -> Option<f64> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"SigLIP=([-0-9.]+)").unwrap());
-    re.captures(reason).and_then(|c| c[1].parse::<f64>().ok())
-}
-
-fn chosen_siglip(sn: &SolvedNode) -> f64 {
-    let Some(aid) = sn.chosen_atom_id.as_deref() else {
-        return 0.0;
-    };
-    sn.top_candidates
-        .iter()
-        .find(|c| c.atom_id == aid)
-        .or_else(|| sn.top_candidates.first())
-        .and_then(|c| parse_siglip_from_reason(&c.reason))
-        .unwrap_or(0.095)
-}
-
 fn is_strict_era_clash(req_phase: &str, atom_phase: &str) -> bool {
     (req_phase.eq_ignore_ascii_case("then") && atom_phase.eq_ignore_ascii_case("now"))
         || (req_phase.eq_ignore_ascii_case("now") && atom_phase.eq_ignore_ascii_case("then"))
@@ -172,15 +165,15 @@ fn compute_entity_and_cleanliness(
     issues: &mut Vec<String>,
 ) -> (f64, f64) {
     let n = &sn.node;
-    if n.channel.eq_ignore_ascii_case("gfx") {
-        return (9.5, 10.0);
-    }
     let Some(atom) = atom_opt else {
         issues.push("missing_chosen_atom".into());
         return (0.0, 0.0);
     };
 
-    let mut entity: f64 = if siglip >= 0.125 {
+    let mut entity: f64 = if !siglip.is_finite() {
+        issues.push("unverified_selection".into());
+        5.0
+    } else if siglip >= 0.125 {
         9.7
     } else if siglip >= 0.105 {
         9.0
@@ -227,17 +220,19 @@ fn compute_entity_and_cleanliness(
         clean -= 2.5;
         issues.push("lip_flap_on_broll".into());
     }
-    if atom.has_corner_bug {
+    if atom.has_corner_bug && atom.crop_zoom <= 1.01 {
         clean -= 1.5;
         issues.push("corner_bug_present".into());
     }
-    if atom.has_burned_subs {
-        clean -= 2.2;
-        issues.push("burned_in_subtitles".into());
-    }
-    if atom.has_streamer_pip {
-        clean -= 2.5;
-        issues.push("streamer_pip_box".into());
+    if !atom.overlay_cropped_out {
+        if atom.has_burned_subs {
+            clean -= 2.2;
+            issues.push("burned_in_subtitles".into());
+        }
+        if atom.has_streamer_pip {
+            clean -= 2.5;
+            issues.push("streamer_pip_box".into());
+        }
     }
     if atom.width > 0 && atom.width < 720 {
         clean -= 1.5;
@@ -372,9 +367,29 @@ pub fn evaluate_timeline(
             }
         }
         let mut issues = Vec::new();
-        let siglip = chosen_siglip(sn);
-
-        let (entity_score, clean_score) = compute_entity_and_cleanliness(sn, atom_opt, siglip, &mut issues);
+        let siglip = sn.chosen_similarity().unwrap_or(f64::NAN);
+        let (entity_score, clean_score) = if atom_opt.is_none() && n.channel.eq_ignore_ascii_case("gfx")
+            && (gfx_beats.contains(&n.id) || !n.gfx_html_path.is_empty() || !n.overlay_elements.is_empty()) {
+            issues.push("unverified_graphic".into());
+            (5.0, 8.0)
+        } else {
+            compute_entity_and_cleanliness(sn, atom_opt, siglip, &mut issues)
+        };
+        if let Some(a) = atom_opt {
+            if !n.accepts_take(a) || !n.cast_matches(a) { issues.push("take_constraint_conflict".into()); }
+            if a.audio_tags.iter().any(|t|t=="speech_without_detected_face") {issues.push("check_speech_frames".into());}
+            if n.tier==BeatTier::Hero && a.has_lip_flap && !tl.voice_path.is_empty() {issues.push("check_speech_frames".into());}
+            if n.pinned_atom_id.as_ref().is_some_and(|pin| pin != &a.atom_id) {
+                issues.push("broken_lock".into());
+            }
+            match sn.playback(a, None) {
+                Err(_) => issues.push("insufficient_source".into()),
+                Ok(p) if p.fitted && p.speed < 0.75 => issues.push("heavy_slowdown".into()),
+                Ok(p) if p.fitted => issues.push("source_range_adjusted".into()),
+                _ => {}
+            }
+        }
+        if sn.needs_refill { issues.push("needs_refill".into()); }
 
         let mut pacing = 9.5f64;
         if cartridge.max_continuous_source_ms > 0 {
@@ -510,6 +525,18 @@ pub fn evaluate_timeline(
     let avg_pol = critiques.iter().map(|c| c.polish_score).sum::<f64>() / n_total;
     let mut overall_score = critiques.iter().map(|c| c.overall_score).sum::<f64>() / n_total;
 
+    let mut issue_beats = std::collections::BTreeMap::<String, Vec<usize>>::new();
+    for c in &critiques {
+        for issue in &c.issues {
+            let key = issue.split('(').next().unwrap_or(issue);
+            issue_beats.entry(key.to_string()).or_default().push(c.beat_id);
+        }
+    }
+    let critical = ["missing_chosen_atom", "insufficient_source", "take_constraint_conflict", "broken_lock"]
+        .iter().any(|k| issue_beats.contains_key(*k));
+    let requires_review = critical || ["unverified_selection", "low_siglip", "lip_flap_on_broll",
+            "unverified_graphic", "heavy_slowdown", "needs_refill", "check_speech_frames"]
+        .iter().any(|k| issue_beats.contains_key(*k)) || critiques.iter().any(|c| c.overall_score < threshold);
     let mut weak_beats: Vec<BeatCritique> = critiques
         .into_iter()
         .filter(|c| c.overall_score < threshold)
@@ -553,9 +580,11 @@ pub fn evaluate_timeline(
             "Match Floor Guard: {refill_flagged} beat(s) flagged 'needs_refill' (SigLIP < 0.085 or missing candidate) — switch to HTML GFX or run targeted refill."
         ));
     }
-    if weak_beats.is_empty() && !missing_long_bible && !missing_univ_bible {
-        actionable_summary.push("All beats passed threshold cleanly; timeline ready for final render.".into());
-    } else if !weak_beats.is_empty() {
+    actionable_summary.push("Timeline estimates only. Check the rendered program against the recording before approval.".into());
+    if let Some(ids) = issue_beats.get("lip_flap_on_broll") {
+        actionable_summary.push(format!("Review {} B-roll shots with a speech flag. This may come from subtitle overlap and does not establish visible lip motion.", ids.len()));
+    }
+    if !weak_beats.is_empty() {
         actionable_summary.push(format!(
             "{} beat(s) scored below {:.2}/10 — run `cinecore hunt-v3` with the suggested refill queries if higher visual match is desired.",
             weak_beats.len(),
@@ -593,6 +622,11 @@ pub fn evaluate_timeline(
         }
     }
 
+    if critical {
+        grade = "D".into();
+    } else if requires_review && matches!(grade.as_str(), "S+" | "S" | "A") {
+        grade = "B".into();
+    }
     let dropoff_zones = detect_cognitive_dropoffs(tl, vault);
     for z in &dropoff_zones {
         actionable_summary.push(format!(
@@ -618,6 +652,8 @@ pub fn evaluate_timeline(
         auto_refinements_applied: 0,
         score_before_refine: overall_score,
         weak_beats,
+        issue_beats,
+        requires_review,
         refill_queries,
         actionable_summary,
         dropoff_zones,
@@ -661,7 +697,8 @@ pub fn critique_and_refine(
             .collect();
 
         // 1. Swap weak/unclean chosen atoms for strictly better clean unused candidates
-        for sn in &mut tl.nodes {
+        for pos in 0..tl.nodes.len() {
+            let sn=&tl.nodes[pos];
             let Some(wb) = weak_ids.get(&sn.node.id) else {
                 continue;
             };
@@ -683,11 +720,13 @@ pub fn critique_and_refine(
                 if !req_phase.is_empty() && is_strict_era_clash(req_phase, &atom.phase) {
                     continue;
                 }
-                if !atom.clean || (sn.node.tier == BeatTier::Broll && atom.has_lip_flap) {
+                if !sn.node.accepts_auto_swap(atom) {
                     continue;
                 }
+                if tl.proposed_take(sn.node.id,&cand.atom_id,false,&atom_map).is_err(){continue;}
                 let mut tmp_issues = Vec::new();
-                let sig = parse_siglip_from_reason(&cand.reason).unwrap_or(0.09);
+                let Some(sig) = cand.similarity() else { continue; };
+                if sig < sn.node.similarity_floor() && !sn.node.explicit_evidence() { continue; }
                 let (e_sc, c_sc) = compute_entity_and_cleanliness(sn, Some(atom), sig, &mut tmp_issues);
                 let proxy = 0.65 * e_sc + 0.35 * c_sc;
                 let cur_proxy = 0.65 * wb.entity_match_score + 0.35 * wb.cleanliness_score;
@@ -701,7 +740,7 @@ pub fn critique_and_refine(
                     used_atoms.remove(&old);
                 }
                 used_atoms.insert(new_id.clone());
-                sn.chosen_atom_id = Some(new_id);
+                tl.nodes[pos].replace_take(new_id, false);
                 applied += 1;
             }
         }
@@ -719,6 +758,7 @@ pub fn critique_and_refine(
             for sn in &tl.nodes {
                 total_dur = total_dur.max(sn.node.end_ms);
                 if flat_beat_ids.contains(&sn.node.id)
+                    && !sn.node.reserves_picture()
                     && !existing_punch_beats.contains(&sn.node.id)
                     && sn.node.duration_ms() >= 1500
                 {
@@ -752,7 +792,7 @@ pub fn critique_and_refine(
         final_rep.actionable_summary.insert(
             0,
             format!(
-                "Critic-Refiner applied {} refinement(s), lifting overall score from {:.2}/10 to {:.2}/10.",
+                "Critic applied {} edits. Diagnostic score before {:.2}/10, after {:.2}/10.",
                 applied, score_before, final_rep.overall_score
             ),
         );
@@ -769,8 +809,8 @@ mod tests {
     #[test]
     fn critic_flags_lip_flap_and_auto_refines_to_clean_candidate() {
         let mk_atom = |id: &str, lip_flap: bool| MediaAtom {
-            atom_id: id.into(), source_id: id.into(), source_title: id.into(), uri: "x".into(),
-            kind: "video".into(), phase: "then".into(), start_ms: 0, end_ms: 3500, width: 1920, height: 1080,
+            atom_id: id.into(), source_id: id.into(), source_title: id.into(), uri: id.into(),
+            kind: "video".into(), phase: "then".into(), start_ms: 0, end_ms: 17000, width: 1920, height: 1080,
             luma: 0.5, motion_energy: 0.1, shot_size: ShotSize::MS, has_lip_flap: lip_flap,
             transcript: "".into(), action_caption: "".into(), phash: "0".into(), clean: !lip_flap,
             tags: vec!["char_01".into()], embedding: vec![1.0], thumb_path: "".into(), crop_zoom: 1.0,
@@ -803,8 +843,8 @@ mod tests {
                     },
                     chosen_atom_id: Some("dirty_talker".into()),
                     top_candidates: vec![
-                        CandidatePick { atom_id: "dirty_talker".into(), score: 10.0, reason: "SigLIP=0.1100".into() },
-                        CandidatePick { atom_id: "clean_broll".into(), score: 9.8, reason: "SigLIP=0.1120".into() },
+                        CandidatePick { window: None, visual_similarity: None, atom_id: "dirty_talker".into(), score: 10.0, reason: "SigLIP=0.1100".into() },
+                        CandidatePick { window: None, visual_similarity: None, atom_id: "clean_broll".into(), score: 9.8, reason: "SigLIP=0.1120".into() },
                     ],
                     ..Default::default()
                 },
@@ -873,7 +913,7 @@ mod tests {
                         is_hook: false, ..Default::default()
                     },
                     chosen_atom_id: Some("late_min105".into()),
-                    top_candidates: vec![CandidatePick { atom_id: "late_min105".into(), score: 10.0, reason: "SigLIP=0.1100".into() }],
+                    top_candidates: vec![CandidatePick { window: None, visual_similarity: None, atom_id: "late_min105".into(), score: 10.0, reason: "SigLIP=0.1100".into() }],
                     ..Default::default()
                 },
                 SolvedNode {
@@ -884,7 +924,7 @@ mod tests {
                         is_hook: false, ..Default::default()
                     },
                     chosen_atom_id: Some("early_min11".into()),
-                    top_candidates: vec![CandidatePick { atom_id: "early_min11".into(), score: 10.0, reason: "SigLIP=0.1100".into() }],
+                    top_candidates: vec![CandidatePick { window: None, visual_similarity: None, atom_id: "early_min11".into(), score: 10.0, reason: "SigLIP=0.1100".into() }],
                     ..Default::default()
                 },
             ],
@@ -917,7 +957,7 @@ mod tests {
                     ..Default::default()
                 },
                 chosen_atom_id: Some(format!("p{i}")),
-                top_candidates: vec![CandidatePick { atom_id: format!("p{i}"), score: 10.0, reason: "SigLIP=0.1400".into() }],
+                top_candidates: vec![CandidatePick { window: None, visual_similarity: None, atom_id: format!("p{i}"), score: 10.0, reason: "SigLIP=0.1400".into() }],
                 ..Default::default()
             })
             .collect();
@@ -990,7 +1030,7 @@ mod tests {
                         ..Default::default()
                     },
                     chosen_atom_id: Some("dirty1".into()),
-                    top_candidates: vec![CandidatePick {
+                    top_candidates: vec![CandidatePick { window: None, visual_similarity: None,
                         atom_id: "dirty1".into(),
                         score: 10.0,
                         reason: "SigLIP=0.1400".into(),
@@ -1006,7 +1046,7 @@ mod tests {
                         ..Default::default()
                     },
                     chosen_atom_id: Some("dirty2".into()),
-                    top_candidates: vec![CandidatePick {
+                    top_candidates: vec![CandidatePick { window: None, visual_similarity: None,
                         atom_id: "dirty2".into(),
                         score: 10.0,
                         reason: "SigLIP=0.1400".into(),
@@ -1056,6 +1096,7 @@ mod tests {
                 },
                 MediaAtom {
                     atom_id: "good_atom".into(),
+                    end_ms: 5000,
                     clean: true,
                     ..Default::default()
                 },
@@ -1068,12 +1109,12 @@ mod tests {
                     node: bp.nodes[0].clone(),
                     chosen_atom_id: Some("bad_atom".into()),
                     top_candidates: vec![
-                        CandidatePick {
+                        CandidatePick { window: None, visual_similarity: None,
                             atom_id: "bad_atom".into(),
                             score: 12.0,
                             reason: "first".into(),
                         },
-                        CandidatePick {
+                        CandidatePick { window: None, visual_similarity: Some(0.126),
                             atom_id: "good_atom".into(),
                             score: 11.5,
                             reason: "second".into(),
@@ -1083,7 +1124,7 @@ mod tests {
                 },
                 SolvedNode {
                     node: bp.nodes[1].clone(),
-                    chosen_atom_id: Some("good_atom".into()),
+                    chosen_atom_id: None,
                     ..Default::default()
                 },
             ],
@@ -1123,7 +1164,28 @@ mod tests {
         )
         .unwrap();
 
+        let mut unmeasured=tl.clone();
+        unmeasured.nodes[0].top_candidates[1].visual_similarity=None;
+        let skipped=apply_critic_patches(&ops[2..3],None,Some(&mut unmeasured),None,Some(&vault));
+        assert_eq!(skipped.applied,0);
+        assert_eq!(unmeasured.nodes[0].chosen_atom_id.as_deref(),Some("bad_atom"));
+        // Reject a duplicate, a stale swap and an attempt to override a lock.
+        let mut duplicate = tl.clone();
+        duplicate.nodes[1].chosen_atom_id = Some("good_atom".into());
+        let dup = apply_critic_patches(&ops[2..3], None, Some(&mut duplicate), None, Some(&vault));
+        assert_eq!(dup.applied, 0);
+        assert!(duplicate.nodes[0].needs_refill);
+        duplicate.nodes[1].chosen_atom_id = None;
+        duplicate.nodes[0].node.pinned_atom_id = Some("bad_atom".into());
+        let pinned = apply_critic_patches(&ops[2..3], None, Some(&mut duplicate), None, Some(&vault));
+        assert_eq!(pinned.applied, 0);
+        assert_eq!(duplicate.nodes[0].chosen_atom_id.as_deref(), Some("bad_atom"));
+        tl.nodes[0].best_in_offset_ms = 4200;
         let rep = apply_critic_patches(&ops, Some(&mut bp), Some(&mut tl), Some(&mut gp), Some(&vault));
+        assert_eq!(tl.nodes[0].best_in_offset_ms, 0);
+        let stale = apply_critic_patches(&ops[2..3], None, Some(&mut tl), None, Some(&vault));
+        assert_eq!(stale.applied, 0);
+        assert!(!tl.nodes[0].needs_refill);
         assert_eq!(rep.total_ops, 5);
         assert_eq!(rep.applied, 5);
         assert_eq!(rep.skipped, 0);
@@ -1154,7 +1216,7 @@ mod tests {
                     },
                     chosen_atom_id: Some("bad_only".into()),
                     best_in_offset_ms: 100,
-                    top_candidates: vec![CandidatePick {
+                    top_candidates: vec![CandidatePick { window: None, visual_similarity: None,
                         atom_id: "bad_only".into(),
                         score: 9.0,
                         reason: "only".into(),
@@ -1224,5 +1286,50 @@ mod tests {
         let zones = detect_cognitive_dropoffs(&tl, &vault);
         assert!(!zones.is_empty());
         assert!(zones.iter().any(|z| z.risk_reason.contains("uninterrupted") || z.risk_reason.contains("Monotonous")));
+    }
+
+    #[test]
+    fn critic_does_not_flag_cleanly_cropped_sub_or_pip() {
+        let mut a = MediaAtom {
+            atom_id: "safe_nasa".into(),
+            source_id: "nasa_1".into(),
+            uri: "nasa.mp4".into(),
+            kind: "video".into(),
+            start_ms: 0,
+            end_ms: 5000,
+            width: 1920,
+            height: 1080,
+            clean: true,
+            luma: 0.45,
+            embedding: vec![1.0, 0.0],
+            has_burned_subs: true,
+            has_corner_bug: true,
+            crop_zoom: 1.48,
+            crop_offset_y: -0.22,
+            overlay_cropped_out: true,
+            ..Default::default()
+        };
+        let sn = SolvedNode {
+            node: StoryNode {
+                id: 1,
+                start_ms: 0,
+                end_ms: 4000,
+                tier: BeatTier::Broll,
+                ..Default::default()
+            },
+            chosen_atom_id: Some("safe_nasa".into()),
+            ..Default::default()
+        };
+        let mut issues = Vec::new();
+        let (_, clean_cropped) = compute_entity_and_cleanliness(&sn, Some(&a), 0.14, &mut issues);
+        assert!(issues.is_empty(), "Cleanly safe-cropped clip should emit no overlay issues, got {issues:?}");
+        assert!(clean_cropped >= 9.9, "Expected full cleanliness score, got {clean_cropped}");
+
+        a.overlay_cropped_out = false;
+        a.crop_zoom = 1.0;
+        let mut uncropped_issues = Vec::new();
+        let (_, clean_uncropped) = compute_entity_and_cleanliness(&sn, Some(&a), 0.14, &mut uncropped_issues);
+        assert!(uncropped_issues.contains(&"burned_in_subtitles".to_string()));
+        assert!(clean_uncropped < clean_cropped);
     }
 }

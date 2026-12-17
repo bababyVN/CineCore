@@ -30,7 +30,7 @@ def expression(segment, prop, base, fps):
     )
     pts = sorted(
         {
-            max(0, round(int(k["time_offset"]) * fps / 1e6)): bound(
+            max(0, (int(k["time_offset"]) * fps + 500_000) // 1_000_000): bound(
                 k["values"][0], -8, 8
             )
             for k in kfs
@@ -143,12 +143,17 @@ class Layers:
             for t in self.data["materials"].get("transitions", [])
         }
         self.vis = {m["id"]: m for m in self.data["materials"]["videos"]}
+        self.blur = {m["id"] for m in self.data["materials"].get("canvases", [])
+                     if m.get("type") == "canvas_blur" and m.get("blur", 0) > 0}
         self.summary = {
             "keyframed_shots": sum(bool(s.get("common_keyframes")) for s in self.v1),
             "dissolves": 0,
             "text_segments": 0,
             "overlay_tracks": {},
         }
+
+    def has_blur(self, index):
+        return any(ref in self.blur for ref in self.v1[index].get("extra_material_refs", []))
 
     def transition(self, index):
         if index < 1:
@@ -196,8 +201,9 @@ class Layers:
     def finish(self, tmp, width, height, fps, total):
         # V2 grain, V3 vignette, V4 branding, V5 rendered scenes. Reuse contiguous tiled sources.
         sources = []
-        for key in ("V2", "V3", "V4", "V5"):
-            segments = [s for s in self.tracks.get(key, []) if s.get("visible", True)]
+        for key in ("V2", "V3", "V4", "V5", "V6"):
+            segments = [s for s in self.tracks.get(key, []) if s.get("visible", True)
+                        and s["target_timerange"]["start"] < total]
             self.summary["overlay_tracks"][key] = len(segments)
             for s in segments:
                 media = self.vis[s["material_id"]]
@@ -225,7 +231,7 @@ class Layers:
                         "path": path,
                         "photo": media["type"] == "photo",
                         "start": tgt["start"],
-                        "duration": tgt["duration"],
+                        "duration": min(tgt["duration"], total - tgt["start"]),
                         "off": src["start"],
                         "opacity": opacity,
                         "repeat": False,
@@ -239,12 +245,15 @@ class Layers:
         for count, group in enumerate(groups):
             cmd = [*FF, "-filter_complex_threads", "2"]
             cmd += (
-                ["-f", "concat", "-safe", "1", "-i", "parts.txt"]
+                ["-reinit_filter", "0", "-f", "concat", "-safe", "1", "-i", "parts.txt"]
                 if count == 0
                 else ["-i", f"layer{count - 1}.mp4"]
             )
             cmd += ["-i", "master.wav"]
-            chain = [f"[0:v]setpts=PTS-STARTPTS,fps={fps},setsar=1[base0]"]
+            # Parts already use the difference of absolute frame boundaries.
+            # Count them directly. Concat packet timestamps round at each join.
+            frame_count = (total * fps + 500_000) // 1_000_000
+            chain = [f"[0:v]settb=1/{fps},setpts=N,setsar=1[base0]"]
             for j, layer in enumerate(group):
                 p = layer["path"]
                 st = layer["start"] / 1e6
@@ -270,7 +279,7 @@ class Layers:
                 )
             final = count == len(groups) - 1
             subtitle = "ass=captions.ass," if n and final else ""
-            chain.append(f"[base{len(group)}]{subtitle}format=yuv420p[video]")
+            chain.append(f"[base{len(group)}]{subtitle}trim=end_frame={frame_count},settb=1/{fps},setpts=N,format=yuv420p[video]")
             (tmp / "layers.txt").write_text(";\n".join(chain), encoding="ascii")
             cmd += [
                 "-/filter_complex",
@@ -292,6 +301,7 @@ class Layers:
                 cmd += [
                     "-map",
                     "1:a:0",
+                    "-af", f"apad,atrim=end_sample={(total*48000+500_000)//1_000_000}",
                     "-c:a",
                     "aac",
                     "-b:a",
@@ -299,6 +309,6 @@ class Layers:
                     "-movflags",
                     "+faststart",
                 ]
-            cmd += ["-t", total / 1e6, "review.mp4" if final else f"layer{count}.mp4"]
+            cmd += ["-enc_time_base:v", f"1:{fps}", "-fps_mode", "passthrough", "review.mp4" if final else f"layer{count}.mp4"]
             subprocess.run(list(map(str, cmd)), check=True, cwd=tmp, timeout=7200)
         return self.summary

@@ -13,7 +13,7 @@ pub(super) fn make_speed_with_profile(
     }
     match profile {
         SpeedProfile::RampIn => {
-            let eff = 1.18;
+            let eff = profile.rate();
             let val = json!({
                 "id": new_id(),
                 "type": "speed",
@@ -33,7 +33,7 @@ pub(super) fn make_speed_with_profile(
             (val, eff)
         }
         SpeedProfile::ImpactSlowMo => {
-            let eff = 0.92;
+            let eff = profile.rate();
             let val = json!({
                 "id": new_id(),
                 "type": "speed",
@@ -54,7 +54,7 @@ pub(super) fn make_speed_with_profile(
             (val, eff)
         }
         SpeedProfile::FastMontage => {
-            let eff = 1.35;
+            let eff = profile.rate();
             (make_speed_with(eff), eff)
         }
         SpeedProfile::Normal => (make_speed_with(1.0), 1.0),

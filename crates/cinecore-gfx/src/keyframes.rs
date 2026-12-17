@@ -23,13 +23,13 @@ pub fn make_punch_in_keyframes(
     dur_us: u64,
     base_scale: f64,
     peak_scale: f64,
-    _hold_us: u64,
+    hold_us: u64,
 ) -> Vec<Value> {
-    let safe_dur = dur_us.max(600_000);
-    let end_t = snap_kf_end_us(safe_dur);
-    let s0 = base_scale.clamp(1.0, 1.34);
+    if dur_us<100_000{return Vec::new();}
+    let end_t=snap_kf_end_us(dur_us).min(dur_us.saturating_sub(hold_us).max(100_000));
+    let s0 = base_scale.clamp(1.0, 1.85);
     let factor = peak_scale.clamp(1.02, 1.06);
-    let s1 = (s0 * factor).clamp(1.02, 1.40);
+    let s1 = (s0 * factor).clamp(1.02, 1.96);
 
     let build_axis = |prop: &str| {
         json!({
@@ -69,9 +69,9 @@ pub fn make_smart_ken_burns_keyframes(
 ) -> Vec<Value> {
     let safe_dur = dur_us.max(600_000);
     let end_t = snap_kf_end_us(safe_dur);
-    let safe_base = base_scale.clamp(1.0, 1.34);
-    let s_lo = (safe_base * 1.04).clamp(1.04, 1.36);
-    let s_hi = (safe_base * 1.15).clamp(s_lo + 0.04, 1.42);
+    let safe_base = base_scale.clamp(1.0, 1.85);
+    let s_lo = (safe_base * 1.03).clamp(1.03, 1.88);
+    let s_hi = (safe_base * 1.12).clamp(s_lo + 0.03, 1.98);
     let (s0, s1) = if zoom_in { (s_lo, s_hi) } else { (s_hi, s_lo) };
 
     let fx = focal_x.clamp(0.15, 0.85);
@@ -134,6 +134,13 @@ pub fn make_smart_ken_burns_keyframes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editorial_push_arrives_on_emphasis_and_holds(){
+        let axes=make_punch_in_keyframes(3200000,1.,1.04,1700000);
+        assert_eq!(axes.len(),2);
+        for axis in axes{assert_eq!(axis["keyframe_list"][1]["time_offset"],1500000);}
+    }
 
     #[test]
     fn smart_ken_burns_keeps_top_face_framed_within_safe_margin() {

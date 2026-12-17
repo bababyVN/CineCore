@@ -1,3 +1,6 @@
+mod coverage;
+mod placement;
+use placement::Placement;
 pub mod rerank;
 pub mod subshot_trim;
 pub use rerank::{collect_diverse_top_candidates, compute_visual_subtext_bonus};
@@ -29,7 +32,7 @@ pub fn phash_hamming(a: &str, b: &str) -> u32 {
 }
 
 fn word_set(s: &str) -> HashSet<String> {
-    s.to_ascii_lowercase()
+    s.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() >= 3)
         .map(str::to_string)
@@ -141,73 +144,41 @@ pub fn score_unary_with_digest(
     digest: Option<&VideoDigest>,
     cartridge: &CartridgeSpec,
 ) -> Option<(f64, String)> {
-    if !atom.clean || atom.has_burned_subs || atom.has_streamer_pip {
+    let evidence=coverage::measure(node,node_emb,atom);
+    score_with_evidence(node,node_emb,atom,digest,cartridge,&evidence)
+}
+
+fn score_with_evidence(
+    node: &StoryNode,
+    node_emb: Option<&[f32]>,
+    atom: &MediaAtom,
+    digest: Option<&VideoDigest>,
+    cartridge: &CartridgeSpec,
+    evidence: &coverage::Evidence,
+) -> Option<(f64, String)> {
+    if !node.accepts_take(atom) || !node.cast_matches(atom) {
         return None;
     }
-    if let Some(pin) = &node.pinned_atom_id {
-        if &atom.atom_id != pin {
-            return None;
-        }
-        let sim = node_emb.map(|ne| cosine_sim(ne, &atom.embedding) as f64).unwrap_or(0.0);
-        let reason = format!(
-            "SigLIP={:.3} | {:?} | motion={:.3}{} | {} | LLM_PINNED",
-            sim,
-            atom.shot_size,
-            atom.motion_energy,
-            if atom.has_lip_flap { " | speech" } else { " | no-speech" },
-            atom.source_id
-        );
-        return Some((1000.0 + sim * 10.0, reason));
-    }
+    if node.pinned_atom_id.as_ref().is_some_and(|pin|pin!=&atom.atom_id) { return None; }
     if !atom.is_photo() && atom.width > 0 && atom.height > 0 && atom.width.min(atom.height) < 240 {
         return None;
-    }
-
-    // Strict Hero source isolation when Editor pinned a required_source_id
-    if node.tier == BeatTier::Hero {
-        if let Some(req_id) = &node.required_source_id {
-            if &atom.source_id != req_id {
-                return None;
-            }
-        }
-    }
-
-    // Strict Entity Scope isolation (prevents mixing different actors in multi-star docs)
-    if let Some(req_scope) = &node.required_scope {
-        if !atom.tags.iter().any(|t| t == req_scope) {
-            return None;
-        }
-    }
-
-    // Strict MediaMode matching
-    match node.media_mode {
-        MediaMode::Photo if !atom.is_photo() => return None,
-        MediaMode::Film if atom.is_photo() => return None,
-        MediaMode::Interview if atom.phase != "interview" => return None,
-        _ => {}
-    }
-
-    // Hard Scene Lock (CineCore 2.0 Narrative Engine)
-    if let Some(req_scene) = &node.required_scene_id {
-        if &atom.scene_id != req_scene {
-            return None;
-        }
     }
 
     let mut score = 0.0f64;
 
     // 1. 3-Vector Hybrid Recall: v_visual + neighbor v_temporal + calibrated v_story
-    let vis_sim = node_emb.map(|ne| cosine_sim(ne, &atom.embedding) as f64).unwrap_or(0.0);
+    let vis_sim = evidence.similarity.unwrap_or(0.0);
     let sim = vis_sim;
-    let has_emb = node_emb.is_some() && !atom.embedding.is_empty();
-    let visually_grounded = !has_emb || vis_sim >= 0.065;
+    let has_emb = evidence.similarity.is_some();
+    // Style can sort an offline shortlist. Only measured evidence can clear review.
+    let style_eligible = !has_emb || node.explicit_evidence() || vis_sim>=0.065;
     let temp_sim = if has_emb && !atom.temporal_embedding.is_empty() {
         node_emb.map(|ne| cosine_sim(ne, &atom.temporal_embedding) as f64).unwrap_or(vis_sim)
     } else {
         vis_sim
     };
     let visual_temporal_sim = 0.70 * vis_sim + 0.30 * temp_sim;
-    let story_bonus = if has_emb && visually_grounded && !atom.story_embedding.is_empty() {
+    let story_bonus = if has_emb && style_eligible && !atom.story_embedding.is_empty() {
         let story_raw = node_emb.map(|ne| cosine_sim(ne, &atom.story_embedding) as f64).unwrap_or(0.0);
         let story_aligned = ((story_raw - 0.55) / 0.35).clamp(0.0, 1.0) * 0.14;
         story_aligned * (cartridge.semantic_weight * 0.65)
@@ -228,7 +199,7 @@ pub fn score_unary_with_digest(
     // 1b. Soft Scene & Character affinity (soft guide, never a visual prison)
     if !node.preferred_scene_ids.is_empty() {
         if !atom.scene_id.is_empty() && node.preferred_scene_ids.iter().any(|s| s == &atom.scene_id) {
-            if visually_grounded || sim >= 0.055 {
+            if style_eligible || sim >= 0.055 {
                 score += 6.5;
             } else {
                 score += 1.0;
@@ -238,13 +209,12 @@ pub fn score_unary_with_digest(
         }
     }
     if !node.required_characters.is_empty() {
-        let cap_low = atom.action_caption.to_ascii_lowercase();
+
         let ch_hits = node
             .required_characters
             .iter()
             .filter(|rc| {
-                let r_low = rc.to_ascii_lowercase();
-                atom.characters.iter().any(|c| c.eq_ignore_ascii_case(rc)) || cap_low.contains(&r_low)
+                atom.characters.iter().any(|c| cinecore_ir::same_label(c,rc)) || atom.observed_throughout(rc)
             })
             .count();
         if ch_hits > 0 {
@@ -270,12 +240,33 @@ pub fn score_unary_with_digest(
         format!("{} {}", node.effective_cue(), node.quote_keywords.join(" "))
     };
     let cue_words = word_set(&cue_text_for_strategy);
+    let local_read=if atom.story_samples.is_empty(){None}else{
+        let p=Placement::for_take(node,atom,evidence.window.as_ref().map(|w|w.offset_ms)).ok()?;
+        let r=node.read_range(atom,p.offset_ms,p.offset_ms.saturating_add((p.end_us-p.start_us).div_ceil(1000)));
+        if r.tone.is_some() || r.performance.is_some(){Some(r)}else{None}
+    };
+    if let Some(r)=&local_read{
+        if r.adjustment<0. || (has_emb && vis_sim>=node.similarity_floor()) || node.explicit_evidence(){score+=r.adjustment;}
+    }
+    let sound=if atom.is_photo() || (atom.audio_spans.is_empty() && atom.dialogue_spans.is_empty() && atom.audio_tags.is_empty() && atom.transcript.is_empty()) {
+        cinecore_ir::SoundWindow::default()
+    }else{
+    let placement=Placement::for_take(node,atom,evidence.window.as_ref().map(|w|w.offset_ms)).ok()?;
+    let length=(placement.end_us-placement.start_us).div_ceil(1000);
+    let sound=atom.sound_window(placement.offset_ms,placement.offset_ms.saturating_add(length));
+    if node.tier==BeatTier::Quote && sound.measured_ms>0 {
+        if (sound.measured_ms>=length && sound.quiet_ms==sound.measured_ms) ||
+            atom.silent_line(placement.offset_ms,placement.offset_ms.saturating_add(length)){return None;}
+        score-=3.0*sound.clipped_ms as f64/sound.measured_ms as f64;
+    }
+    sound
+    };
     let spoken_words = word_set(&format!(
         "{} {} {} {}",
-        atom.transcript,
+        sound.transcript,
         atom.dense_labels.join(" "),
         atom.ocr_text,
-        atom.audio_tags.join(" "),
+        sound.tags.join(" "),
     ));
     let transcript_overlap = cue_words.intersection(&spoken_words).count() as f64;
     score += (transcript_overlap * cartridge.transcript_weight).min(6.0);
@@ -301,7 +292,7 @@ pub fn score_unary_with_digest(
             pack_obj_tag.push_str(" | PackFit");
         }
     }
-    if visually_grounded && !atom.detected_objects.is_empty() && !cue_words.is_empty() {
+    if style_eligible && !atom.detected_objects.is_empty() && !cue_words.is_empty() {
         let mut matched_labels: HashSet<String> = HashSet::new();
         for obj in &atom.detected_objects {
             if obj.score < 0.25 {
@@ -337,7 +328,7 @@ pub fn score_unary_with_digest(
         BeatTier::Broll if cartridge.forbid_lip_flap_on_broll && atom.has_lip_flap => {
             score -= 4.2;
         }
-        BeatTier::Quote if atom.has_lip_flap => {
+        BeatTier::Quote if sound.speech_ms>0 || sound.tags.contains(&"dialogue_active") => {
             score += 5.0;
         }
         _ => {}
@@ -356,13 +347,19 @@ pub fn score_unary_with_digest(
 
     // 6. Clean frame & moving footage preference
     if atom.has_corner_bug {
-        score -= 0.35;
+        score -= if atom.crop_zoom > 1.01 { 0.15 } else { 0.35 };
     }
-    if atom.has_burned_subs {
-        score -= 4.5;
-    }
-    if atom.has_streamer_pip {
-        score -= 5.5;
+    if atom.overlay_cropped_out {
+        // Smart Safe-Zoom + Directional Pan cleanly pushes edge overlays off-frame;
+        // apply only a subtle tie-breaker so uncropped native footage still wins ties.
+        score -= 0.25 * (atom.crop_zoom as f64 - 1.0).clamp(0.0, 0.85);
+    } else {
+        if atom.has_burned_subs {
+            score -= 4.5;
+        }
+        if atom.has_streamer_pip {
+            score -= 5.5;
+        }
     }
     if node.media_mode == MediaMode::Auto {
         if !atom.is_photo() {
@@ -411,20 +408,20 @@ pub fn score_unary_with_digest(
             && card.best_for_intents.contains(&node.intent)
         {
             intent_tag = " | IntentMatch".to_string();
-            if visually_grounded {
+            if style_eligible {
                 score += if card.auto_inferred { 2.0 } else { 12.0 };
             }
         }
         if !node.target_color_mood.is_empty()
             && card.color_mood.eq_ignore_ascii_case(&node.target_color_mood)
-            && visually_grounded
+            && style_eligible
         {
             score += if card.auto_inferred { 1.5 } else { 5.0 };
         }
-        if card.vlm_verified_clean && !card.auto_inferred && visually_grounded {
+        if card.vlm_verified_clean && !card.auto_inferred && style_eligible {
             score += 6.0;
         }
-        if visually_grounded && card.aesthetic_score > 0.0 {
+        if style_eligible && card.aesthetic_score > 0.0 {
             let aes_w = if card.auto_inferred { 0.15 } else { 0.60 };
             score += (card.aesthetic_score.clamp(0.0, 10.0) as f64) * aes_w;
         }
@@ -432,7 +429,7 @@ pub fn score_unary_with_digest(
         // 7b. Emotion / Vibe alignment (penalties always active, positive bonus gated on visual grounding)
         let emo_w = if card.auto_inferred { 0.30 } else { 1.0 };
         let raw_emo = mood_vibe_affinity(eff_mood, &card.vibes);
-        if raw_emo < 0.0 || visually_grounded {
+        if local_read.is_none() && (raw_emo < 0.0 || style_eligible) {
             score += raw_emo * emo_w;
         }
 
@@ -461,7 +458,7 @@ pub fn score_unary_with_digest(
                 }
             }
             "cinematic_film" | "documentary_real" => {
-                if visually_grounded {
+                if style_eligible {
                     score += 1.0;
                 }
             }
@@ -478,7 +475,7 @@ pub fn score_unary_with_digest(
             intent_tag.push_str(&format!(" | {ft}"));
         }
     }
-    if visually_grounded && !ctx_blob.trim().is_empty() {
+    if style_eligible && !ctx_blob.trim().is_empty() {
         let ctx_words = word_set(&ctx_blob);
         let ctx_overlap = cue_words.intersection(&ctx_words).count() as f64;
         score += (ctx_overlap * 0.65).min(2.5);
@@ -499,15 +496,30 @@ pub fn score_unary_with_digest(
         format!(" | {}", atom.scene_id)
     };
     let mut artifact_tag = String::new();
-    if atom.has_burned_subs {
-        artifact_tag.push_str(" | SUB!");
+    if atom.overlay_cropped_out {
+        artifact_tag.push_str(&format!(" | SAFE-CROP({:.2}x)", atom.crop_zoom));
+    } else {
+        if atom.has_burned_subs {
+            artifact_tag.push_str(" | SUB!");
+        }
+        if atom.has_streamer_pip {
+            artifact_tag.push_str(" | PIP!");
+        }
     }
-    if atom.has_streamer_pip {
-        artifact_tag.push_str(" | PIP!");
+    if let Some(w)=&evidence.window {
+        artifact_tag.push_str(&format!(" | range={}+{}ms support={}/{}",w.offset_ms,w.source_length_ms,w.consecutive_matches,w.samples));
     }
+    if sound.measured_ms>0 || sound.speech_ms>0 {
+        artifact_tag.push_str(&format!(" | local_audio={}ms speech={}ms clipped={}ms",sound.measured_ms,sound.speech_ms,sound.clipped_ms));
+    }
+    if let Some(r)=local_read{artifact_tag.push_str(&format!(" | local_tone={} support={}",r.tone.unwrap_or_default(),r.support));}
+    if node.pinned_atom_id.is_some() {artifact_tag.push_str(" | PINNED");}
+    if node.explicit_evidence() {artifact_tag.push_str(" | OBSERVED");}
+    score += node.framing_fit(atom.shot_size);
+    let semantic = if has_emb { format!("SigLIP={sim:.4}") } else { "visual=unmeasured".into() };
     let reason = format!(
-        "SigLIP={:.3} | {:?} | motion={:.3}{} | {}{}{}{}{}",
-        sim,
+        "{} | {:?} | motion={:.3}{} | {}{}{}{}{}",
+        semantic,
         atom.shot_size,
         atom.motion_energy,
         if atom.has_lip_flap { " | speech" } else { " | no-speech" },
@@ -518,6 +530,16 @@ pub fn score_unary_with_digest(
         artifact_tag
     );
     Some((score, reason))
+}
+
+// Only compare numbered parts of the same film. A UUID, stock ID or
+// provider's filename has no narrative ordering relative to another one.
+fn numbered_part(id: &str) -> Option<(&str, u32)> {
+    let pos = id.rfind(['_', '-', ' '])?;
+    let part = id.get(pos+1..)?;
+    if !part.get(..4)?.eq_ignore_ascii_case("part") { return None; }
+    let index = part[4..].parse().ok()?;
+    Some((&id[..pos], index))
 }
 
 fn transition_penalty(
@@ -537,7 +559,7 @@ fn transition_penalty(
         };
     }
 
-    let same_scene = !prev.scene_id.is_empty() && prev.scene_id == cur.scene_id;
+    let same_scene = prev.source_id == cur.source_id && !prev.scene_id.is_empty() && prev.scene_id == cur.scene_id;
     let same_block = match (
         prev_node.and_then(|n| n.visual_block_id.as_deref()),
         cur_node.visual_block_id.as_deref(),
@@ -591,10 +613,11 @@ fn transition_penalty(
                 } else {
                     pen += 12.0;
                 }
-            } else if cur.source_id > prev.source_id {
-                pen -= 1.5;
-            } else {
-                pen += 16.0;
+            } else if let (Some((left, p)), Some((right, c))) =
+                (numbered_part(&prev.source_id), numbered_part(&cur.source_id)) {
+                if left == right && !left.is_empty() && p != c {
+                    pen += if c < p { 16.0 } else { -1.5 };
+                }
             }
         }
         if prev.source_id == cur.source_id {
@@ -748,17 +771,12 @@ fn macro_pacing_affinity(
     }
 }
 
-fn ranges_overlap_ms(a0: u64, a1: u64, b0: u64, b1: u64, margin_ms: u64) -> bool {
-    a0 < b1.saturating_add(margin_ms) && b0 < a1.saturating_add(margin_ms)
-}
-
 #[derive(Clone)]
 struct BeamState {
     score: f64,
     picks: Vec<Option<usize>>,
     used_atoms: HashSet<usize>,
-    used_phashes: Vec<String>,
-    used_ranges: Vec<(String, u64, u64)>,
+    used_ranges: Vec<(usize, Placement)>,
     last_source_id: Option<String>,
     consecutive_source_ms: u64,
 }
@@ -782,43 +800,33 @@ fn content_id_penalty(
     }
 }
 
-fn extend_beam_state(
-    state: &BeamState,
-    prev_atom: Option<&MediaAtom>,
-    prev_node: Option<&StoryNode>,
-    cur_node: &StoryNode,
-    a_idx: usize,
-    atom: &MediaAtom,
-    u_score: f64,
-    play_start: u64,
-    play_end: u64,
-    cartridge: &CartridgeSpec,
-) -> BeamState {
-    let mut pen = prev_atom
-        .map(|pa| transition_penalty(prev_node, cur_node, pa, atom, cartridge))
-        .unwrap_or(0.0);
-    pen += content_id_penalty(state, cur_node, atom, cartridge);
-
-    let mut ns = state.clone();
-    ns.score += u_score - pen;
-    ns.picks.push(Some(a_idx));
-    ns.used_atoms.insert(a_idx);
-    if !atom.phash.is_empty() {
-        ns.used_phashes.push(atom.phash.clone());
-    }
-    if !atom.is_photo() {
-        ns.used_ranges.push((atom.source_id.clone(), play_start, play_end));
-        if ns.last_source_id.as_deref() == Some(atom.source_id.as_str()) {
-            ns.consecutive_source_ms = ns.consecutive_source_ms.saturating_add(cur_node.duration_ms());
-        } else {
-            ns.last_source_id = Some(atom.source_id.clone());
-            ns.consecutive_source_ms = cur_node.duration_ms();
+/// Reserve a distinct workable take for beats with few choices. Without this
+/// look-ahead a broad early cue can consume a later scene's only camera angle.
+fn scarce_owners(candidates: &[Vec<(usize, f64, String)>], count: usize) -> Vec<Option<usize>> {
+    let mut owners = vec![None; count];
+    let mut order: Vec<_> = (0..candidates.len()).filter(|&i| (1..=12).contains(&candidates[i].len())).collect();
+    order.sort_by_key(|&i| candidates[i].len());
+    fn assign(i: usize, candidates: &[Vec<(usize, f64, String)>], owners: &mut [Option<usize>],
+              seen: &mut HashSet<usize>) -> bool {
+        // Try unclaimed footage before moving an existing reservation.
+        for &(a, _, _) in &candidates[i] {
+            if owners[a].is_none() {
+                owners[a] = Some(i);
+                return true;
+            }
         }
-    } else {
-        ns.last_source_id = None;
-        ns.consecutive_source_ms = 0;
+        for &(a, _, _) in &candidates[i] {
+            if seen.insert(a) && assign(owners[a].unwrap(), candidates, owners, seen) {
+                owners[a] = Some(i);
+                return true;
+            }
+        }
+        false
     }
-    ns
+    for i in order {
+        assign(i, candidates, &mut owners, &mut HashSet::new());
+    }
+    owners
 }
 
 /// Global Beam Search Sequence Solver over StoryNodes (enforces ZeroRepeat, Hero strictness, and smooth continuity).
@@ -829,129 +837,191 @@ pub fn solve_sequence(
     node_embeddings: Option<&[Vec<f32>]>,
     beam_width: usize,
 ) -> Result<SolvedTimeline> {
+    if bp.premixed {
+        anyhow::ensure!(!bp.voice_path.trim().is_empty() && !bp.nodes.iter().any(|n|n.tier==BeatTier::Quote),
+            "A premixed project needs one program recording without source dialogue");
+    }
     let k_beam = beam_width.max(1);
+    let mut seen=HashSet::new();
+    for n in &bp.nodes {
+        anyhow::ensure!(seen.insert(n.id),"Duplicate beat id {}",n.id);
+        n.validate_direction()?;
+    }
+    let mut ids=HashSet::new();
+    for a in &vault.atoms {
+        anyhow::ensure!(ids.insert(&a.atom_id),"Duplicate atom id {}",a.atom_id);
+        a.validate_observations()?;
+    }
+    if let Some(rows)=node_embeddings {
+        anyhow::ensure!(rows.len()==bp.nodes.len(),"Expected one cue vector per beat");
+    }
     let mut node_cands: Vec<Vec<(usize, f64, String)>> = Vec::with_capacity(bp.nodes.len());
+    let mut below_floor = vec![false; bp.nodes.len()];
+    let mut placements=Vec::with_capacity(bp.nodes.len());
+    let reserved: HashSet<_> = bp.nodes.iter().filter_map(|n| n.pinned_atom_id.as_deref()).collect();
 
     for (n_idx, node) in bp.nodes.iter().enumerate() {
         let emb = node_embeddings.and_then(|v| v.get(n_idx)).map(Vec::as_slice);
+        let mut similarities=vec![None;vault.atoms.len()];
+        let mut sampled_offsets=vec![None;vault.atoms.len()];
         let mut cands: Vec<(usize, f64, String)> = vault
             .atoms
             .iter()
             .enumerate()
             .filter_map(|(a_idx, atom)| {
+                if node.pinned_atom_id.is_none() && reserved.contains(atom.atom_id.as_str()) {
+                    return None;
+                }
+                if !atom.clean || atom.has_unremoved_overlay() || node.pinned_atom_id.as_ref().is_some_and(|id|id!=&atom.atom_id) {return None;}
+                if node.tier==BeatTier::Quote && !node.has_requested_dialogue() && !atom.has_lip_flap &&
+                    atom.transcript.trim().is_empty() && !atom.audio_tags.iter().any(|t|t=="dialogue_active"){return None;}
+                if cartridge.forbid_lip_flap_on_broll && node.spoken_conflict(atom) {
+                    return None;
+                }
+                if !atom.is_photo() && atom.duration_ms() > 0 {
+                    let min_ms = if node.tier == BeatTier::Quote {
+                        node.duration_ms()
+                    } else if node.pinned_atom_id.is_some() {
+                        node.duration_ms().div_ceil(4)
+                    } else {
+                        // Avoid obvious slow motion or a bleed into the next scene.
+                        (node.duration_ms() * 3).div_ceil(4)
+                    };
+                    if atom.duration_ms() < min_ms { return None; }
+                }
                 let dg = vault.video_digests.get(&atom.source_id);
-                score_unary_with_digest(node, emb, atom, dg, cartridge).map(|(sc, r)| (a_idx, sc, r))
+                let evidence=coverage::measure(node,emb,atom);
+                similarities[a_idx]=evidence.similarity;
+                sampled_offsets[a_idx]=evidence.window.as_ref().map(|w|w.offset_ms);
+                score_with_evidence(node, emb, atom, dg, cartridge,&evidence).map(|(sc, r)| (a_idx, sc, r))
             })
             .collect();
-        cands.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        let cand_cap = bp.nodes.len().clamp(80, 200);
-        cands.truncate(cand_cap);
+        // Remove mismatches before beam search, not after a weak winner
+        // has consumed another beat's only usable take.
+        if let Some(_) = emb.filter(|_| node.pinned_atom_id.is_none() && !node.explicit_evidence() && !node.has_requested_dialogue() && !node.channel.eq_ignore_ascii_case("gfx")) {
+            cands.retain(|(idx, _, _)| {
+                let pass = similarities[*idx].is_some_and(|s|s>=node.similarity_floor());
+                below_floor[n_idx] |= !pass;
+                pass
+            });
+            // Formal metadata and transitions may break a near tie. A large
+            // visual mismatch should not win on mood, resolution or an arc.
+            let best_visual = cands.iter().filter_map(|(i, _, _)| similarities[*i])
+                .fold(0.0_f64, f64::max);
+            for (i, score, _) in &mut cands {
+                let gap = best_visual - similarities[*i].unwrap_or_default();
+                // Keep style from buying its way past substantially stronger
+                // picture evidence. Retain distant alternatives for scarcity.
+                if gap>0.035 && node.visual_strategy==VisualStrategy::Literal {
+                    let ceiling = best_visual*cartridge.semantic_weight*1.5 - 8.0;
+                    *score=score.min(ceiling);
+                }
+                *score -= (gap - 0.020).max(0.0) * cartridge.semantic_weight * 1.5;
+            }
+        }
+        cands.retain(|c|c.1.is_finite());
+        cands.sort_by(|a,b|b.1.total_cmp(&a.1).then_with(||vault.atoms[a.0].atom_id.cmp(&vault.atoms[b.0].atom_id)));
+        let cand_cap = bp.nodes.len().clamp(80, 384);
+        let mut ranges=std::collections::HashMap::with_capacity(cand_cap.min(cands.len()));
+        cands.retain(|&(id,_,_)|{
+            if ranges.len()==cand_cap{return false;}
+            if let Ok(range)=Placement::for_take(node,&vault.atoms[id],sampled_offsets[id]){
+                ranges.insert(id,range);true
+            }else{false}
+        });
+        placements.push(ranges);
         node_cands.push(cands);
     }
 
+    // Protect the actual source interval of future director locks, even
+    // against another atom that happens to cover it under a different id.
+    let locked:Vec<_>=bp.nodes.iter().enumerate().filter(|(_,n)|n.pinned_atom_id.is_some())
+        .filter_map(|(i,_)|node_cands[i].first().map(|&(a,_,_)|(i,a,placements[i][&a]))).collect();
+    let owners = scarce_owners(&node_cands, vault.atoms.len());
     let mut beam = vec![BeamState {
         score: 0.0,
         picks: Vec::with_capacity(bp.nodes.len()),
         used_atoms: HashSet::new(),
-        used_phashes: Vec::new(),
         used_ranges: Vec::new(),
         last_source_id: None,
         consecutive_source_ms: 0,
     }];
 
+    let script:Vec<_>=bp.nodes.iter().collect();
     for (n_idx, cands) in node_cands.iter().enumerate() {
+        let cause=cinecore_ir::cause_index(&script,n_idx).map_err(anyhow::Error::msg)?;
         let prev_node = n_idx.checked_sub(1).and_then(|pi| bp.nodes.get(pi));
         let cur_node = &bp.nodes[n_idx];
-        let mut next_beam: Vec<BeamState> = Vec::new();
-        for state in &beam {
+        // Only clone the histories which survive pruning. Long scripts can
+        // have hundreds of candidates per beat but only a few live paths.
+        let mut branches:Vec<(f64,usize,Option<usize>)>=Vec::new();
+        for (parent,state) in beam.iter().enumerate() {
             let prev_atom = state.picks.last().and_then(|o| o.map(|i| &vault.atoms[i]));
-            let mut extended = false;
-
-            for &(a_idx, u_score, _) in cands {
-                if state.used_atoms.contains(&a_idx) {
-                    continue;
-                }
-                let atom = &vault.atoms[a_idx];
-                // Hard pHash near-duplicate guard (except distinct HERO overrides if vault is tiny)
-                if !atom.phash.is_empty() && state.used_phashes.iter().any(|ph| phash_hamming(ph, &atom.phash) <= 3) {
-                    continue;
-                }
-                let play_start = atom.start_ms;
-                let play_end = atom
-                    .start_ms
-                    .saturating_add(cur_node.duration_ms().max(atom.duration_ms()).max(500));
-                if !atom.is_photo()
-                    && state.used_ranges.iter().any(|(sid, u0, u1)| {
-                        sid == &atom.source_id && ranges_overlap_ms(play_start, play_end, *u0, *u1, 250)
-                    })
-                {
-                    continue;
-                }
-                let macro_bonus = match bp.music_structure.as_ref().and_then(|m| m.at(cur_node.start_ms)) {
-                    Some(phase) if cur_node.tier != BeatTier::Quote => {
-                        use cinecore_ir::{Energy, ShotSize};
-                        let target = match phase.level {
-                            Energy::Rolling | Energy::Climax => [ShotSize::WS, ShotSize::MS, ShotSize::CU][n_idx % 3],
-                            _ => ShotSize::CU,
-                        };
-                        let size = if atom.shot_size == target { 0.36 } else { 0.0 };
-                        size + if atom.duration_ms() >= cur_node.duration_ms() || atom.is_photo() { 0.18 } else { -0.6 }
+            let before=branches.len();
+            for relax in [false,true] {
+                for &(a_idx, u_score, _) in cands {
+                    let atom=&vault.atoms[a_idx];
+                    if state.used_atoms.contains(&a_idx) || owners[a_idx].is_some_and(|owner|
+                        owner>n_idx && node_cands[owner].len()<cands.len()){continue;}
+                    if !relax && !atom.phash.is_empty() && state.used_atoms.iter()
+                        .any(|&used|phash_hamming(&vault.atoms[used].phash,&atom.phash)<=3){continue;}
+                    let placement=placements[n_idx][&a_idx];
+                    let mut story_fit=0.;
+                    if let Some(j)=cause.filter(|_|cur_node.visual_strategy==VisualStrategy::Literal){
+                        if let Some(id)=state.picks[j]{
+                            use cinecore_ir::Continuity::*;
+                            let link=cinecore_ir::continuity(&vault.atoms[id],placements[j][&id].end_us,atom,placement.start_us);
+                            story_fit=match link{
+                                Reversed if cur_node.direction.cause_beat.is_some() && cur_node.pinned_atom_id.is_none()=>continue,
+                                Reversed=>-4.,OtherScene=>-1.2,SameEvent=>1.2,SameSource=>0.2,Unknown=>0.,
+                            };
+                        }else if cur_node.direction.cause_beat.is_some(){continue;}
                     }
-                    _ => macro_pacing_affinity(n_idx, bp.nodes.len(), atom, cartridge),
-                };
-                let ns = extend_beam_state(
-                    state, prev_atom, prev_node, cur_node, a_idx, atom, u_score + macro_bonus, play_start, play_end, cartridge,
-                );
-                next_beam.push(ns);
-                extended = true;
-            }
-
-            if !extended {
-                // Retry relaxing pHash first while still enforcing zero source range overlap, then relax overlap only if pool is exhausted
-                for allow_overlap in [false, true] {
-                    if extended {
-                        break;
+                    if !atom.is_photo() {
+                        let margin=if relax{0}else{250_000};
+                        if state.used_ranges.iter().any(|(used,range)|atom.same_source(&vault.atoms[*used])
+                            && placement.intersects(range,margin)) {continue;}
+                        if cur_node.pinned_atom_id.is_none() && locked.iter().any(|&(beat,id,range)|
+                            beat>n_idx && !vault.atoms[id].is_photo() && atom.same_source(&vault.atoms[id])
+                                && placement.intersects(&range,0)) {continue;}
                     }
-                    for &(a_idx, u_score, _) in cands {
-                        if state.used_atoms.contains(&a_idx) {
-                            continue;
+                    let macro_bonus=match bp.music_structure.as_ref().and_then(|m|m.at(cur_node.start_ms)){
+                        Some(_) if cur_node.tier!=BeatTier::Quote => {
+                            // A music change can favor a fitting handle, not an arbitrary shot size.
+                            if atom.duration_ms()>=cur_node.duration_ms() || atom.is_photo(){0.18}else{-0.6}
                         }
-                        let atom = &vault.atoms[a_idx];
-                        let play_start = atom.start_ms;
-                        let play_end = atom
-                            .start_ms
-                            .saturating_add(cur_node.duration_ms().max(atom.duration_ms()).max(500));
-                        if !allow_overlap
-                            && !atom.is_photo()
-                            && state.used_ranges.iter().any(|(sid, u0, u1)| {
-                                sid == &atom.source_id && ranges_overlap_ms(play_start, play_end, *u0, *u1, 250)
-                            })
-                        {
-                            continue;
-                        }
-                        let ns = extend_beam_state(
-                            state, prev_atom, prev_node, cur_node, a_idx, atom, u_score, play_start, play_end, cartridge,
-                        );
-                        next_beam.push(ns);
-                        extended = true;
-                        break;
-                    }
+                        _=>macro_pacing_affinity(n_idx,bp.nodes.len(),atom,cartridge),
+                    };
+                    let penalty=prev_atom.map_or(0.0,|prev|transition_penalty(prev_node,cur_node,prev,atom,cartridge))
+                        +content_id_penalty(state,cur_node,atom,cartridge);
+                    branches.push((state.score+u_score+macro_bonus+story_fit-penalty,parent,Some(a_idx)));
                 }
+                if branches.len()>before {break;}
             }
-
-            if !extended {
-                let mut ns = state.clone();
-                ns.score -= 100.0;
-                ns.picks.push(None);
-                ns.last_source_id = None;
-                ns.consecutive_source_ms = 0;
-                next_beam.push(ns);
-            }
+            if branches.len()==before {branches.push((state.score-100.0,parent,None));}
         }
-
-        next_beam.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-        next_beam.truncate(k_beam);
-        beam = next_beam;
+        branches.sort_by(|a,b|b.0.total_cmp(&a.0));
+        branches.truncate(k_beam);
+        beam=branches.into_iter().map(|(score,parent,pick)|{
+            let mut next=beam[parent].clone();
+            next.score=score;
+            next.picks.push(pick);
+            if let Some(id)=pick{next.used_atoms.insert(id);}
+            if let Some(id)=pick.filter(|&id|!vault.atoms[id].is_photo()) {
+                next.used_ranges.push((id,placements[n_idx][&id]));
+                let source=&vault.atoms[id].source_id;
+                if next.last_source_id.as_ref()==Some(source){
+                    next.consecutive_source_ms=next.consecutive_source_ms.saturating_add(cur_node.duration_ms());
+                }else{
+                    next.last_source_id=Some(source.clone());
+                    next.consecutive_source_ms=cur_node.duration_ms();
+                }
+            }else{
+                next.last_source_id=None;
+                next.consecutive_source_ms=0;
+            }
+            next
+        }).collect();
     }
 
     let best = beam.into_iter().next().unwrap();
@@ -959,7 +1029,7 @@ pub fn solve_sequence(
 
     for (idx, node) in bp.nodes.iter().enumerate() {
         let chosen_idx = best.picks[idx];
-        let mut chosen_id = chosen_idx.map(|i| vault.atoms[i].atom_id.clone());
+        let chosen_id = chosen_idx.map(|i| vault.atoms[i].atom_id.clone());
 
         let node_emb = node_embeddings.and_then(|v| v.get(idx)).map(Vec::as_slice);
         let top3 = rerank::collect_diverse_top_candidates(
@@ -972,57 +1042,58 @@ pub fn solve_sequence(
             5,
         );
 
+        let choice = top3.iter().find(|pick|Some(&pick.atom_id)==chosen_id.as_ref());
+        let view=choice.and_then(|c|c.window.as_ref());
         let mut needs_refill = false;
         let mut refill_reason = String::new();
-        if node.channel.eq_ignore_ascii_case("gfx") {
+        if node.channel.eq_ignore_ascii_case("gfx") && chosen_idx.is_some() {
             needs_refill = false;
             refill_reason = "channel=gfx".to_string();
-        } else if node.pinned_atom_id.is_some() && chosen_idx.is_some() {
-            needs_refill = false;
-            refill_reason = "llm_pinned".to_string();
-        } else if let Some(ci) = chosen_idx {
-            if let Some(ne) = node_embeddings.and_then(|v| v.get(idx)) {
-                let csim = cosine_sim(ne, &vault.atoms[ci].embedding) as f64;
-                if (node.required_scene_id.is_none() && csim < 0.105) || csim < 0.055 {
-                    needs_refill = true;
-                    if csim < 0.085 && !vault.atoms[ci].embedding.is_empty() {
-                        chosen_id = None;
+        } else if chosen_idx.is_some() {
+            let pinned = node.pinned_atom_id.is_some();
+            if pinned {refill_reason="llm_pinned".into();}
+            if node.has_requested_dialogue(){
+                refill_reason="source_dialogue".into();
+            }else if node.explicit_evidence() {
+                refill_reason="observed_requirements".into();
+            } else if node_emb.is_some() {
+                let csim=choice.and_then(|c|c.visual_similarity);
+                if let Some(sim)=csim {
+                    if sim<0.105 {
+                        needs_refill=true;
+                        refill_reason=format!("below_match_floor (SigLIP={sim:.4} < 0.105)");
+                    } else if view.is_some_and(|w|w.consecutive_matches<2) {
+                        needs_refill=true;
+                        refill_reason="single_sample_only".into();
                     }
-                    refill_reason = format!("below_match_floor (SigLIP={csim:.3} < 0.105)");
+                } else {
+                    needs_refill=true;
+                    refill_reason="unmeasured_choice".into();
                 }
             }
         } else {
             needs_refill = true;
-            refill_reason = "no_clean_candidate".to_string();
+            refill_reason = if node.pinned_atom_id.is_some() {
+                "conflicting_or_unusable_pin".into()
+            } else if !node_cands[idx].is_empty() {
+                "source_already_used".into()
+            } else if node.explicit_evidence() {
+                "no_matching_observation_window".into()
+            } else if node.tier==BeatTier::Quote {
+                "no_complete_dialogue_window".into()
+            } else if below_floor[idx] && node_cands[idx].is_empty() {
+                "below_match_floor".into()
+            } else {
+                "no_clean_candidate".into()
+            };
         }
 
-        let (best_in_offset_ms, speed_profile) = if let Some(ci) = chosen_idx {
-            let ca = &vault.atoms[ci];
-            let dur = node.duration_ms();
-            let offset = subshot_trim::compute_sliding_in_offset_ms(ca, dur, node.tier);
-            let prof = if ca.is_photo() || node.tier == BeatTier::Quote {
-                SpeedProfile::Normal
-            } else if node.tier == BeatTier::Hero
-                && ca.motion_energy >= 0.18
-                && ca.duration_ms() >= dur.saturating_add(1000)
-            {
-                SpeedProfile::ImpactSlowMo
-            } else if matches!(
-                node.intent,
-                DirectorIntent::HookCuriosity | DirectorIntent::DramaticAction
-            ) && dur >= 2500
-                && ca.duration_ms() >= ((dur as f64) * 1.25).round() as u64
-            {
-                SpeedProfile::RampIn
-            } else {
-                SpeedProfile::Normal
-            };
-            (offset, prof)
-        } else {
-            (0, SpeedProfile::Normal)
-        };
+        let (best_in_offset_ms,speed_profile)=chosen_idx.map(|ci|{
+            let p=placements[idx][&ci];
+            (p.offset_ms,p.profile)
+        }).unwrap_or((0,SpeedProfile::Normal));
 
-        solved_nodes.push(SolvedNode {
+        let selected=SolvedNode {
             node: node.clone(),
             chosen_atom_id: chosen_id,
             top_candidates: top3,
@@ -1030,20 +1101,22 @@ pub fn solve_sequence(
             refill_reason,
             speed_profile,
             best_in_offset_ms,
-        });
+        };
+        solved_nodes.push(selected);
     }
 
     Ok(SolvedTimeline {
+        premixed: bp.premixed,
         timeline_mode: bp.timeline_mode,
         breather_blocks: bp.breather_blocks.clone(),
-        music_structure: bp.music_structure.clone(),
+        music_structure: if bp.premixed {None} else {bp.music_structure.clone()},
         project_name: bp.project_name.clone(),
         video_title: bp.video_title.clone(),
         cartridge_name: cartridge.name.clone(),
         voice_path: bp.voice_path.clone(),
         srt_path: bp.srt_path.clone(),
-        bgm_path: bp.bgm_path.clone(),
-        bgm_by_mood: bp.bgm_by_mood.clone(),
+        bgm_path: if bp.premixed {String::new()} else {bp.bgm_path.clone()},
+        bgm_by_mood: if bp.premixed {Default::default()} else {bp.bgm_by_mood.clone()},
         watermark_label: bp.watermark_label.clone(),
         aspect_ratio: bp.aspect_ratio.clone(),
         nodes: solved_nodes,
@@ -1230,6 +1303,7 @@ mod tests {
     fn mk_cartridge() -> CartridgeSpec {
         CartridgeSpec {
             name: "test".into(),
+            narration_media: MediaMode::Film,
             description: String::new(),
             min_width: 640,
             min_clip_ms: 1800,
@@ -1290,6 +1364,57 @@ mod tests {
     }
 
     #[test]
+    fn editorial_sustained_match_beats_one_flash_and_controls_range(){
+        let base=|id:&str,xs:[i8;5]|{
+            let mut a=mk_atom(id,id,"",1000,7000,ShotSize::MS,&[]);
+            a.visual_samples=xs.iter().enumerate().map(|(i,&x)|cinecore_ir::VisualSample{
+                at_ms:600+i as u64*1200,vector:vec![x,100],
+            }).collect();
+            a
+        };
+        let flash=base("flash",[0,0,127,0,0]);
+        let mut stable=base("stable",[0,0,0,24,24]);
+        stable.embedding=vec![0.07,0.9975];
+        let vs=VaultStore{atoms:vec![flash,stable],..Default::default()};
+        let bp=DirectorBlueprint{nodes:vec![mk_node(1,None,&[])],..Default::default()};
+        let tl=solve_sequence(&bp,&vs,&mk_cartridge(),Some(&[vec![1.,0.]]),4).unwrap();
+        let sn=&tl.nodes[0];
+        assert_eq!(sn.chosen_atom_id.as_deref(),Some("stable"));
+        let w=sn.chosen_candidate().unwrap().window.as_ref().unwrap();
+        assert_eq!(w.consecutive_matches,2);
+        assert_eq!(sn.best_in_offset_ms,w.offset_ms);
+        assert!(w.offset_ms+3000>5400);
+        assert!(!sn.needs_refill);
+        assert_eq!(sn.top_candidates.len(),1);
+    }
+
+    #[test]
+    fn editorial_sound_breaks_visual_tie_without_changing_similarity(){
+        let n=mk_node(1,None,&[]);
+        let mut a=mk_atom("a","src","",1000,7000,ShotSize::MS,&[]);
+        a.embedding=vec![1.,0.];
+        a.visual_samples=(0..6).map(|i|cinecore_ir::VisualSample{at_ms:i*1000+500,vector:vec![100,0]}).collect();
+        a.dialogue_spans=vec![cinecore_ir::DialogueSpan{text:"irrelevant".into(),start_ms:0,end_ms:3000,partial:false}];
+        let result=coverage::measure(&n,Some(&[1.,0.]),&a);
+        assert_eq!(result.similarity,Some(1.));
+        assert_eq!(result.window.unwrap().offset_ms,3000);
+    }
+
+    #[test]
+    fn editorial_pin_never_inflates_similarity_or_overrides_absent_cast(){
+        let mut node=mk_node(1,None,&["Lan","Minh"]);
+        let mut a=mk_atom("x","s","",1000,5000,ShotSize::CU,&["Lan"]);
+        node.pinned_atom_id=Some("x".into());
+        a.transcript="Lan and Minh".into();
+        let cart=mk_cartridge();
+        assert!(score_unary(&node,None,&a,&cart).is_none());
+        a.characters.push("Minh".into());
+        let locked=score_unary(&node,None,&a,&cart).unwrap().0;
+        node.pinned_atom_id=None;
+        assert_eq!(locked,score_unary(&node,None,&a,&cart).unwrap().0);
+    }
+
+    #[test]
     fn scene_lock_and_intra_scene_chronology_work() {
         let cart = mk_cartridge();
         let vault = VaultStore {
@@ -1325,14 +1450,13 @@ mod tests {
     }
 
     #[test]
-    fn required_character_affinity_boosts_matching_atom() {
+    fn required_character_is_enforced_before_scoring() {
         let cart = mk_cartridge();
         let node = mk_node(1, None, &["Anna"]);
         let anna = mk_atom("a1", "p1", "scene_005", 1000, 4000, ShotSize::CU, &["Anna"]);
         let pan = mk_atom("p1", "p1", "scene_005", 1000, 4000, ShotSize::CU, &["Pan Sheng"]);
-        let (sa, _) = score_unary(&node, None, &anna, &cart).unwrap();
-        let (sp, _) = score_unary(&node, None, &pan, &cart).unwrap();
-        assert!(sa > sp + 10.0);
+        assert!(score_unary(&node, None, &anna, &cart).is_some());
+        assert!(score_unary(&node, None, &pan, &cart).is_none());
     }
 
     #[test]
@@ -1358,6 +1482,13 @@ mod tests {
         // Moving backward across parts (part02 -> part01) penalized strongly when arc active
         let cross_bwd_pen = transition_penalty(Some(&arc_n1), &arc_n2, &later_part, &prev_part_back, &cart);
         assert!(cross_bwd_pen >= 16.0);
+
+        let mut stock_a = later_part.clone();
+        let mut stock_b = prev_part_back.clone();
+        stock_a.source_id = "stock_ee55966".into();
+        stock_b.source_id = "stock_277aa55".into();
+        let stock_pen = transition_penalty(Some(&arc_n1), &arc_n2, &stock_a, &stock_b, &cart);
+        assert_eq!(stock_pen, 0.0);
 
         // When narrative_arc is None (creative freedom mode), jumping backward across parts carries zero arc penalty
         let free_n1 = mk_node(1, None, &[]);
@@ -1550,6 +1681,24 @@ mod tests {
         let solved = solve_sequence(&bp, &vault, &cart, Some(&embs), 4).unwrap();
         assert_eq!(solved.nodes[0].chosen_atom_id.as_deref(), Some("a1"));
         assert_eq!(solved.nodes[1].chosen_atom_id.as_deref(), Some("a_clean_fwd"));
+    }
+
+    #[test]
+    fn future_restricted_shot_survives_a_broader_earlier_query() {
+        let mut early = mk_node(1, None, &[]);
+        let mut later = mk_node(2, Some("s2"), &[]);
+        early.visual_cue = "night flight".into();
+        later.visual_cue = "specific plane".into();
+        let mut one = mk_atom("only", "film", "s2", 0, 8000, ShotSize::MS, &[]);
+        one.embedding = vec![1.0, 0.0];
+        let mut two = mk_atom("alternative", "other", "s1", 0, 8000, ShotSize::WS, &[]);
+        two.embedding = vec![0.5, 0.866];
+        let v = VaultStore { atoms: vec![one, two], ..Default::default() };
+        let bp = DirectorBlueprint { nodes: vec![early, later], ..Default::default() };
+        let tl = solve_sequence(&bp, &v, &mk_cartridge(),
+            Some(&[vec![1.0, 0.0],vec![1.0, 0.0]]), 1).unwrap();
+        assert_eq!(tl.nodes[0].chosen_atom_id.as_deref(), Some("alternative"));
+        assert_eq!(tl.nodes[1].chosen_atom_id.as_deref(), Some("only"));
     }
 
     #[test]
@@ -1863,6 +2012,33 @@ mod tests {
         assert!(
             sc_m > sc_p + 4.0,
             "Pack + Object bonus ({sc_m:.2}) must beat plain atom ({sc_p:.2})"
+        );
+    }
+
+    #[test]
+    fn test_smart_safe_crop_avoids_sub_penalty_and_allows_solve() {
+        let cart = mk_cartridge();
+        let node = mk_node(1, None, &[]);
+        let emb = [1.0f32, 0.0f32];
+
+        let mut a_cropped = mk_atom("nasa_sub_cropped", "s1", "sc1", 0, 5000, ShotSize::WS, &[]);
+        a_cropped.embedding = vec![1.0, 0.0];
+        a_cropped.has_burned_subs = true;
+        a_cropped.crop_zoom = 1.48;
+        a_cropped.crop_offset_y = -0.24;
+        a_cropped.overlay_cropped_out = true;
+
+        let mut a_clean = mk_atom("nasa_clean", "s2", "sc2", 0, 5000, ShotSize::WS, &[]);
+        a_clean.embedding = vec![1.0, 0.0];
+
+        let (sc_crop, reason_crop) = score_unary(&node, Some(&emb), &a_cropped, &cart).unwrap();
+        let (sc_clean, _) = score_unary(&node, Some(&emb), &a_clean, &cart).unwrap();
+        assert!(reason_crop.contains("SAFE-CROP(1.48x)"), "Unexpected reason: {reason_crop}");
+        assert!(sc_clean > sc_crop, "Uncropped should win tie slightly");
+        assert!(
+            (sc_clean - sc_crop) < 0.5,
+            "Cropped video penalty should stay light (<0.5), got {:.2}",
+            sc_clean - sc_crop
         );
     }
 }

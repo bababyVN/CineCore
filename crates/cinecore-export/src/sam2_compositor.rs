@@ -31,13 +31,15 @@ pub(super) fn composite_subject(
         let target_prompt = n.overlay_track_target.as_deref().unwrap_or("person");
         let track_label = n.overlay_track_label.as_deref().unwrap_or("");
         let text_behind = n.text_behind_subject.as_deref().unwrap_or("");
+        let Ok(window) = sn.playback(atom, None) else { return (effective_uri, false) };
+        let track_start_ms = window.start_us / 1000;
+        let track_dur_ms = window.duration_us / 1000;
         let sam2_key = stable_hash_str(&format!(
-            "{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{track_start_ms}:{track_dur_ms}",
             effective_uri, n.id, mode_fx, target_prompt, track_label, text_behind
         ));
         let track_json = sam2_dir.join(format!("track_b{:03}_{:016x}.json", n.id, sam2_key));
-        let track_start_ms = atom.start_ms.saturating_add(sn.best_in_offset_ms);
-        let track_dur_ms = n.duration_ms().max(800);
+
 
         if mode_fx == "callout" {
             if !track_json.is_file() {

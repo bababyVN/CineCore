@@ -1,0 +1,68 @@
+{
+  "beat": {
+    "action_at_ms": 650,
+    "audio_priority": "narration",
+    "blockers": [],
+    "chosen": "a1",
+    "direction": {
+      "avoid": [],
+      "must_show": [
+        "door"
+      ],
+      "role": "action",
+      "sync": {
+        "event": "door closes",
+        "lead_ms": 100,
+        "occurrence": null,
+        "phrase": "đóng"
+      }
+    },
+    "eligible_takes": null,
+    "end_ms": 2400,
+    "evidence": "timed_observation",
+    "id": 1,
+    "narration": "Họ đóng cửa.",
+    "protect_picture": true,
+    "required_characters": [],
+    "review": [],
+    "role": "action",
+    "similarity": null,
+    "source_in_us": 5800000,
+    "source_out_us": 8200000,
+    "speed": 1.0,
+    "spoken_at_ms": 750,
+    "start_ms": 0,
+    "visual_request": "door, door closes",
+    "window": null,
+    "word_clock": "measured"
+  },
+  "candidate_count": 0,
+  "discovery_only": [],
+  "intent": "standard_broll",
+  "locked_scene": null,
+  "locked_source": null,
+  "mood": "neutral",
+  "next": 2,
+  "previous": null,
+  "search_index": null,
+  "source": {
+    "audio_tags": [],
+    "observations": [
+      {
+        "at_ms": null,
+        "confidence": null,
+        "label": "door",
+        "source": "editor"
+      },
+      {
+        "at_ms": 1950,
+        "confidence": null,
+        "label": "door closes",
+        "source": "editor"
+      }
+    ],
+    "source_id": "s",
+    "transcript": "",
+    "unverified": false
+  }
+}

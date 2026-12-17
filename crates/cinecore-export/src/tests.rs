@@ -955,6 +955,7 @@ fn test_export_curve_speed_and_foley_track() {
         atom_id: "v1".into(),
         source_id: "v1".into(),
         source_title: "radar cockpit scan".into(),
+        audio_tags: vec!["sonar".into()],
         uri: vid.to_string_lossy().to_string(),
         kind: "video".into(),
         phase: "then".into(),
@@ -975,6 +976,9 @@ fn test_export_curve_speed_and_foley_track() {
         tier: BeatTier::Hero,
         ..Default::default()
     };
+    let mut silent = atom.clone();
+    silent.audio_tags.clear();
+    assert!(cinecore_audio::match_diegetic_foley(&n1, Some(&silent)).is_none());
     let tl = SolvedTimeline {
         project_name: "CurveFoley".into(),
         video_title: "CurveFoley".into(),
@@ -1166,4 +1170,33 @@ fn test_v9_pro_overlays_and_shorts_canvas() {
     assert!(!v5.is_empty(), "Expected pro overlay WebM on V5_MotionGfxOverlay");
     assert!(!v6.is_empty(), "Expected kinetic caption WebM on V6_KineticCaptions");
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn safe_zoom_directional_pan_emits_clamped_capcut_transform_and_keeps_punch_in_scale() {
+    use super::tracks_video::make_video_segment_with_offset;
+    let seg = make_video_segment_with_offset(
+        "mat1",
+        0,
+        4_000_000,
+        0,
+        4_000_000,
+        0.0,
+        1.0,
+        1.48,
+        0.15,
+        -0.90, // Should clamp strictly to -(1.48 - 1.0) = -0.48 so black edges are impossible
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!((seg["clip"]["scale"]["x"].as_f64().unwrap() - 1.48).abs() < 1e-6);
+    assert!((seg["clip"]["transform"]["x"].as_f64().unwrap() - 0.15).abs() < 1e-6);
+    assert!((seg["clip"]["transform"]["y"].as_f64().unwrap() + 0.48).abs() < 1e-6);
+
+    // Punch-in starting from 1.48x smart-cropped clip must not clamp back down to 1.34x
+    let kf = make_punch_in_keyframes(3_000_000, 1.48, 1.05, 500_000);
+    let s0 = kf[0]["keyframe_list"][0]["values"][0].as_f64().unwrap();
+    let s1 = kf[0]["keyframe_list"][1]["values"][0].as_f64().unwrap();
+    assert!(s0 >= 1.479, "Punch-in s0={s0} must preserve >=1.48x safe crop");
+    assert!(s1 > s0, "Punch-in s1={s1} should exceed s0={s0}");
 }

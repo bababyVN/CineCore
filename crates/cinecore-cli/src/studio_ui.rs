@@ -5,7 +5,6 @@ use cinecore_ir::{
 };
 use cinecore_solver::solve_sequence;
 use cinecore_vault::{build_deep_vault, encode_blueprint_cues, run_source_hunter};
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -62,13 +61,6 @@ fn json_resp(val: serde_json::Value, code: u16) -> tiny_http::Response<std::io::
         .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap())
 }
 
-fn parse_siglip(reason: &str) -> f64 {
-    let re = Regex::new(r"SigLIP=([-0-9.]+)").unwrap();
-    re.captures(reason)
-        .and_then(|c| c[1].parse::<f64>().ok())
-        .unwrap_or(0.0)
-}
-
 fn list_cartridges(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     if let Ok(rd) = fs::read_dir(dir) {
@@ -90,7 +82,7 @@ fn build_state_json(cfg: &StudioConfig) -> Result<serde_json::Value> {
     let vault = VaultStore::load(&cfg.vault_path)?;
     let amap: HashMap<&str, &MediaAtom> = vault.atoms.iter().map(|a| (a.atom_id.as_str(), a)).collect();
 
-    let mut sig_sum = 0.0f64;
+    let (avg_siglip, measured)=solved.measured_similarity();
     let mut weak_beats = 0usize;
     let mut auto_crops = 0usize;
     let mut total_ms = 0u64;
@@ -100,10 +92,10 @@ fn build_state_json(cfg: &StudioConfig) -> Result<serde_json::Value> {
         let n = &sn.node;
         total_ms = total_ms.max(n.end_ms);
         let chosen = sn.chosen_atom_id.as_deref().and_then(|id| amap.get(id).copied());
-        let top_reason = sn.top_candidates.first().map(|c| c.reason.as_str()).unwrap_or("");
-        let sig = parse_siglip(top_reason);
-        sig_sum += sig;
-        if sn.chosen_atom_id.is_none() || sig < 0.085 {
+        let sig=sn.chosen_similarity();
+        let needs_review=chosen.is_none() || sn.needs_visual_review() ||
+            chosen.is_some_and(|a|!n.cast_matches(a)|| !n.accepts_take(a)||n.spoken_conflict(a));
+        if needs_review {
             weak_beats += 1;
         }
         if let Some(a) = chosen {
@@ -113,6 +105,10 @@ fn build_state_json(cfg: &StudioConfig) -> Result<serde_json::Value> {
         }
         nodes_json.push(json!({
             "node": n,
+            "shot_role": n.shot_role(),
+            "action_at_ms": n.action_ms().ok().flatten().map(|t|n.start_ms+t),
+            "needs_review": needs_review,
+            "reason": sn.refill_reason,
             "chosen_atom_id": sn.chosen_atom_id,
             "chosen_atom": chosen.map(|a| json!({
                 "atom_id": a.atom_id,
@@ -131,7 +127,6 @@ fn build_state_json(cfg: &StudioConfig) -> Result<serde_json::Value> {
         }));
     }
 
-    let avg_siglip = if solved.nodes.is_empty() { 0.0 } else { sig_sum / solved.nodes.len() as f64 };
     Ok(json!({
         "project_name": solved.project_name,
         "video_title": solved.video_title,
@@ -144,6 +139,8 @@ fn build_state_json(cfg: &StudioConfig) -> Result<serde_json::Value> {
             "vault_atoms": vault.atoms.len(),
             "duration_s": (total_ms as f64) / 1000.0,
             "avg_siglip": avg_siglip,
+            "measured": measured,
+            "premixed": solved.premixed,
             "weak_beats": weak_beats,
             "auto_crops": auto_crops,
         },
@@ -350,7 +347,7 @@ async function loadState() {
     <span class="pill">Nodes: <b>${st.nodes}</b></span>
     <span class="pill">Vault Atoms: <b>${st.vault_atoms}</b></span>
     <span class="pill">Duration: <b>${st.duration_s.toFixed(1)}s</b></span>
-    <span class="pill">Avg SigLIP2: <b>${st.avg_siglip.toFixed(3)}</b></span>
+    <span class="pill">Avg SigLIP2: <b>${similarityText(st.avg_siglip)} · ${st.measured}/${st.nodes}</b></span>
     <span class="pill">Weak (&lt;0.085): <b style="color:${st.weak_beats>0?'#f87171':'#34d399'}">${st.weak_beats}</b></span>
     <span class="pill">Auto-Crops: <b>${st.auto_crops}</b></span>
   `;
@@ -369,7 +366,7 @@ async function loadMissingBanner() {
     if (m.weak_beats && m.weak_beats.length > 0) {
       el.style.display = 'block';
       el.innerHTML = `<b>Cần người cấp thêm nguồn sạch cho ${m.weak_beats.length} beat yếu (SigLIP &lt; 0.085):</b><br/>` +
-        m.weak_beats.map(w => `• <b>#N${String(w.node_id).padStart(2,'0')}</b> (${w.timecode}, SigLIP=${w.siglip.toFixed(3)}): ${w.cue}`).join('<br/>') +
+        m.weak_beats.map(w => `• <b>#N${String(w.node_id).padStart(2,'0')}</b> (${w.timecode}, SigLIP=${similarityText(w.siglip)}): ${w.cue}`).join('<br/>') +
         `<div style="margin-top:6px;font-size:12px;color:#fcd34d">→ Hãy thả file phim gốc (kèm .srt nếu có) hoặc ảnh sạch vào thư mục trên thanh công cụ rồi bấm <b>Ingest Local Movie / Folder</b>.</div>`;
     } else {
       el.style.display = 'none';
@@ -384,7 +381,7 @@ async function ingestLocal() {
   try {
     const cart = document.getElementById('cartSelect').value;
     const r = await api('/api/ingest-local', {local_dir:dir, cartridge:cart});
-    toast(`Ingest xong! Tổng Vault=${r.vault_atoms} atoms (Avg SigLIP=${r.avg_siglip.toFixed(3)})`);
+    toast(`Ingest xong! Tổng Vault=${r.vault_atoms} atoms (Avg SigLIP=${similarityText(r.avg_siglip)})`);
     VAULT = null;
     await loadState();
   } catch(e) { toast(e.message, true); }
@@ -401,19 +398,23 @@ async function ingestUrls() {
   toast('Sniping stream keyframes in RAM -> cutting best 12s slice -> Incremental Vault + Re-Solve...');
   try {
     const r = await api('/api/ingest-urls', {urls, cue, scope, phase, cookies_browser, cartridge:cart});
-    toast(`Sniped ${r.added_count} URL source(s)! Vault=${r.vault_atoms} atoms (Avg SigLIP=${r.avg_siglip.toFixed(3)})`);
+    toast(`Sniped ${r.added_count} URL source(s)! Vault=${r.vault_atoms} atoms (Avg SigLIP=${similarityText(r.avg_siglip)})`);
     VAULT = null;
     await loadState();
   } catch(e) { toast(e.message, true); }
 }
 
+function similarityText(score) {
+  return Number.isFinite(score) ? score.toFixed(3) : 'chưa đo';
+}
 function renderTimeline() {
   const wrap = document.getElementById('timeline');
   wrap.innerHTML = STATE.nodes.map(item => {
     const n = item.node, ca = item.chosen_atom;
-    const sig = ca ? ca.siglip : 0;
+    const sig = ca?.siglip;
     const tierCls = n.tier === 'hero' ? 'b-hero' : (n.tier === 'quote' ? 'b-quote' : '');
-    const weakBadge = sig < 0.085 ? `<span class="b b-weak">WEAK ${sig.toFixed(3)}</span>` : `<span class="b b-clean">SigLIP ${sig.toFixed(3)}</span>`;
+    const weakBadge = item.needs_review ? `<span class="b b-weak">Cần xem · ${similarityText(sig)}</span>` : `<span class="b b-clean">SigLIP ${similarityText(sig)}</span>`;
+    const action = item.action_at_ms == null ? '' : ` · ${(item.action_at_ms/1000).toFixed(3)}s`;
     const cropBadge = ca && ca.crop_zoom > 1.01 ? `<span class="b">AutoCrop ${ca.crop_zoom.toFixed(2)}x</span>` : '';
     const candsHtml = (item.top_candidates || []).map(c => {
       const act = c.atom_id === item.chosen_atom_id ? 'active' : '';
@@ -432,6 +433,7 @@ function renderTimeline() {
           <span class="b">#${n.id} ${(n.start_ms/1000).toFixed(1)}s–${(n.end_ms/1000).toFixed(1)}s</span>
           <span class="b ${tierCls}">${n.tier.toUpperCase()}</span>
           <span class="b">${n.media_mode} / ${n.mood}</span>
+          <span class="b">${item.shot_role}${action}</span>
           ${weakBadge}${cropBadge}
         </div>
         <div style="font-size:13px;line-height:1.4"><b>VO:</b> ${n.narration}</div>
@@ -456,7 +458,7 @@ async function swapAtom(nodeId, atomId) {
 
 async function saveCue(nodeId) {
   const val = document.getElementById('cue_'+nodeId).value;
-  try { await api('/api/update-cue', {node_id:nodeId, visual_cue:val}); toast(`Saved Visual Cue for Beat #${nodeId}. Click Re-Solve to match.`); }
+  try { await api('/api/update-cue', {node_id:nodeId, visual_cue:val}); toast(`Đã lưu cảnh #${nodeId}. Chọn Re-Solve để chấm lại.`); await loadState(); }
   catch(e) { toast(e.message, true); }
 }
 
@@ -465,7 +467,7 @@ async function resolveAll() {
   try {
     const cart = document.getElementById('cartSelect').value;
     const r = await api('/api/resolve', {cartridge:cart});
-    toast(`Solved [${r.cartridge}]: avg SigLIP = ${r.avg_siglip.toFixed(3)}`);
+    toast(`Solved [${r.cartridge}]: avg SigLIP = ${similarityText(r.avg_siglip)}`);
     await loadState();
   } catch(e) { toast(e.message, true); }
 }
@@ -565,8 +567,8 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                 let mut weak = Vec::new();
                 for sn in &tl.nodes {
                     let n = &sn.node;
-                    let sig = sn.top_candidates.first().map(|c| parse_siglip(&c.reason)).unwrap_or(-1.0);
-                    if sn.chosen_atom_id.is_none() || sig < 0.085 {
+                    let sig=sn.chosen_similarity();
+                    if sn.needs_visual_review() {
                         weak.push(json!({
                             "node_id": n.id,
                             "timecode": format!("{:.1}s-{:.1}s", n.start_ms as f64 / 1000.0, n.end_ms as f64 / 1000.0),
@@ -620,9 +622,12 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
             let res: Result<_> = (|| {
                 let body: SwapReq = read_body_json(&mut req)?;
                 let mut solved = SolvedTimeline::load(&cfg.solved_path)?;
-                if let Some(sn) = solved.nodes.iter_mut().find(|s| s.node.id == body.node_id) {
-                    sn.chosen_atom_id = Some(body.atom_id);
-                }
+                let vs = VaultStore::load(&cfg.vault_path)?;
+                let atoms=vs.atoms.iter().map(|a|(a.atom_id.as_str(),a)).collect();
+                let proposal=solved.proposed_take(body.node_id,&body.atom_id,true,&atoms)?;
+                let sn=solved.nodes.iter_mut().find(|sn|sn.node.id==body.node_id)
+                    .ok_or_else(||anyhow::anyhow!("Unknown beat"))?;
+                *sn=proposal;
                 solved.save(&cfg.solved_path)?;
                 Ok(json!({"ok": true}))
             })();
@@ -634,8 +639,11 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
             let res: Result<_> = (|| {
                 let body: CueReq = read_body_json(&mut req)?;
                 let mut solved = SolvedTimeline::load(&cfg.solved_path)?;
-                if let Some(sn) = solved.nodes.iter_mut().find(|s| s.node.id == body.node_id) {
-                    sn.node.visual_cue = body.visual_cue.clone();
+                let sn=solved.nodes.iter_mut().find(|s|s.node.id==body.node_id)
+                    .ok_or_else(||anyhow::anyhow!("Unknown beat"))?;
+                if sn.node.visual_cue!=body.visual_cue {
+                    sn.node.visual_cue=body.visual_cue.clone();
+                    sn.invalidate_selection_score();
                 }
                 solved.save(&cfg.solved_path)?;
                 if let Some(bp_p) = &cfg.blueprint_path {
@@ -665,31 +673,14 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     .unwrap_or_else(|| cfg.cartridge_path.clone());
                 let spec = CartridgeSpec::load(&cart_p)?;
                 let vs = VaultStore::load(&cfg.vault_path)?;
-                let bp = if let Some(bp_p) = &cfg.blueprint_path {
-                    if bp_p.is_file() { DirectorBlueprint::load(bp_p)? } else {
-                        let old = SolvedTimeline::load(&cfg.solved_path)?;
-                        DirectorBlueprint {
-                            project_name: old.project_name, video_title: old.video_title, watermark_label: old.watermark_label,
-                            voice_path: old.voice_path, srt_path: old.srt_path, bgm_path: old.bgm_path,
-                            nodes: old.nodes.into_iter().map(|s| s.node).collect(),
-                            ..Default::default()
-                        }
-                    }
-                } else {
-                    let old = SolvedTimeline::load(&cfg.solved_path)?;
-                    DirectorBlueprint {
-                        project_name: old.project_name, video_title: old.video_title, watermark_label: old.watermark_label,
-                        voice_path: old.voice_path, srt_path: old.srt_path, bgm_path: old.bgm_path,
-                        nodes: old.nodes.into_iter().map(|s| s.node).collect(),
-                        ..Default::default()
-                    }
-                };
+                // Changes in Studio refer to the currently edited beat ids,
+                // including any revised timing and explicit take locks.
+                let bp = SolvedTimeline::load(&cfg.solved_path)?.as_edit_blueprint();
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &vs.model_id)?;
                 let solved = solve_sequence(&bp, &vs, &spec, Some(&embs), 8)?;
                 solved.save(&cfg.solved_path)?;
-                let avg = solved.nodes.iter().filter_map(|sn| sn.top_candidates.first().map(|c| parse_siglip(&c.reason))).sum::<f64>()
-                    / (solved.nodes.len().max(1) as f64);
+                let (avg,_) = solved.measured_similarity();
                 Ok(json!({"cartridge": spec.name, "avg_siglip": avg}))
             })();
             match res {
@@ -725,12 +716,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     .unwrap_or_else(|| cfg.cartridge_path.clone());
                 let spec = CartridgeSpec::load(&cart_p)?;
                 let old_tl = SolvedTimeline::load(&cfg.solved_path)?;
-                let bp = DirectorBlueprint {
-                    project_name: old_tl.project_name, video_title: old_tl.video_title, watermark_label: old_tl.watermark_label,
-                    voice_path: old_tl.voice_path, srt_path: old_tl.srt_path, bgm_path: old_tl.bgm_path,
-                    nodes: old_tl.nodes.into_iter().map(|s| s.node).collect(),
-                    ..Default::default()
-                };
+                let bp=old_tl.as_edit_blueprint();
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &new_vs.model_id)?;
                 let solved = solve_sequence(&bp, &new_vs, &spec, Some(&embs), 8)?;
@@ -768,18 +754,12 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     .filter(|p| p.is_file())
                     .unwrap_or_else(|| cfg.cartridge_path.clone());
                 let spec = CartridgeSpec::load(&cart_p)?;
-                let bp = DirectorBlueprint {
-                    project_name: old_tl.project_name, video_title: old_tl.video_title, watermark_label: old_tl.watermark_label,
-                    voice_path: old_tl.voice_path, srt_path: old_tl.srt_path, bgm_path: old_tl.bgm_path,
-                    nodes: old_tl.nodes.into_iter().map(|s| s.node).collect(),
-                    ..Default::default()
-                };
+                let bp=old_tl.as_edit_blueprint();
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &new_vs.model_id)?;
                 let solved = solve_sequence(&bp, &new_vs, &spec, Some(&embs), 8)?;
                 solved.save(&cfg.solved_path)?;
-                let avg = solved.nodes.iter().filter_map(|sn| sn.top_candidates.first().map(|c| parse_siglip(&c.reason))).sum::<f64>()
-                    / (solved.nodes.len().max(1) as f64);
+                let (avg,_) = solved.measured_similarity();
                 Ok(json!({"vault_atoms": new_vs.atoms.len(), "avg_siglip": avg}))
             })();
             match res {
@@ -819,18 +799,12 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     .unwrap_or_else(|| cfg.cartridge_path.clone());
                 let spec = CartridgeSpec::load(&cart_p)?;
                 let old_tl = SolvedTimeline::load(&cfg.solved_path)?;
-                let bp = DirectorBlueprint {
-                    project_name: old_tl.project_name, video_title: old_tl.video_title, watermark_label: old_tl.watermark_label,
-                    voice_path: old_tl.voice_path, srt_path: old_tl.srt_path, bgm_path: old_tl.bgm_path,
-                    nodes: old_tl.nodes.into_iter().map(|s| s.node).collect(),
-                    ..Default::default()
-                };
+                let bp=old_tl.as_edit_blueprint();
                 let work = cfg.solved_path.parent().unwrap_or(Path::new(".")).join("solver_tmp");
                 let embs = encode_blueprint_cues(&bp, &work, &new_vs.model_id)?;
                 let solved = solve_sequence(&bp, &new_vs, &spec, Some(&embs), 8)?;
                 solved.save(&cfg.solved_path)?;
-                let avg = solved.nodes.iter().filter_map(|sn| sn.top_candidates.first().map(|c| parse_siglip(&c.reason))).sum::<f64>()
-                    / (solved.nodes.len().max(1) as f64);
+                let (avg,_) = solved.measured_similarity();
                 let added_cnt = hunt_json.get("added_sources").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
                 Ok(json!({"added_count": added_cnt, "vault_atoms": new_vs.atoms.len(), "avg_siglip": avg}))
             })();

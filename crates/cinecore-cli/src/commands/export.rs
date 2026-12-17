@@ -14,6 +14,9 @@ pub(super) struct Options {
     out_dir: PathBuf,
     #[arg(long)]
     voice: Option<PathBuf>,
+    /// The recording is already mixed. Disable music, ambience and effects.
+    #[arg(long)]
+    premixed: bool,
     #[arg(long)]
     gfx_plan: Option<PathBuf>,
     /// JSON array of named HTML scenes. Renders onto V5 at the specified times.
@@ -23,7 +26,7 @@ pub(super) struct Options {
     #[arg(long)]
     auto_gfx: bool,
     /// Add editable narration and J-cut dialogue captions to T3.
-    #[arg(long)]
+    #[arg(long, conflicts_with="kinetic_captions")]
     captions: bool,
     #[arg(long)]
     draft_name: Option<String>,
@@ -65,6 +68,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         plugins_dir,
         out_dir,
         voice,
+        premixed,
         gfx_plan,
         gfx_batch,
         auto_gfx,
@@ -85,16 +89,22 @@ pub(super) fn run(args: Options) -> Result<()> {
         export_xml,
     } = args;
     std::fs::create_dir_all(&out_dir)?;
-    let tl = SolvedTimeline::load(&solved)?;
+    let mut tl = SolvedTimeline::load(&solved)?;
+    tl.premixed |= premixed;
+    if tl.premixed {
+        tl.bgm_path.clear();
+        tl.bgm_by_mood.clear();
+        tl.music_structure = None;
+    }
+    if let Some(path) = voice {
+        if !path.is_file() {
+            bail!("Missing --voice recording: {}", path.display());
+        }
+        tl.voice_path = path.to_string_lossy().into_owned();
+    }
     let vs = VaultStore::load(&vault)?;
     let spec = resolve_cartridge_or_plugin(None, Some(plugin), &plugins_dir)?;
-    let vpath = voice.filter(|p| p.is_file()).or_else(|| {
-        if !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file() {
-            Some(PathBuf::from(&tl.voice_path))
-        } else {
-            None
-        }
-    });
+    let vpath = (!tl.voice_path.trim().is_empty()).then(|| PathBuf::from(&tl.voice_path));
     let pros = vpath.as_ref().and_then(|vp| analyze_voice_prosody(vp).ok());
     let bgm_grid = if !tl.bgm_path.is_empty() && Path::new(&tl.bgm_path).is_file() {
         detect_bgm_downbeats(Path::new(&tl.bgm_path)).ok()
@@ -102,10 +112,10 @@ pub(super) fn run(args: Options) -> Result<()> {
         None
     };
     let overlays_dir = out_dir.join("overlays");
-    let _ = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
+    if !tl.premixed {ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;}
     let sp = build_sound_design_plan_with_grid(&tl, &vs, &spec, pros.as_ref(), bgm_grid.as_ref());
     let mut gp = build_motion_gfx_plan(&tl, &vs, &spec, pros.as_ref(), None);
-    if let Some(path) = gfx_plan {
+    if let Some(ref path) = gfx_plan {
         let custom = MotionGfxPlan::load(&path)?;
         for cue in &custom.html_overlays {
             if !Path::new(&cue.rendered_path).is_file() {
@@ -121,7 +131,11 @@ pub(super) fn run(args: Options) -> Result<()> {
     let mut scenes = if let Some(path) = gfx_batch {
         load_scenes(&path)?
     } else if auto_gfx {
-        automatic_scenes(&tl, &gp, max_render)
+        let decisions=cinecore_ir::edit_decisions(&tl,&vs,&spec);
+        let safe:std::collections::HashSet<_>=decisions.iter()
+            .filter(|d| !d.protect_picture && d.dissolve_ms==0).map(|d|d.beat_id).collect();
+        automatic_scenes(&tl, &gp, max_render).into_iter()
+            .filter(|scene|safe.contains(&scene.beat_id)).collect()
     } else {
         Vec::new()
     };
@@ -159,6 +173,11 @@ pub(super) fn run(args: Options) -> Result<()> {
         Some(&gp),
         &exp_opts,
     )?;
+    let rendered = out_dir.join("rendered_gfx_plan.json");
+    let mut refs = vec![rendered.as_path()];
+    if let Some(p) = gfx_plan.as_deref() { refs.push(p); }
+    remember_export(&solved, &vault, &exp.draft_dir, &refs)?;
+    sp.save(&out_dir.join("sound_plan.json"))?;
     println!(
         "Export Complete -> {} | Duration={:.2}s | V1={} | GFX={} | SfxCues={} | FoleyCues={}",
         exp.draft_dir.display(),
@@ -171,8 +190,7 @@ pub(super) fn run(args: Options) -> Result<()> {
     if export_xml {
         let xml_p = out_dir.join("timeline.xml");
         let otio_p = out_dir.join("timeline.otio");
-        cinecore_export::export_fcp7_xml(&tl, &vs, Some(&gp), &xml_p)?;
-        cinecore_export::export_otio_json(&tl, &vs, Some(&gp), &otio_p)?;
+        cinecore_export::xml_export::export_interchange_from_draft(&tl, &exp.draft_dir, &xml_p, &otio_p)?;
         println!("Exported Resolve/Premiere XML -> {} | OTIO -> {}", xml_p.display(), otio_p.display());
     }
     Ok(())

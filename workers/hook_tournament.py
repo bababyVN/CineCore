@@ -1,7 +1,7 @@
 """2-Pass Script Polisher (Writer -> Harsh Editor) & Pairwise A/B Hook Tournament.
 
 - `--mode polish-script`: converts abstract See-Say narration into concrete `visual_subtext`
-  + breather pauses + concise Hook 30s beats (local 0-token heuristic OR LLM backend).
+  while preserving recorded words, explicit visual direction and the audio clock.
 - `--mode hook-tournament`: renders a side-by-side Hook A (Cold-Open Action/Quote) vs
   Hook B (Paradox/Metaphor) visual comparison sheet (`hook_ab_sheet.jpg`) and outputs
   `hook_winner.json`.
@@ -16,7 +16,6 @@ import os
 import re
 import urllib.request
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
 
 ABSTRACT_SUBTEXT_MAP = {
     "pressure": "extreme close-up eyes under harsh spotlight, dark silhouettes",
@@ -84,24 +83,31 @@ def polish_script(bp: dict, backend: str = "local", model: str = "") -> tuple[di
         if n.get("start_ms", 0) < 25000 and idx == 0 and not n.get("is_hook"):
             n["is_hook"] = True
             notes.append(f"beat {n.get('id')}: marked is_hook=true")
-        if idx == 0 and int(n.get("end_ms", 0)) - int(n.get("start_ms", 0)) >= 2800 and int(n.get("post_pause_ms", 0)) == 0:
-            n["post_pause_ms"] = 800
-            notes.append(f"beat {n.get('id')}: added 800ms hook breath")
-        if not str(n.get("visual_subtext") or "").strip():
-            low = f"{narr} {cue}".lower()
+        # A script pass cannot create silence in a recording. Only an explicit
+        # timeline edit may insert a pause and move downstream events.
+        # A keyword in factual narration is not permission to invent a scene.
+        if (n.get("visual_strategy") == "metaphor" and not n.get("direction")
+                and not n.get("required_characters") and not n.get("required_scene_id")
+                and not str(n.get("visual_subtext") or "").strip()
+                and (not cue.strip() or cue.strip() == narr.strip())
+                and not n.get("pinned_atom_id") and n.get("tier") != "quote"
+                and n.get("channel") != "gfx"):
+            low = narr.lower()
             for kw, subtext in ABSTRACT_SUBTEXT_MAP.items():
-                if kw in low:
+                if re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", low):
                     n["visual_subtext"] = subtext
                     n["visual_strategy"] = "metaphor"
                     notes.append(f"beat {n.get('id')}: No See-Say subtext for {kw!r}")
                     break
-        if len(narr) > 220:
-            words = narr.split()
-            n["narration"] = " ".join(words[:32])
-            notes.append(f"beat {n.get('id')}: tightened verbose narration ({len(words)} -> 32 words)")
 
     if backend in ("openai", "gemini") and nodes:
-        sample = [{"id": n["id"], "narration": n.get("narration", "")[:140], "visual_cue": n.get("visual_cue", "")[:120]} for n in nodes[:25]]
+        sample = [{"id": n["id"], "narration": n.get("narration", "")[:140], "visual_cue": n.get("visual_cue", "")[:120]}
+                  for n in nodes if n.get("visual_strategy") in ("metaphor", "ironic_contrast")
+                  and not n.get("direction") and not n.get("required_characters") and not n.get("required_scene_id")
+                  and not n.get("pinned_atom_id") and n.get("tier") != "quote" and n.get("channel") != "gfx"
+                  and not n.get("visual_subtext")][:25]
+        if not sample:
+            return polished, notes
         prompt = (
             "Act as a harsh senior documentary editor (Pass 2).\n"
             "Rewrite abstract cues into concrete physical camera shots ('No See-Say'). Return JSON "
@@ -113,9 +119,13 @@ def polish_script(bp: dict, backend: str = "local", model: str = "") -> tuple[di
             up_map = {int(u["id"]): u for u in (res or {}).get("upgrades", []) if isinstance(u, dict) and "id" in u}
             for n in nodes:
                 u = up_map.get(int(n["id"]))
-                if u and str(u.get("visual_subtext") or "").strip():
+                if (u and any(row["id"] == n["id"] for row in sample)
+                        and str(u.get("visual_subtext") or "").strip()
+                        and not n.get("pinned_atom_id") and n.get("tier") != "quote"
+                        and n.get("channel") != "gfx"
+                        and not n.get("visual_subtext")
+                        and (not n.get("visual_cue") or n["visual_cue"] == n.get("narration"))):
                     n["visual_subtext"] = str(u["visual_subtext"]).strip()
-                    n["visual_strategy"] = str(u.get("strategy") or "metaphor")
                     notes.append(f"beat {n['id']}: {backend} Harsh-Editor upgrade")
         except Exception as exc:
             notes.append(f"LLM polish fallback to local ({exc})")
@@ -131,6 +141,7 @@ def run_hook_tournament(bp: dict, vault: dict, out_dir: Path, backend: str = "lo
     var_a = sorted(atoms, key=lambda a: (1 if a.get("kind") == "video" else 0, float(a.get("motion_energy", 0.0))), reverse=True)[:4]
     var_b = sorted(atoms, key=lambda a: (1 if a.get("scene_card") else 0, 1 if float(a.get("luma", 0.5)) < 0.58 else 0, float(a.get("motion_energy", 0.0)) * 0.5), reverse=True)[:4]
 
+    from PIL import Image, ImageDraw, ImageFont
     canvas = Image.new("RGB", (1320, 460), (14, 18, 28))
     draw = ImageDraw.Draw(canvas)
     font = ImageFont.load_default()

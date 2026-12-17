@@ -12,7 +12,7 @@ fn dummy_atom(
         atom_id: id.into(),
         source_id: format!("src_{id}"),
         source_title: id.into(),
-        uri: "dummy.mp4".into(),
+        uri: format!("dummy_{id}"),
         kind: "video".into(),
         phase: "then".into(),
         start_ms: 0,
@@ -125,6 +125,7 @@ fn test_beam_avoids_lip_flap_on_broll_and_picks_speech_on_quote() {
         ..Default::default()
     };
     let spec = CartridgeSpec {
+        narration_media: MediaMode::Film,
         name: "docu".into(),
         description: "".into(),
         min_width: 640,
@@ -369,7 +370,13 @@ fn test_export_applies_ken_burns_crop_zoom_and_quote_bgm_ducking() {
     assert!(st2.success());
 
     let mut a_vid = dummy_atom("vid_bug", ShotSize::WS, true, vec![1.0, 0.0], 0.02);
-    a_vid.uri = dummy_img.to_string_lossy().to_string(); // valid file on disk for probe
+    // A dialogue fixture must actually contain sound. The old JPEG disguised
+    // as a movie allowed a silent quote to pass strict validation.
+    let video = base.join("dialogue.mp4");
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi",
+        "-i", "color=blue:s=320x180:d=4", "-f", "lavfi", "-i", "sine=f=640:d=4",
+        "-c:v", "libx264", "-c:a", "aac"]).arg(&video).status().unwrap().success());
+    a_vid.uri = video.to_string_lossy().to_string();
     a_vid.kind = "video".into();
     a_vid.crop_zoom = 1.18;
 
@@ -431,6 +438,9 @@ fn test_export_applies_ken_burns_crop_zoom_and_quote_bgm_ducking() {
         toml::from_str("name = \"tstudio_tribute\"\nbgm_volume = 0.20\n").unwrap();
     let drafts_root = base.join("drafts");
     let ov_dir = base.join("overlays");
+    let mut silent = vault.clone();
+    silent.atoms[0].uri = dummy_img.to_string_lossy().into_owned();
+    assert!(validate_solved_timeline(&tl, &silent, true).unwrap_err().to_string().contains("no audio stream"));
     let res = export_capcut_v9(
         &tl,
         &vault,
@@ -783,6 +793,7 @@ fn test_refill_collects_flagged_non_gfx_beats_and_renders_report() {
                 node: strong_beat,
                 chosen_atom_id: Some("a3".into()),
                 top_candidates: vec![cinecore_ir::CandidatePick {
+                window: None, visual_similarity: None,
                     atom_id: "a3".into(),
                     score: 9.2,
                     reason: "SigLIP=0.210 | clean".into(),
@@ -808,7 +819,7 @@ fn test_refill_collects_flagged_non_gfx_beats_and_renders_report() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].beat_id, 1);
     assert_eq!(items[0].suggested_gfx, "map_route");
-    assert!((items[0].siglip - 0.052).abs() < 1e-4);
+    assert_eq!(items[0].siglip,None,"A refill note cannot establish a current measurement");
     assert_eq!(items[1].beat_id, 4);
     assert_eq!(items[1].suggested_gfx, "headline_card");
 
@@ -956,11 +967,13 @@ fn test_edit_pack_context_envelope_diversity_and_smart_skip() {
         chosen_atom_id: Some("a_cur".into()),
         top_candidates: vec![
             cinecore_ir::CandidatePick {
+                window: None, visual_similarity: None,
                 atom_id: "a_cur".into(),
                 score: 30.0,
                 reason: "SigLIP=0.200 | MS".into(),
             },
             cinecore_ir::CandidatePick {
+                window: None, visual_similarity: None,
                 atom_id: "a_close".into(),
                 score: 29.0,
                 reason: "SigLIP=0.195 | CU".into(),

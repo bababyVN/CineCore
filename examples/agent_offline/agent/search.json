@@ -1,0 +1,18 @@
+[
+  {
+    "query": "close up of key left outside closed door",
+    "scope": "",
+    "phase": "then",
+    "desired_kind": "any",
+    "beat_ids": [
+      2
+    ],
+    "entity_query": "key outside door",
+    "visual_query": "close up of key left outside closed door",
+    "atmosphere_query": "close up of left closed",
+    "news_query": "key outside door close up of -watermark -shutterstock -getty -gameplay -minecraft -roblox -tiktok",
+    "native_query": "Chìa khóa vẫn ở ngoài",
+    "angle": "documentary",
+    "allow_memes": false
+  }
+]

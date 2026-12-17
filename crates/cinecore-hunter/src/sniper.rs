@@ -97,6 +97,10 @@ pub fn sample_sheet_indices(total: usize, max_count: usize) -> Vec<usize> {
 
 /// Parse YouTube json3 timedtext caption JSON into compact chronological lines.
 pub fn parse_json3_transcript(val: &Value, max_lines: usize) -> Vec<TranscriptLine> {
+    caption_lines(val,max_lines,true)
+}
+
+fn caption_lines(val:&Value,max_lines:usize,compact:bool)->Vec<TranscriptLine>{
     let Some(events) = val.get("events").and_then(|e| e.as_array()) else {
         return Vec::new();
     };
@@ -118,7 +122,7 @@ pub fn parse_json3_transcript(val: &Value, max_lines: usize) -> Vec<TranscriptLi
         }
         let start_s = start_ms as f64 / 1000.0;
         if let Some(last) = lines.last_mut() {
-            if start_s - last.start_s < 4.5 && last.text.len() + cleaned.len() < 110 {
+            if compact && start_s - last.start_s < 4.5 && last.text.len() + cleaned.len() < 110 {
                 if !last.text.is_empty() {
                     last.text.push(' ');
                 }
@@ -145,7 +149,16 @@ fn extract_json3_url_from_track_arr(arr: &[Value]) -> Option<&str> {
 }
 
 pub(crate) fn fetch_transcript_from_entry(entry: &Value) -> Vec<TranscriptLine> {
-    let prio_langs = ["en", "vi", "zh-Hans", "zh-Hant", "zh-CN", "zh", "ja", "ko", "fr", "es"];
+    fetch_track(entry,false,false)
+}
+
+pub(crate) fn seek_transcript(entry:&Value,vi:bool)->Vec<TranscriptLine>{
+    fetch_track(entry,true,vi)
+}
+
+fn fetch_track(entry:&Value,precise:bool,vi:bool)->Vec<TranscriptLine>{
+    let mut prio_langs = ["en", "vi", "zh-Hans", "zh-Hant", "zh-CN", "zh", "ja", "ko", "fr", "es"];
+    if vi{prio_langs.swap(0,1);}
     for root_key in ["subtitles", "automatic_captions"] {
         let Some(obj) = entry.get(root_key).and_then(|v| v.as_object()) else {
             continue;
@@ -154,7 +167,7 @@ pub(crate) fn fetch_transcript_from_entry(entry: &Value) -> Vec<TranscriptLine> 
             if let Some(arr) = obj.get(lang).and_then(|v| v.as_array()) {
                 if let Some(url) = extract_json3_url_from_track_arr(arr) {
                     if let Ok(json_val) = http_get_json(url, &[], 8) {
-                        let parsed = parse_json3_transcript(&json_val, 80);
+                        let parsed = caption_lines(&json_val,if precise{20000}else{80},!precise);
                         if !parsed.is_empty() {
                             return parsed;
                         }
@@ -170,7 +183,7 @@ pub(crate) fn fetch_transcript_from_entry(entry: &Value) -> Vec<TranscriptLine> 
             let Some(arr) = val.as_array() else { continue };
             if let Some(url) = extract_json3_url_from_track_arr(arr) {
                 if let Ok(json_val) = http_get_json(url, &[], 8) {
-                    let parsed = parse_json3_transcript(&json_val, 80);
+                    let parsed = caption_lines(&json_val,if precise{20000}else{80},!precise);
                     if !parsed.is_empty() {
                         return parsed;
                     }
@@ -1464,6 +1477,14 @@ mod tests {
         assert_eq!(sample_sheet_indices(10, 4), vec![0, 3, 6, 9]);
         assert_eq!(sample_sheet_indices(3, 4), vec![0, 1, 2]);
         assert_eq!(sample_sheet_indices(7, 1), vec![3]);
+    }
+
+    #[test]
+    fn editorial_seek_keeps_time_of_late_caption(){
+        let events:Vec<_>=(0..150).map(|i|serde_json::json!({"tStartMs":1000*i,"segs":[{"utf8":format!("line {i}")}]})).collect();
+        let lines=caption_lines(&serde_json::json!({"events":events}),20000,false);
+        assert_eq!(lines[149].start_s,149.);
+        assert_eq!(lines[149].text,"line 149");
     }
 
     #[test]

@@ -21,6 +21,10 @@ import tempfile
 import urllib.parse
 import urllib.request
 from pathlib import Path
+if __package__:
+    from .editorial_metadata import auto_search_needed, chosen_similarity, visual_request
+else:
+    from editorial_metadata import auto_search_needed, chosen_similarity, visual_request
 
 if __package__:
     from .source_windows import clean_query, select_query, section, transcript_window, words
@@ -1034,11 +1038,6 @@ def _save_manifest(path: Path, mf: dict) -> None:
     path.write_text(json.dumps(mf, indent=2), encoding="utf-8")
 
 
-def _parse_siglip_from_reason(reason: str) -> float:
-    m = re.search(r"SigLIP=([-0-9.]+)", reason or "")
-    return float(m.group(1)) if m else 0.0
-
-
 def mode_hunt_gaps(
     solved_path: Path,
     manifest_path: Path,
@@ -1065,10 +1064,9 @@ def mode_hunt_gaps(
 
     weak_nodes: list[tuple[float, dict]] = []
     for sn in solved.get("nodes", []):
-        cands = sn.get("top_candidates") or []
-        sc = _parse_siglip_from_reason(cands[0]["reason"]) if cands else -1.0
-        if sn.get("chosen_atom_id") is None or sc < siglip_threshold:
-            weak_nodes.append((sc, sn["node"]))
+        if auto_search_needed(sn, siglip_threshold):
+            score = chosen_similarity(sn)
+            weak_nodes.append((-1.0 if score is None else score, sn["node"]))
 
     weak_nodes.sort(key=lambda x: x[0])
     weak_nodes = weak_nodes[:max_beats]
@@ -1082,7 +1080,7 @@ def mode_hunt_gaps(
     added: list[dict] = []
 
     for prev_sc, node in weak_nodes:
-        cue = node.get("visual_subtext") or node.get("visual_cue") or node.get("narration") or ""
+        cue = visual_request(node)
         is_photo = node.get("media_mode") == "photo"
         era = node.get("required_phase") or ""
         queries = node.get("search_queries", [])

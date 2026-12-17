@@ -1161,13 +1161,16 @@ pub fn index_film_to_story_bible(
 
     // Stamp dialogue transcript + lip_flap onto vault atoms from resolved SRTs
     for a in &mut vault.atoms {
-        if a.is_photo() || !a.transcript.is_empty() {
+        if a.is_photo() || !a.dialogue_spans.is_empty() {
             continue;
         }
         if let Some(cues) = srt_by_uri.get(&a.uri) {
-            let (tr, lf) = map_srt_to_window(cues, a.start_ms, a.end_ms);
-            a.transcript = tr;
-            a.has_lip_flap = lf;
+            let (tr,lf,spans)=map_srt_to_window(cues,a.start_ms,a.end_ms);
+            if a.transcript.is_empty(){
+                a.transcript=tr;
+                a.has_lip_flap=lf;
+            }
+            a.dialogue_spans=spans;
         }
     }
 

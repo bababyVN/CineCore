@@ -161,16 +161,13 @@ function buildWordTimings(wordEvents) {{
             : (Array.isArray(INLINE_WORDS) && INLINE_WORDS.length) ? INLINE_WORDS
             : null;
   if (src) {{
-    const minS = Math.min(...src.map(x => Number(x.start_ms || 0)));
-    const maxE = Math.max(...src.map(x => Number(x.end_ms || (x.start_ms || 0) + 250)));
-    const span = Math.max(400, maxE - minS);
+    // Word events are local milliseconds. Keep real pauses and lead-in.
     return src.map(x => {{
       const s = Number(x.start_ms || 0);
-      const e = Math.max(s + 120, Number(x.end_ms || s + 250));
+      const e = Math.max(s + 1, Number(x.end_ms || s + 250));
       return {{
         word: String(x.word || x.w || ''),
-        p0: (s - minS) / span,
-        p1: (e - minS) / span,
+        timed: true, p0: s / 1000, p1: e / 1000,
       }};
     }}).filter(x => x.word.trim().length > 0);
   }}
@@ -187,8 +184,12 @@ window.renderFrame = function(tSec, p, idx, totalFrames, wordEvents) {{
   if (!words.length) {{ cap.innerHTML = ''; return; }}
 
   const chunkSize = STYLE === 'impact_slam' ? (isVert ? 2 : 3) : (isVert ? 4 : 7);
-  let activeIdx = words.findIndex(w => p >= w.p0 && p < w.p1);
-  if (activeIdx < 0) activeIdx = p >= 0.99 ? words.length - 1 : 0;
+  const clock = words[0].timed ? tSec : p;
+  if (clock < words[0].p0 || (words[0].timed && clock >= words[words.length-1].p1)) {{
+    cap.innerHTML = ''; return;
+  }}
+  let activeIdx = words.length - 1;
+  while (activeIdx > 0 && clock < words[activeIdx].p0) activeIdx--;
 
   const pageIdx = Math.floor(activeIdx / chunkSize);
   const pageStart = pageIdx * chunkSize;
@@ -206,7 +207,7 @@ window.renderFrame = function(tSec, p, idx, totalFrames, wordEvents) {{
     span.textContent = wObj.word;
 
     const wSpan = Math.max(0.01, wObj.p1 - wObj.p0);
-    const wp = Math.max(0, Math.min(1, (p - wObj.p0) / wSpan));
+    const wp = Math.max(0, Math.min(1, (clock - wObj.p0) / wSpan));
     const spring = 1 + 0.16 * Math.sin(Math.min(1, wp * 2.2) * Math.PI);
 
     if (STYLE === 'impact_slam') {{
@@ -551,9 +552,8 @@ window.renderFrame = function(tSec, p, idx, totalFrames, wordEvents) {{
     if (it.trigger && Array.isArray(wordEvents) && wordEvents.length) {{
       const hit = wordEvents.find(w => String(w.word || '').toLowerCase().includes(it.trigger));
       if (hit) {{
-        const maxE = Math.max(...wordEvents.map(w => Number(w.end_ms || 1000)));
-        const minS = Math.min(...wordEvents.map(w => Number(w.start_ms || 0)));
-        sp = Math.max(0.02, (Number(hit.start_ms || 0) - minS) / Math.max(400, maxE - minS));
+        const at = Number(hit.start_ms || 0) / 1000;
+        sp = tSec > 0 ? at * p / tSec : (at > 0 ? 1 : 0);
       }}
     }}
     const prog = Math.max(0, Math.min(1, (p - sp) / Math.max(0.05, it.durP)));

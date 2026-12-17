@@ -1,0 +1,27 @@
+{
+  "topic": "sample",
+  "model_id": "none",
+  "atoms": [
+    {
+      "atom_id": "a1",
+      "source_id": "s",
+      "source_title": "Door",
+      "start_ms": 4500,
+      "end_ms": 9200,
+      "uri": "",
+      "kind": "video",
+      "phase": "then",
+      "observations": [
+        {
+          "label": "door",
+          "source": "editor"
+        },
+        {
+          "label": "door closes",
+          "at_ms": 1950,
+          "source": "editor"
+        }
+      ]
+    }
+  ]
+}

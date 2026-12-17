@@ -73,6 +73,47 @@ pub fn parse_srt(raw: &str) -> Result<Vec<SrtCue>> {
     Ok(cues)
 }
 
+fn direction_tags()->&'static Regex {
+    static PATTERN: std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    PATTERN.get_or_init(||Regex::new(r"(?i)\[(SHOW|AVOID|SYNC|ROLE|CAUSE):\s*([^\]]*)\]").unwrap())
+}
+
+fn parse_direction(text:&str)->Result<crate::ShotDirection>{
+    let mut d=crate::ShotDirection::default();
+    let mut role_set=false;
+    for tag in direction_tags().captures_iter(text) {
+        let value=tag[2].trim();
+        if value.is_empty(){bail!("Empty [{}] direction",&tag[1]);}
+        match tag[1].to_ascii_uppercase().as_str(){
+            "CAUSE"=>{
+                if d.cause_beat.is_some(){bail!("Only one CAUSE per beat");}
+                d.cause_beat=Some(value.parse().context("CAUSE requires a preceding beat ID")?);
+            },
+            "SHOW"=>d.must_show.push(value.into()),
+            "AVOID"=>d.avoid.push(value.into()),
+            "ROLE"=>{
+                if role_set {bail!("Use one ROLE per beat");}
+                d.role=serde_json::from_value(serde_json::Value::String(value.to_ascii_lowercase()))
+                    .with_context(||format!("Unknown shot role {value}"))?;
+                role_set=true;
+            },
+            "SYNC"=>{
+                if d.sync.is_some(){bail!("Use one SYNC per beat");}
+                let (phrase,event)=value.split_once("=>").context("Use [SYNC: spoken words => visible event]")?;
+                if phrase.trim().is_empty() || event.trim().is_empty(){bail!("Empty SYNC phrase or event");}
+                d.sync=Some(crate::ActionSync{phrase:phrase.trim().into(),event:event.trim().into(),..Default::default()});
+            },
+            _=>unreachable!(),
+        }
+    }
+    Ok(d)
+}
+
+fn authored(text:&str)->bool{
+    let upper=text.to_ascii_uppercase();
+    upper.contains("[VISUAL:") || upper.contains("[HERO:") || direction_tags().is_match(text)
+}
+
 fn strip_inline_tags(text: &str) -> (String, Option<String>, Option<String>) {
     let vis_re = Regex::new(r"(?i)\[VISUAL:\s*([^\]]+)\]").unwrap();
     let hero_re = Regex::new(r"(?i)\[HERO:\s*([^\]]+)\]").unwrap();
@@ -82,6 +123,7 @@ fn strip_inline_tags(text: &str) -> (String, Option<String>, Option<String>) {
 
     let cleaned = vis_re.replace_all(text, "");
     let cleaned = hero_re.replace_all(&cleaned, "");
+    let cleaned = direction_tags().replace_all(&cleaned, "");
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     (cleaned, visual_override, hero_override)
 }
@@ -255,13 +297,12 @@ fn detect_section(text: &str) -> Option<(u32, String)> {
 }
 
 fn is_now_segment(text: &str) -> bool {
+    // A year or a present tense adverb says nothing about shot type.
     let low = text.to_lowercase();
     [
-        "today", "nowadays", "years later", "reunion", "walk of fame", "recently", "in present", "currently",
-        "hiện tại", "ngày nay", "hôm nay", "sau nhiều năm", "gần đây", "bây giờ",
-        "hoy", "actualmente", "aujourd'hui", "heute", "сегодня", "сейчас",
-        "今天", "如今", "现在", "现在", "最近", "現在", "今日", "오늘",
-        "2024", "2025", "2026", "2027", "2028",
+        "then vs now", "then and now", "then & now", "before and after portrait",
+        "chân dung hiện tại", "ảnh ngày ấy và bây giờ", "ảnh trước và sau",
+        "portrait aujourd'hui", "昔と今の写真", "今昔对比照",
     ]
     .iter()
     .any(|k| low.contains(k))
@@ -269,10 +310,9 @@ fn is_now_segment(text: &str) -> bool {
 
 fn is_quote_segment(text: &str) -> bool {
     let low = text.to_lowercase();
-    ['"', '“', '”', '«', '»', '「', '」', '『', '』']
-        .iter()
-        .any(|q| text.contains(*q))
-        || [
+    let quoted=[('"','"'),('“','”'),('«','»'),('「','」'),('『','』')].iter()
+        .any(|&(l,r)|text.split_once(l).is_some_and(|(_,after)|after.split_once(r).is_some_and(|(s,_)|!s.trim().is_empty())));
+    quoted && [
             "said", "screamed", "improvised", "famous line", "quoted", "shouted", "told",
             "nói", "hét lên", "tuyên bố", "trích dẫn", "kể lại", "thú nhận",
             "dijo", "gritó", "dit", "说", "喊", "表示", "言った", "語った", "말했다", "сказал",
@@ -364,8 +404,11 @@ pub fn compile_blueprint_from_srt(
         if let Some(last) = grouped.last_mut() {
             let cur_span = last.1.saturating_sub(last.0);
             let combined_span = cue.end_ms.saturating_sub(last.0);
-            let has_override = cue.text.to_ascii_uppercase().contains("[VISUAL:") || cue.text.to_ascii_uppercase().contains("[HERO:");
-            if !starts_section && !has_override && (cur_span < cartridge.min_clip_ms || combined_span <= target_clip_ms) {
+            let has_override = authored(&cue.text) || authored(&last.2);
+            let natural_break=cue.start_ms.saturating_sub(last.1)>=500 ||
+                (cur_span>=cartridge.min_clip_ms && last.2.trim_end().ends_with(['.','!','?','。','！','？']));
+            if !starts_section && !has_override && !natural_break && combined_span<=cartridge.max_clip_ms.max(target_clip_ms)
+                && (cur_span < cartridge.min_clip_ms || combined_span <= target_clip_ms) {
                 last.1 = cue.end_ms;
                 if !last.2.is_empty() {
                     last.2.push(' ');
@@ -388,7 +431,8 @@ pub fn compile_blueprint_from_srt(
         } else {
             split_threshold
         };
-        if dur > cap + 900 && vis_ov.is_none() && hero_ov.is_none() {
+        // Splitting a recording into equal time bins invents word boundaries.
+        if voice_path.trim().is_empty() && dur > cap + 900 && vis_ov.is_none() && hero_ov.is_none() && !authored(&text) {
             let pieces = ((dur as f64 / target_clip_ms as f64).round() as usize).clamp(2, 4);
             let sub_texts = split_sentences(&clean_txt, pieces);
             let actual_n = sub_texts.len().max(1) as u64;
@@ -410,9 +454,11 @@ pub fn compile_blueprint_from_srt(
     for i in 1..raw_nodes.len() {
         let prev_end = raw_nodes[i - 1].1;
         let cur_start = raw_nodes[i].0;
+        if cur_start<=raw_nodes[i-1].0 {
+            bail!("Subtitle beats must advance in time at {cur_start}ms. Resolve overlapping or simultaneous cues.");
+        }
         if cur_start != prev_end {
-            raw_nodes[i - 1].1 = cur_start.max(raw_nodes[i - 1].0 + 500);
-            raw_nodes[i].0 = raw_nodes[i - 1].1;
+            raw_nodes[i-1].1=cur_start;
         }
     }
 
@@ -426,6 +472,7 @@ pub fn compile_blueprint_from_srt(
     let mut nodes = Vec::with_capacity(raw_nodes.len());
     for (i, (s_ms, e_ms, orig_text)) in raw_nodes.into_iter().enumerate() {
         let (clean_txt, vis_ov, hero_ov) = strip_inline_tags(&orig_text);
+        let direction=parse_direction(&orig_text).with_context(||format!("Invalid direction at {s_ms}ms"))?;
         if !all_narration.is_empty() {
             all_narration.push(' ');
         }
@@ -436,9 +483,14 @@ pub fn compile_blueprint_from_srt(
             seen_section = true;
         }
         let is_now = is_now_segment(&clean_txt);
-        let is_quote = !is_now && hero_ov.is_none() && sec.is_none() && is_quote_segment(&clean_txt);
+        // Reporting speech in a voiceover ("he said", "nói", quotation
+        // marks) must never unmute an unrelated source over the narrator.
+        let is_quote = voice_path.trim().is_empty() && !is_now && hero_ov.is_none()
+            && sec.is_none() && is_quote_segment(&clean_txt);
 
-        let tier = if hero_ov.is_some() || i == 0 || sec.is_some() || is_now {
+        let tier = if direction.role==crate::ShotRole::Dialogue {
+            BeatTier::Quote
+        } else if hero_ov.is_some() || i == 0 || sec.is_some() || is_now {
             BeatTier::Hero
         } else if is_quote {
             BeatTier::Quote
@@ -446,10 +498,15 @@ pub fn compile_blueprint_from_srt(
             BeatTier::Broll
         };
 
-        let media_mode = if is_now {
-            MediaMode::Photo
-        } else {
+        let media_mode = if tier==BeatTier::Quote || direction.sync.is_some() {
             MediaMode::Film
+        } else if is_now {
+            MediaMode::Photo
+        } else if matches!(direction.role,crate::ShotRole::Evidence|crate::ShotRole::Detail)
+        {
+            MediaMode::Auto
+        } else {
+            cartridge.narration_media
         };
 
         let new_block = i == 0
@@ -494,9 +551,11 @@ pub fn compile_blueprint_from_srt(
         };
 
         nodes.push(StoryNode {
+            channel: if direction.role==crate::ShotRole::Graphic { "gfx".into() } else {String::new()},
+            direction,
             id: i + 1,
             start_ms: s_ms,
-            end_ms: e_ms.max(s_ms + 500),
+            end_ms: e_ms,
             narration: clean_txt,
             visual_cue,
             tier,
@@ -543,6 +602,24 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn editorial_srt_directions_keep_beat_boundaries_and_never_become_narration() {
+        let path=std::env::temp_dir().join(format!("cinecore_tags_{}.srt",std::process::id()));
+        fs::write(&path,"1\n00:00:00,000 --> 00:00:01,200\nHọ vào phòng.\n\n2\n00:00:01,200 --> 00:00:02,500\n[ROLE: detail] [SHOW: passport] [AVOID: logo] [SYNC: thu => handover] Họ thu hộ chiếu.\n\n3\n00:00:02,500 --> 00:00:04,500\nCửa đóng.\n").unwrap();
+        let spec:CartridgeSpec=toml::from_str("name = \"docu\"\n").unwrap();
+        let bp=compile_blueprint_from_srt("project","title",&path,"voice","",&spec).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(bp.nodes.len(),3);
+        let n=&bp.nodes[1];
+        assert_eq!(n.narration,"Họ thu hộ chiếu.");
+        assert_eq!(n.shot_role(),crate::ShotRole::Detail);
+        assert_eq!(n.effective_cue(),"passport, handover");
+        assert_eq!(n.direction.avoid,["logo"]);
+        assert!(parse_direction("[SYNC: thu]").is_err());
+        assert_eq!(parse_direction("[ROLE: reaction] [CAUSE: 3]").unwrap().cause_beat,Some(3));
+        assert!(parse_direction("[CAUSE: 3] [CAUSE: 4]").is_err());
+    }
+
+    #[test]
     fn multilingual_srt_planner_handles_vi_cjk_and_visual_blocks() {
         let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let vi_srt = std::env::temp_dir().join(format!("cinecore_vi_{uniq}.srt"));
@@ -576,7 +653,10 @@ Hôm nay trong năm 2026 nhiều khu phức hợp vẫn bị phong tỏa.
         assert_eq!(bp_vi.nodes[1].mood, Mood::Action);
         assert_eq!(bp_vi.nodes[2].tier, BeatTier::Quote);
         assert!(bp_vi.nodes[2].quote_keywords.contains(&"chúng".to_string()));
-        assert_eq!(bp_vi.nodes[3].media_mode, MediaMode::Photo);
+        assert_eq!(bp_vi.nodes[3].media_mode, MediaMode::Film);
+        assert!(!bp_vi.nodes[3].visual_cue.contains("portrait"));
+        assert!(is_now_segment("Ảnh ngày ấy và bây giờ"));
+        assert!(!is_quote_segment("Tôi nghe nói đoàn tàu đã chạy."));
         assert!(bp_vi.nodes.iter().all(|n| n.visual_block_id.is_some()));
 
         let ja_srt = std::env::temp_dir().join(format!("cinecore_ja_{uniq}.srt"));

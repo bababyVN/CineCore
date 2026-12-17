@@ -2,7 +2,7 @@ use crate::net::{http_get_text, resolve_url, run_command_with_timeout};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -319,6 +319,10 @@ pub fn sample_keyframes_rgb384_in_ram(
         vec![duration_s * 0.15, duration_s * 0.50, duration_s * 0.80]
     };
 
+    sample_at_seconds(url,&timestamps)
+}
+
+pub(crate) fn sample_at_seconds(url:&str,timestamps:&[f64])->Result<Vec<Vec<u8>>>{
     let mut frames = Vec::with_capacity(timestamps.len());
     for ts in timestamps {
         let mut cmd = Command::new("ffmpeg");
@@ -457,15 +461,10 @@ pub fn filter_ram_frames_with_gpu(
         stdin.write_all(&payload)?;
     }
 
-    let mut stdout_buf = Vec::new();
-    let mut stderr_buf = Vec::new();
-    if let Some(mut out_p) = child.stdout.take() {
-        let _ = out_p.read_to_end(&mut stdout_buf);
-    }
-    if let Some(mut err_p) = child.stderr.take() {
-        let _ = err_p.read_to_end(&mut stderr_buf);
-    }
-    let status = child.wait()?;
+    let output=child.wait_with_output()?;
+    let status=output.status;
+    let stdout_buf=output.stdout;
+    let stderr_buf=output.stderr;
     if !status.success() {
         bail!(
             "probe-ram GPU worker failed ({}): {}",

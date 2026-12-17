@@ -45,7 +45,6 @@ use cinecore_vault::{
     worker_script_path,
 };
 use clap::{Parser, Subcommand};
-use regex::Regex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,9 +69,12 @@ mod cdp_sniff;
 mod critique;
 mod dialogue_montage;
 mod draft_preview;
+mod sync_check;
 mod face_model;
 mod voice_f5;
 mod cut;
+mod edit_plan;
+mod agent_folder;
 mod cutout_png;
 mod dense_slice;
 mod design_audio;
@@ -112,6 +114,7 @@ mod polish_v3;
 mod preview_render;
 mod probe_ram;
 mod produce;
+mod music_choice;
 mod promote_internet;
 mod quote_stem;
 mod refill;
@@ -153,12 +156,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Inspect the editorial constraints and recording clock using JSON only.
+    EditPlan(edit_plan::Options),
     /// Synthesize local narration from text or timed SRT with F5-TTS and an authorized reference voice.
     VoiceF5(voice_f5::Options),
     /// Check local InsightFace weights or install a verified research pack.
     FaceModel(face_model::Options),
     /// Render a local review MP4 with captions, overlays, motion keyframes and mastered audio.
     DraftPreview(draft_preview::Options),
+    /// Verify the final encode against source trims, picture timing and a local audio reference.
+    SyncCheck(sync_check::Options),
     /// Build a four-act tribute blueprint, vault and solved edit from a local film, subtitles and audiomap.
     DialogueMontage(dialogue_montage::Options),
     /// Normalize the final audio mix to a local PCM WAV.
@@ -266,7 +273,7 @@ enum Commands {
     Export(export::Options),
     /// Autonomous Watch-Listen-Patch loop: render 480p proxy -> audit -> multimodal/local critic -> apply patches -> re-audit
     WatchCritic(watch_critic::Options),
-    /// Fast 480p@15fps NVENC proxy preview render with optional Beat HUD, GFX overlays & voice+BGM mix for multimodal critic screening
+    /// Render a review MP4 with the exported layers, trims and soundtrack, plus an optional beat HUD
     PreviewRender(preview_render::Options),
     /// Apply structured critic_patches.json operations (insert_breather, adjust_pause, reject_and_reswap, shift_gfx_cue, set_visual_strategy)
     ApplyPatches(apply_patches::Options),
@@ -311,6 +318,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::VoiceF5(args) => voice_f5::run(args),
         Commands::FaceModel(args) => face_model::run(args),
         Commands::DraftPreview(args) => draft_preview::run(args),
+        Commands::SyncCheck(args) => sync_check::run(args),
         Commands::DialogueMontage(args) => dialogue_montage::run(args),
         Commands::MasterProgram(args) => master_program::run(args),
         Commands::QuoteStem(args) => quote_stem::run(args),
@@ -359,6 +367,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::See(args) => see::run(args),
         Commands::Gfx(args) => gfx::run(args),
         Commands::Cut(args) => cut::run(args),
+        Commands::EditPlan(args) => edit_plan::run(args),
         Commands::EditPack(args) => edit_pack::run(args),
         Commands::GraphIndex(args) => graph_index::run(args),
         Commands::Refill(args) => refill::run(args),

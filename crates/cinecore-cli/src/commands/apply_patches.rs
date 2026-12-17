@@ -63,6 +63,7 @@ pub(super) fn run(args: Options) -> Result<()> {
     if let (Some(tl), Some(src_p)) = (tl_opt.as_ref(), solved.as_ref()) {
         let dst = out_solved.as_ref().unwrap_or(src_p);
         tl.save(dst)?;
+        if let Some(vault)=vs_opt.as_ref(){edit_plan::save_selection(dst,tl,vault)?;}
         missing_dest = Some(dst.with_file_name("missing_beats.json"));
     }
     if let (Some(gp), Some(src_p)) = (gp_opt.as_ref(), gfx_plan.as_ref()) {

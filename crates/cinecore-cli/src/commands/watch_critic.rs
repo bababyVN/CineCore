@@ -69,7 +69,7 @@ pub(super) fn run(args: Options) -> Result<()> {
     } else if !preview_mp4.is_file() {
         bail!("Missing review video");
     }
-    let (rep_before, _) = run_audit_verb(
+    let (rep_before, _) = run_audit_with_video(
         &solved,
         &vault,
         &plugin,
@@ -78,6 +78,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         None,
         gfx_plan.as_deref(),
         8.5,
+        Some(&preview_mp4),
     )?;
     let audit_json = audit_before_dir.join("audit_report.json");
 
@@ -138,6 +139,9 @@ pub(super) fn run(args: Options) -> Result<()> {
             bp.save(bp_path)?;
         }
         tl.save(&solved)?;
+        let spec=resolve_cartridge_or_plugin(None,Some(plugin.clone()),&plugins_dir)?;
+        let alignment=solved.with_extension("solver_tmp").join("alignment_report.json");
+        cut::write_review_queue(&solved,&tl,&vs,&spec,alignment.is_file().then_some(alignment.as_path()))?;
         if let (Some(gp), Some(gp_path)) = (gp_opt.as_ref(), gfx_plan.as_ref()) {
             gp.save(gp_path)?;
         }

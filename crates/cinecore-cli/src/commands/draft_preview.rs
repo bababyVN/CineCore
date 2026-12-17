@@ -14,29 +14,11 @@ pub(super) struct Options {
     /// Quick V1 and program mix only. Default previews composite draft layers.
     #[arg(long)]
     proxy: bool,
+    #[arg(long)]
+    max_seconds: Option<f64>,
 }
 
 pub(super) fn run(a: Options) -> Result<()> {
-    let mut proc = Command::new(python_gpu_exe());
-    if a.proxy {
-        proc.env("CINECORE_PROXY_ONLY", "1");
-    }
-    let status = proc
-        .env("PYTHONUTF8", "1")
-        .arg(worker_script_path().with_file_name("draft_preview.py"))
-        .arg("--draft")
-        .arg(a.draft)
-        .arg("--out")
-        .arg(a.out)
-        .arg("--height")
-        .arg(a.height.to_string())
-        .arg("--fps")
-        .arg(a.fps.to_string())
-        .arg("--cli")
-        .arg(std::env::current_exe()?)
-        .status()?;
-    if !status.success() {
-        bail!("Draft preview failed");
-    }
-    Ok(())
+    render_draft(&a.draft, &a.out, a.height, a.fps, a.proxy, a.max_seconds, None, false)
+
 }

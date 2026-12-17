@@ -35,6 +35,7 @@ pub(super) fn run(args: Options) -> Result<()> {
     let embs = encode_blueprint_cues(&bp, &work, &vs.model_id)?;
     let solved = solve_sequence(&bp, &vs, &spec, Some(&embs), beam_width)?;
     solved.save(&out)?;
+    cut::write_review_queue(&out,&solved,&vs,&spec,None)?;
     let chosen = solved
         .nodes
         .iter()

@@ -109,6 +109,8 @@ pub struct ArticleEvidence {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EntityQuery {
+    #[serde(default)]
+    pub selection: smart_seek::Selection,
     pub query: String,
     #[serde(default)]
     pub scope: String,
@@ -234,8 +236,8 @@ pub struct MaterializeReport {
 /// Fan out 3-Tier Waterfall providers in parallel threads with Query Cache & Provider-Aware Routing.
 pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<UniversalHuntIndex> {
     let cache_key = format!(
-        "{}|{}|{}|yt={}|gap={}",
-        eq.query, eq.scope, eq.phase, cfg.enable_youtube_meta, cfg.gap_fill_mode
+        "v2|{}|yt={}|gap={}|limit={}|sniff={}",
+        serde_json::to_string(eq)?, cfg.enable_youtube_meta, cfg.gap_fill_mode,cfg.limit_per_provider,cfg.enable_sniff
     );
     if cfg.use_cache {
         if let Some(cached) =
@@ -495,8 +497,13 @@ pub fn hunt_entity_query(eq: &EntityQuery, cfg: &HunterConfig) -> Result<Univers
     let mut seen_urls = HashSet::new();
     let mut cands: Vec<MediaCandidate> = raw_cands
         .into_iter()
+        .filter(|c| !matches!(eq.desired_kind.as_str(),"photo"|"video") || c.kind==eq.desired_kind)
         .filter(|c| is_clean_media_url(&c.media_url) && seen_urls.insert(c.media_url.clone()))
         .map(|mut c| {
+            let cue=q_visual.split(" -").next().unwrap_or("").trim();
+            if !cue.is_empty(){c.query=cue.to_owned();}
+            c.origin_packs.push(eq.selection.key());
+            for id in &eq.beat_ids { c.origin_packs.push(format!("beat_{id}")); }
             if !pack_tag.is_empty() && !c.origin_packs.iter().any(|p| p == &pack_tag) {
                 c.origin_packs.push(pack_tag.clone());
             }
@@ -563,6 +570,11 @@ pub fn hunt_blueprint_with_history(
             tried.unwrap_or(&empty_tried),
         )
     };
+    hunt_search_plan(queries,cfg)
+}
+
+/// Execute only the supplied query batch, preserving shot IDs for offline review.
+pub fn hunt_search_plan(queries:Vec<EntityQuery>,cfg:&HunterConfig)->Result<UniversalHuntIndex>{
     let mut all_evs = Vec::new();
     let mut all_cands = Vec::new();
     let mut mode = "zero_key".to_string();
@@ -584,19 +596,23 @@ pub fn hunt_blueprint_with_history(
             if sub.mode == "hybrid_with_optional_keys" {
                 mode = sub.mode;
             }
-            if active_providers.is_empty() {
-                active_providers = sub.active_providers;
-            }
+            for provider in sub.active_providers {if !active_providers.contains(&provider){active_providers.push(provider);}}
             all_evs.extend(sub.evidences);
             all_cands.extend(sub.candidates);
         }
     }
 
-    let mut seen_url = HashSet::new();
-    let mut dedup_cands: Vec<MediaCandidate> = all_cands
-        .into_iter()
-        .filter(|c| seen_url.insert(c.media_url.clone()))
-        .collect();
+    let mut by_url = std::collections::HashMap::new();
+    let mut dedup_cands:Vec<MediaCandidate>=Vec::new();
+    for c in all_cands {
+        let key=(c.media_url.clone(),c.scope.clone(),c.phase.clone(),norm_query_key(&c.query),c.origin_packs.iter().find(|p|p.starts_with("seek_")).cloned());
+        let i=*by_url.entry(key).or_insert(dedup_cands.len());
+        if i==dedup_cands.len(){dedup_cands.push(c);}else{
+            let old=&mut dedup_cands[i];
+            for p in c.origin_packs {if !old.origin_packs.contains(&p){old.origin_packs.push(p);}}
+            old.relevance_score=old.relevance_score.max(c.relevance_score);
+        }
+    }
     dedup_cands.sort_by(|a, b| b.relevance_score.partial_cmp(&a.relevance_score).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut seen_ev = HashSet::new();
@@ -625,37 +641,79 @@ pub fn hunt_blueprint(
     hunt_blueprint_with_history(blueprint, solved, siglip_threshold, max_queries, cfg, None)
 }
 
-fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path) -> Result<bool> {
-    let sid = stable_id("hv3v", &cand.media_url);
+fn selection_key(c:&MediaCandidate)->&str{
+    c.origin_packs.iter().find(|p|p.starts_with("seek_")).map(String::as_str).unwrap_or("")
+}
+
+fn slice_id(c:&MediaCandidate)->String{
+    stable_id("hv3v",&format!("av5|{}|{}|{}|{}|{}",c.media_url,norm_query_key(&c.query),c.scope,c.phase,selection_key(c)))
+}
+
+// Group before spending the download allowance. A search provider's title score
+// only orders the bounded shortlist. Never let a title beat visual support.
+fn shortlist(index:&UniversalHuntIndex,limit:usize,cache:&Path,existing:&HashSet<String>,report:&mut MaterializeReport)->Vec<(usize,Option<smart_seek::Pick>)>{
+    let intents:std::collections::HashMap<_,_>=index.queries.iter().map(|q|(q.selection.key(),&q.selection)).collect();
+    let default=smart_seek::Selection::default();
+    let mut groups=std::collections::BTreeMap::new();
+    let mut result=Vec::new();
+    for (i,c) in index.candidates.iter().enumerate(){
+        if c.kind!="video"{result.push((i,None));continue;}
+        if limit==0{continue;}
+        if existing.contains(&slice_id(c)){report.skipped_duplicates+=1;continue;}
+        let key=(norm_query_key(&c.query),&c.scope,&c.phase,selection_key(c));
+        groups.entry(key).or_insert_with(Vec::new).push(i);
+    }
+    for (_,mut group) in groups{
+        group.sort_by(|&i,&j|{
+            let (a,b)=(&index.candidates[i],&index.candidates[j]);
+            b.relevance_score.total_cmp(&a.relevance_score).then_with(||a.media_url.cmp(&b.media_url))
+        });
+        let mut urls=HashSet::new();
+        group.retain(|&i|urls.insert(index.candidates[i].media_url.as_str()));
+        // Prefer the best result per origin before retrying the same site.
+        let mut domains=HashSet::new();
+        let (unique,repeat):(Vec<_>,Vec<_>)=group.into_iter().partition(|&i|{
+            let c=&index.candidates[i];
+            domains.insert(if c.domain.is_empty(){c.provider.to_lowercase()}else{c.domain.to_lowercase()})
+        });
+        let mut picks=Vec::new();
+        for i in unique.into_iter().chain(repeat).take(limit.saturating_add(2)){
+            let c=&index.candidates[i];
+            let sid=slice_id(c);
+            let cached=cache.join(format!("{sid}.mp4"));
+            let metadata=cached.with_extension("pick.json");
+            let saved=if cached.metadata().is_ok_and(|m|m.len()>=50000){
+                fs::read(metadata).ok().and_then(|b|serde_json::from_slice::<smart_seek::Pick>(&b).ok())
+            }else{None};
+            let request=intents.get(selection_key(c)).copied().unwrap_or(&default);
+            if let Some(p)=saved.or_else(||smart_seek::inspect(c,request)){
+                picks.push((i,p));
+            }else{report.rejected_quality+=1;}
+        }
+        picks.sort_by(|a,b|b.1.rank().total_cmp(&a.1.rank())
+            .then_with(||index.candidates[a.0].media_url.cmp(&index.candidates[b.0].media_url)));
+        result.extend(picks.into_iter().map(|(i,p)|(i,Some(p))));
+    }
+    result
+}
+
+fn copy_cached_video_slice(cand:&MediaCandidate,dest:&Path,cache_dir:&Path,pick:smart_seek::Pick)->Result<bool>{
+    let sid=slice_id(cand);
     let cache_file = cache_dir.join(format!("{sid}.mp4"));
 
-    if !cache_file.is_file() || fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0) < 50_000 {
+    let metadata=cache_file.with_extension("pick.json");
+    let matching=fs::read(&metadata).ok().and_then(|b|serde_json::from_slice::<smart_seek::Pick>(&b).ok()).is_some_and(|v|v.start==pick.start && v.end==pick.end);
+    if !matching || !cache_file.is_file() || fs::metadata(&cache_file).map(|m| m.len()).unwrap_or(0) < 50_000 {
         if cand.media_url.contains("youtube.com") || cand.media_url.contains("youtu.be") {
-            let smart_win = smart_seek::find_best_youtube_window_s(&cand.media_url, &cand.query, 14.0);
-            let ok = if let Some((st_s, en_s, _why)) = smart_win {
-                sniper::sniper_download_clip(&cand.media_url, st_s, en_s.max(st_s + 6.0), &cache_file)
-                    .or_else(|_| sniper::sniper_download_clip(&cand.media_url, 15.0, 27.0, &cache_file))
-                    .is_ok()
-            } else {
-                sniper::sniper_download_clip(&cand.media_url, 15.0, 27.0, &cache_file)
-                    .or_else(|_| sniper::sniper_download_clip(&cand.media_url, 2.0, 14.0, &cache_file))
-                    .is_ok()
-            };
+            let (st_s,en_s)=(pick.start,pick.end);
+            let ok=sniper::sniper_download_clip(&cand.media_url,st_s,en_s,&cache_file).is_ok();
             if !ok {
                 let _ = fs::remove_file(&cache_file);
                 return Ok(false);
             }
         } else if is_direct_video_url(&cand.media_url) {
-            if !smart_seek::verify_candidate_in_ram(cand, &cand.query) {
-                return Ok(false);
-            }
             let stream_url = cand.media_url.clone();
-            let (st_s, dur_s) = smart_seek::select_direct_stream_offset_s(
-                &stream_url,
-                &cand.query,
-                &cand.provider,
-                12.0,
-            );
+            let (st_s,dur_s)=(pick.start,pick.end-pick.start);
             let ss_arg = format!("{st_s:.2}");
             let dur_arg = format!("{dur_s:.2}");
 
@@ -702,6 +760,7 @@ fn copy_cached_video_slice(cand: &MediaCandidate, dest: &Path, cache_dir: &Path)
         }
     }
 
+    fs::write(&metadata,serde_json::to_vec(&pick)?)?;
     fs::copy(&cache_file, dest)?;
     Ok(true)
 }
@@ -758,9 +817,10 @@ pub fn materialize_index(
     let mut photo_counts: std::collections::HashMap<(String, String, String), usize> = std::collections::HashMap::new();
     let mut video_counts: std::collections::HashMap<(String, String, String), usize> = std::collections::HashMap::new();
 
-    for cand in &index.candidates {
+    for (i,pick) in shortlist(index,max_videos_per_query,cache_dir,&existing_ids,&mut report) {
+        let cand=&index.candidates[i];
         let q_key = (
-            cand.query.to_ascii_lowercase(),
+            format!("{}|{}",norm_query_key(&cand.query),selection_key(cand)),
             cand.scope.to_ascii_lowercase(),
             cand.phase.to_ascii_lowercase(),
         );
@@ -810,6 +870,8 @@ pub fn materialize_index(
             }
 
             let mut tags = cand.tags.clone();
+            tags.push("internet_unverified".into());
+            tags.extend(cand.origin_packs.iter().filter(|p|p.starts_with("beat_")).cloned());
             if !cand.scope.is_empty() && !tags.contains(&cand.scope) {
                 tags.insert(0, cand.scope.clone());
             }
@@ -826,6 +888,7 @@ pub fn materialize_index(
                 cand.page_url.clone()
             };
             mf.sources.push(SourceEntry {
+                observations: Vec::new(),
                 id: sid.clone(),
                 title: cand.title.clone(),
                 path: dest.to_string_lossy().to_string(),
@@ -849,13 +912,14 @@ pub fn materialize_index(
             if cnt >= max_videos_per_query {
                 continue;
             }
-            let sid = stable_id("hv3v", &cand.media_url);
+            let Some(pick)=pick else{continue;};
+            let sid=slice_id(cand);
             if existing_ids.contains(&sid) {
                 report.skipped_duplicates += 1;
                 continue;
             }
             let dest = videos_dir.join(format!("{sid}.mp4"));
-            match copy_cached_video_slice(cand, &dest, cache_dir) {
+            match copy_cached_video_slice(cand, &dest, cache_dir,pick) {
                 Ok(true) => {}
                 _ => {
                     report.rejected_quality += 1;
@@ -876,6 +940,10 @@ pub fn materialize_index(
                 continue;
             }
             let mut tags = cand.tags.clone();
+            tags.push("internet_unverified".into());
+            tags.push(format!("slice_origin_ms_{}",(pick.start*1000.).round() as u64));
+            if pick.caption{tags.push("caption_anchor_unverified".into());}
+            tags.extend(cand.origin_packs.iter().filter(|p|p.starts_with("beat_")).cloned());
             if !cand.scope.is_empty() && !tags.contains(&cand.scope) {
                 tags.insert(0, cand.scope.clone());
             }
@@ -892,6 +960,7 @@ pub fn materialize_index(
                 cand.page_url.clone()
             };
             mf.sources.push(SourceEntry {
+                observations: Vec::new(),
                 id: sid.clone(),
                 title: cand.title.clone(),
                 path: dest.to_string_lossy().to_string(),
@@ -1062,13 +1131,13 @@ mod tests {
                 cinecore_ir::SolvedNode {
                     node: bp.nodes[0].clone(),
                     chosen_atom_id: Some("a1".into()),
-                    top_candidates: vec![cinecore_ir::CandidatePick { atom_id: "a1".into(), score: 10.0, reason: "SigLIP=0.1450".into() }],
+                    top_candidates: vec![cinecore_ir::CandidatePick { window: None, visual_similarity: None, atom_id: "a1".into(), score: 10.0, reason: "SigLIP=0.1450".into() }],
                     ..Default::default()
                 },
                 cinecore_ir::SolvedNode {
                     node: bp.nodes[1].clone(),
                     chosen_atom_id: Some("a2".into()),
-                    top_candidates: vec![cinecore_ir::CandidatePick { atom_id: "a2".into(), score: 5.0, reason: "SigLIP=0.0610".into() }],
+                    top_candidates: vec![cinecore_ir::CandidatePick { window: None, visual_similarity: None, atom_id: "a2".into(), score: 5.0, reason: "SigLIP=0.0610".into() }],
                     ..Default::default()
                 },
             ],

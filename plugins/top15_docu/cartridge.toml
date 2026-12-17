@@ -1,4 +1,5 @@
 name = "top15_docu"
+narration_media = "auto"
 description = "Classic countdown behind-the-scenes documentary with section banners, lower-thirds, and Then/Now split"
 min_width = 640
 min_clip_ms = 1800

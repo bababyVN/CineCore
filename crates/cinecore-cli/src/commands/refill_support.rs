@@ -5,19 +5,10 @@ pub(super) struct RefillBeatItem {
     pub(super) beat_id: usize,
     pub(super) start_ms: u64,
     pub(super) end_ms: u64,
-    pub(super) siglip: f64,
+    pub(super) siglip: Option<f64>,
     pub(super) reason: String,
     pub(super) narration: String,
     pub(super) suggested_gfx: &'static str,
-}
-
-pub(super) fn parse_siglip_value(text: &str) -> Option<f64> {
-    let (_, rest) = text.split_once("SigLIP=")?;
-    let num: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-        .collect();
-    num.parse::<f64>().ok()
 }
 
 pub(super) fn suggest_fallback_gfx_template(narration: &str, visual_cue: &str) -> &'static str {
@@ -102,27 +93,16 @@ pub(super) fn collect_refill_beats(
     let mut items = Vec::new();
 
     for sn in &solved.nodes {
-        if sn.node.channel.eq_ignore_ascii_case("gfx") {
-            continue;
-        }
-        let siglip_opt = parse_siglip_value(&sn.refill_reason).or_else(|| {
-            sn.top_candidates
-                .first()
-                .and_then(|c| parse_siglip_value(&c.reason))
-        });
-        let siglip = siglip_opt.unwrap_or(0.0);
-        let below_floor = sn.chosen_atom_id.is_none()
-            || siglip_opt.map(|s| s < siglip_threshold).unwrap_or(false);
-        if !(sn.needs_refill || below_floor) {
-            continue;
-        }
-
+        if !sn.needs_search(siglip_threshold){continue;}
+        let siglip=sn.chosen_similarity();
         let reason = if !sn.refill_reason.trim().is_empty() {
             sn.refill_reason.clone()
         } else if sn.chosen_atom_id.is_none() {
             "no_clean_candidate".to_string()
+        } else if let Some(score)=siglip {
+            format!("below_match_floor (SigLIP={score:.3} < {siglip_threshold:.3})")
         } else {
-            format!("below_match_floor (SigLIP={siglip:.3} < {siglip_threshold:.3})")
+            "unmeasured_choice".into()
         };
 
         focused_bp.nodes.push(sn.node.clone());
@@ -225,7 +205,7 @@ pub(super) fn render_refill_report_md(
     }
 
     if items.is_empty() {
-        md.push_str("All non-GFX beats meet quality thresholds. No refill required.\n");
+        md.push_str("No eligible shots require automatic search. Check the editorial report for locks and unverified choices.\n");
         return md;
     }
 
@@ -241,11 +221,11 @@ pub(super) fn render_refill_report_md(
             .take(90)
             .collect();
         md.push_str(&format!(
-            "- **Beat #{}** ({:.1}s–{:.1}s | SigLIP `{:.3}` | `{}`): \"{}\" → Fallback GFX: `{}`\n",
+            "- **Beat #{}** ({:.1}s–{:.1}s | SigLIP `{}` | `{}`): \"{}\" → Fallback GFX: `{}`\n",
             it.beat_id,
             it.start_ms as f64 / 1000.0,
             it.end_ms as f64 / 1000.0,
-            it.siglip,
+            it.siglip.map(|s|format!("{s:.3}")).unwrap_or_else(||"unmeasured".into()),
             it.reason,
             short_narr,
             it.suggested_gfx

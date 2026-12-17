@@ -4,6 +4,11 @@ use super::*;
 pub(super) struct Options {
     #[arg(long)]
     query: Option<String>,
+    /// Execute a reviewed search.json from edit-plan in bounded batches.
+    #[arg(long,conflicts_with_all=["query","blueprint","solved"])]
+    search_plan: Option<PathBuf>,
+    #[arg(long,requires="search_plan")]
+    query_offset: Option<usize>,
     #[arg(long)]
     blueprint: Option<PathBuf>,
     #[arg(long)]
@@ -54,6 +59,7 @@ pub(super) struct Options {
 pub(super) fn run(args: Options) -> Result<()> {
     let Options {
         query,
+        search_plan,query_offset,
         blueprint,
         solved,
         siglip_threshold,
@@ -100,7 +106,14 @@ pub(super) fn run(args: Options) -> Result<()> {
         use_cache: !no_cache,
     };
     let seed_query = query.clone().unwrap_or_default();
-    let mut idx = if let Some(q) = query {
+    let mut idx = if let Some(path)=search_plan{
+        anyhow::ensure!(path!=out_index && (!out_index.exists() || path.canonicalize()?!=out_index.canonicalize()?),"Use a separate output index");
+        let rows:Vec<cinecore_hunter::EntityQuery>=serde_json::from_slice(&std::fs::read(path)?)?;
+        let start=query_offset.unwrap_or(0);
+        let batch:Vec<_>=rows.into_iter().skip(start).take(max_queries).collect();
+        anyhow::ensure!(!batch.is_empty(),"No queries in the requested batch");
+        cinecore_hunter::hunt_search_plan(batch,&cfg)?
+    }else if let Some(q) = query {
         hunt_universal(&q, &scope, &phase, &cfg)?
     } else if let Some(bp_path) = blueprint {
         let bp = DirectorBlueprint::load(&bp_path)?;

@@ -38,7 +38,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn planner_builds_split_screens_newspaper_cards_callouts_and_punch_ins() {
+    fn planner_keeps_callouts_separate_from_punch_ins() {
         let base = std::env::temp_dir().join("cinecore_gfx_planner_test");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
@@ -119,8 +119,7 @@ mod tests {
         assert_eq!(plan.newspaper_cards[0].beat_id, 4);
         assert_eq!(plan.kinetic_callouts.len(), 1);
         assert_eq!(plan.kinetic_callouts[0].text, "62 POUNDS");
-        assert_eq!(plan.punch_ins.len(), 1);
-        assert_eq!(plan.punch_ins[0].beat_id, 3);
+        assert!(plan.punch_ins.is_empty(),"A numerical callout already owns beat 3");
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -71,12 +71,17 @@ pub(super) fn run(args: Options) -> Result<()> {
     let mf = SourceManifest::load(&manifest)?;
     let old_vs = VaultStore::load(&vault_dir.join("vault.json"))?;
     let vs = build_deep_vault(&mf, &vault_dir, &old_vs.model_id, 0, false, false)?;
-    let bp = DirectorBlueprint::load(&blueprint)?;
+    let source=DirectorBlueprint::load(&blueprint)?;
+    let active=SolvedTimeline::load(&solved)?;
+    anyhow::ensure!(source.project_name==active.project_name,"The blueprint belongs to another edit");
+    let mut bp=active.as_edit_blueprint();
+    bp.language=source.language;
     let spec = CartridgeSpec::load(&cartridge)?;
     let work = solved.parent().unwrap_or(Path::new(".")).join("solver_tmp");
     let embs = encode_blueprint_cues(&bp, &work, &vs.model_id)?;
     let new_solved = solve_sequence(&bp, &vs, &spec, Some(&embs), 8)?;
     new_solved.save(&solved)?;
+    cut::write_review_queue(&solved,&new_solved,&vs,&spec,None)?;
     println!(
         "Re-solved after gap refill [{}]: {} vault atoms -> {}",
         spec.name,

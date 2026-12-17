@@ -1,0 +1,46 @@
+{
+  "beat": {
+    "action_at_ms": null,
+    "audio_priority": "narration",
+    "blockers": [
+      "missing_selected_take"
+    ],
+    "chosen": null,
+    "direction": {
+      "avoid": [],
+      "must_show": [
+        "key outside door"
+      ],
+      "role": "detail",
+      "sync": null
+    },
+    "eligible_takes": null,
+    "end_ms": 4900,
+    "evidence": "none",
+    "id": 2,
+    "narration": "Chìa khóa vẫn ở ngoài.",
+    "protect_picture": true,
+    "required_characters": [],
+    "review": [],
+    "role": "detail",
+    "similarity": null,
+    "source_in_us": null,
+    "source_out_us": null,
+    "speed": null,
+    "spoken_at_ms": null,
+    "start_ms": 2400,
+    "visual_request": "key outside door, close up of key left outside closed door",
+    "window": null,
+    "word_clock": "absent"
+  },
+  "candidate_count": 0,
+  "discovery_only": [],
+  "intent": "standard_broll",
+  "locked_scene": null,
+  "locked_source": null,
+  "mood": "neutral",
+  "next": null,
+  "previous": 1,
+  "search_index": 0,
+  "source": null
+}

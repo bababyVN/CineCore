@@ -68,7 +68,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         Some(p) => Some(SoundDesignPlan::load(&p)?),
         None => None,
     };
-    let gp = match gfx_plan {
+    let gp = match gfx_plan.as_ref() {
         Some(p) => Some(MotionGfxPlan::load(&p)?),
         None => None,
     };
@@ -98,6 +98,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         gp.as_ref(),
         &opts,
     )?;
+    let refs: Vec<_> = gfx_plan.as_deref().into_iter().collect();
+    remember_export(&solved, &vault, &res.draft_dir, &refs)?;
     println!(
                 "Exported CapCut [{}]: {}\nTimeline ID: {} | Duration: {:.2}s | V1 segments: {} | Transitions: {} | SfxCues: {} | MusicDrops: {} | GfxOverlays: {} | KineticCallouts: {} | PunchIns: {}",
                 spec.name, res.draft_dir.display(), res.timeline_id,

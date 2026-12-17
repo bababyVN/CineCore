@@ -5,8 +5,7 @@ use std::collections::HashSet;
 /// Enforce No See-Say & Visual Subtext alignment: when `visual_subtext` or non-Literal strategy is set,
 /// score visual mood / card vibes explicitly without leaking abstract narration text.
 pub fn compute_visual_subtext_bonus(node: &StoryNode, atom: &MediaAtom) -> f64 {
-    let non_literal =
-        node.visual_strategy != VisualStrategy::Literal || !node.visual_subtext.trim().is_empty();
+    let non_literal = node.visual_strategy != VisualStrategy::Literal && !node.explicit_evidence();
     if !non_literal {
         return 0.0;
     }
@@ -61,6 +60,7 @@ pub fn collect_diverse_top_candidates(
     let mut seen_atoms: HashSet<usize> = HashSet::new();
     let mut seen_sources: HashSet<String> = HashSet::new();
 
+    let evidence=|a:&MediaAtom|crate::coverage::measure(node,node_emb,a);
     if let Some(ci) = chosen_idx {
         let ca = &vault.atoms[ci];
         let (_, reason) = score_unary_with_digest(
@@ -72,7 +72,10 @@ pub fn collect_diverse_top_candidates(
         )
         .unwrap_or((0.0, "selected".into()));
         let sc = cands.iter().find(|x| x.0 == ci).map(|x| x.1).unwrap_or(0.0);
+        let matched=evidence(ca);
         out.push(CandidatePick {
+            visual_similarity: matched.similarity,
+            window: matched.window,
             atom_id: ca.atom_id.clone(),
             score: sc,
             reason,
@@ -91,7 +94,10 @@ pub fn collect_diverse_top_candidates(
         }
         let sid = &vault.atoms[a_idx].source_id;
         if seen_sources.insert(sid.clone()) {
+            let matched=evidence(&vault.atoms[a_idx]);
             out.push(CandidatePick {
+                visual_similarity: matched.similarity,
+                window: matched.window,
                 atom_id: vault.atoms[a_idx].atom_id.clone(),
                 score: sc,
                 reason: reason.clone(),
@@ -106,7 +112,10 @@ pub fn collect_diverse_top_candidates(
             break;
         }
         if seen_atoms.insert(a_idx) {
+            let matched=evidence(&vault.atoms[a_idx]);
             out.push(CandidatePick {
+                visual_similarity: matched.similarity,
+                window: matched.window,
                 atom_id: vault.atoms[a_idx].atom_id.clone(),
                 score: sc,
                 reason: reason.clone(),

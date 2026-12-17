@@ -25,7 +25,13 @@ pub(super) struct EditPackCandidate {
     pub(super) has_burned_subs: bool,
     #[serde(default)]
     pub(super) has_streamer_pip: bool,
+    #[serde(default)]
+    pub(super) overlay_cropped_out: bool,
+    #[serde(default = "default_one_f64")]
+    pub(super) crop_zoom: f64,
 }
+
+fn default_one_f64() -> f64 { 1.0 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct EditPackBeat {
@@ -87,13 +93,7 @@ pub(super) fn should_auto_accept_beat(
     }
 
     let chosen_id = sn.chosen_atom_id.as_deref().unwrap_or("");
-    let top1_sig = sn
-        .top_candidates
-        .iter()
-        .find(|c| c.atom_id == chosen_id)
-        .or_else(|| sn.top_candidates.first())
-        .map(|c| parse_siglip_reason(&c.reason))
-        .unwrap_or(-1.0);
+    let Some(top1_sig) = sn.chosen_similarity() else {return false;};
     if top1_sig < auto_accept_siglip {
         return false;
     }
@@ -101,7 +101,7 @@ pub(super) fn should_auto_accept_beat(
         .top_candidates
         .iter()
         .filter(|c| c.atom_id != chosen_id)
-        .map(|c| parse_siglip_reason(&c.reason))
+        .filter_map(|c| c.similarity())
         .fold(f64::NEG_INFINITY, f64::max);
     top2_sig == f64::NEG_INFINITY || (top1_sig - top2_sig >= 0.025) || sn.top_candidates.len() < 2
 }
@@ -177,21 +177,7 @@ pub(super) fn build_atom_context_envelope(
 }
 
 pub(super) fn atom_compatible_for_node(node: &cinecore_ir::StoryNode, atom: &MediaAtom) -> bool {
-    if !atom.clean {
-        return false;
-    }
-    match node.media_mode {
-        MediaMode::Photo if !atom.is_photo() => return false,
-        MediaMode::Film if atom.is_photo() => return false,
-        MediaMode::Interview if atom.phase != "interview" => return false,
-        _ => {}
-    }
-    if let Some(req_scope) = &node.required_scope {
-        if !atom.tags.iter().any(|t| t == req_scope) {
-            return false;
-        }
-    }
-    true
+    node.accepts_take(atom) && node.cast_matches(atom) && !node.spoken_conflict(atom)
 }
 
 pub(super) fn too_close_in_pool(atom: &MediaAtom, picked: &[&MediaAtom]) -> bool {
@@ -262,6 +248,8 @@ pub(super) fn make_edit_pack_candidate(
         chain_links,
         has_burned_subs: atom.has_burned_subs,
         has_streamer_pip: atom.has_streamer_pip,
+        overlay_cropped_out: atom.overlay_cropped_out,
+        crop_zoom: atom.crop_zoom as f64,
     }
 }
 
@@ -280,12 +268,7 @@ pub(super) fn collect_diverse_candidates_for_beat(
     if let Some(cid) = sn.chosen_atom_id.as_deref() {
         if let Some(&atom) = atom_map.get(cid) {
             if atom.clean {
-                let sig = sn
-                    .top_candidates
-                    .iter()
-                    .find(|c| c.atom_id == cid)
-                    .map(|c| parse_siglip_reason(&c.reason))
-                    .unwrap_or(0.0);
+                let sig = sn.chosen_similarity().unwrap_or(0.0);
                 picked_atoms.push(atom);
                 rows.push((atom, sig, "cosine"));
             }
@@ -304,7 +287,7 @@ pub(super) fn collect_diverse_candidates_for_beat(
         if !atom.clean || too_close_in_pool(atom, &picked_atoms) {
             continue;
         }
-        let sig = parse_siglip_reason(&cand.reason);
+        let sig = cand.similarity().unwrap_or_default();
         picked_atoms.push(atom);
         rows.push((atom, sig, "cosine"));
     }
@@ -323,7 +306,7 @@ pub(super) fn collect_diverse_candidates_for_beat(
             let sig_lookup: HashMap<&str, f64> = sn
                 .top_candidates
                 .iter()
-                .map(|c| (c.atom_id.as_str(), parse_siglip_reason(&c.reason)))
+                .map(|c| (c.atom_id.as_str(), c.similarity().unwrap_or_default()))
                 .collect();
 
             for atom in &vs.atoms {
@@ -379,7 +362,7 @@ pub(super) fn collect_diverse_candidates_for_beat(
         if !atom.clean || too_close_in_pool(atom, &picked_atoms) {
             continue;
         }
-        let sig = parse_siglip_reason(&cand.reason);
+        let sig = cand.similarity().unwrap_or_default();
         picked_atoms.push(atom);
         rows.push((atom, sig, "cosine"));
     }
@@ -645,11 +628,15 @@ pub(super) fn build_batch_brief_md(
                 format!(" | link={}", c.chain_links)
             };
             let mut flags_tag = String::new();
-            if c.has_burned_subs {
-                flags_tag.push_str(" | SUB!");
-            }
-            if c.has_streamer_pip {
-                flags_tag.push_str(" | PIP!");
+            if c.overlay_cropped_out {
+                flags_tag.push_str(&format!(" | SAFE-CROP({:.2}x)", c.crop_zoom));
+            } else {
+                if c.has_burned_subs {
+                    flags_tag.push_str(" | SUB!");
+                }
+                if c.has_streamer_pip {
+                    flags_tag.push_str(" | PIP!");
+                }
             }
             if b.tier == "hero" {
                 flags_tag.push_str(&format!(" | [FACT-CHECK: {}]", c.source_title));

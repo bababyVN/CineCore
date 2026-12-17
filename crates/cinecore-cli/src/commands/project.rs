@@ -15,13 +15,6 @@ pub(super) fn resolve_cartridge_or_plugin(
     bail!("Specify either --plugin <name> or --cartridge <path>")
 }
 
-pub(super) fn parse_siglip_reason(reason: &str) -> f64 {
-    let re = Regex::new(r"SigLIP=([-0-9.]+)").unwrap();
-    re.captures(reason)
-        .and_then(|c| c[1].parse::<f64>().ok())
-        .unwrap_or(0.0)
-}
-
 pub(super) fn run_vlm_sheet_renderer(
     solved: &Path,
     vault: &Path,
@@ -50,9 +43,10 @@ for sn in nodes:
     n = sn['node']
     cands = sn.get('top_candidates') or []
     sig = 0.0
-    if cands:
-        m = re.search(r'SigLIP=([-0-9.]+)', cands[0].get('reason', ''))
-        sig = float(m.group(1)) if m else 0.0
+    chosen = next((c for c in cands if c['atom_id']==sn.get('chosen_atom_id')), None)
+    if chosen:
+        m = re.search(r'SigLIP=([-0-9.]+)', chosen.get('reason', ''))
+        sig = chosen.get("visual_similarity", float(m.group(1)) if m else 0.0)
     if only_prio:
         if n['tier'] in ('hero', 'quote') or sig < 0.095 or sn.get('chosen_atom_id') is None:
             selected.append(sn)
@@ -152,45 +146,75 @@ for s_idx in range(total_sheets):
     Ok(())
 }
 
+#[derive(Default,serde::Deserialize)]
+#[serde(default)]
+struct DirectorLock {
+    picks:HashMap<usize,String>,
+    reject_atoms:std::collections::HashSet<String>,
+    missing_notes:HashMap<usize,String>,
+}
+
+fn parse_lock(value:&serde_json::Value, bp:&DirectorBlueprint,vs:&VaultStore)->Result<DirectorLock>{
+    let lock:DirectorLock=serde_json::from_value(value.clone())?;
+    anyhow::ensure!(value.get("picks").is_some() || value.get("reject_atoms").is_some() || value.get("missing_notes").is_some(),
+        "Expected a director lock with picks, reject_atoms or missing_notes");
+    let atoms:HashMap<_,_>=vs.atoms.iter().map(|a|(a.atom_id.as_str(),a)).collect();
+    for id in &lock.reject_atoms{
+        anyhow::ensure!(atoms.contains_key(id.as_str()),"Cannot reject unknown take {id}");
+    }
+    let mut unique=std::collections::HashSet::new();
+    for id in lock.picks.keys(){
+        anyhow::ensure!(bp.nodes.iter().any(|n|n.id==*id),"Unknown beat {id} in director lock");
+    }
+    for n in &bp.nodes{
+        let id=n.id;
+        let new=lock.picks.get(&id);
+        if let (Some(old),Some(new))=(&n.pinned_atom_id,new) {
+            anyhow::ensure!(old==new,"Conflicting locks for beat {id}: {old} and {new}");
+        }
+        let Some(aid)=new.or(n.pinned_atom_id.as_ref()) else {continue;};
+        anyhow::ensure!(unique.insert(aid),"Multiple locks request the same take {aid}");
+        anyhow::ensure!(!lock.reject_atoms.contains(aid),"Locked take {aid} is also rejected");
+        let take=atoms.get(aid.as_str()).ok_or_else(||anyhow::anyhow!("Unknown take {aid} for beat {id}"))?;
+        anyhow::ensure!(n.accepts_take(take) && n.cast_matches(take),"Take {aid} conflicts with beat {id}");
+        SolvedNode{node:n.clone(),..Default::default()}.playback(take,None)?;
+    }
+    Ok(lock)
+}
+
+fn reject_takes(vs:&mut VaultStore,lock:&DirectorLock)->usize{
+    let mut count=0;
+    for a in &mut vs.atoms{
+        if a.clean && lock.reject_atoms.contains(&a.atom_id){a.clean=false;count+=1;}
+    }
+    count
+}
+
 pub fn apply_director_lock_impl(
-    tl: &mut SolvedTimeline,
-    vs: &mut VaultStore,
-    lock_val: &serde_json::Value,
-) -> Result<(usize, usize, HashMap<usize, String>)> {
-    let mut rejected_cnt = 0usize;
-    let mut picked_cnt = 0usize;
-
-    if let Some(rejs) = lock_val.get("reject_atoms").and_then(|v| v.as_array()) {
-        let rej_set: std::collections::HashSet<&str> =
-            rejs.iter().filter_map(|x| x.as_str()).collect();
-        for a in &mut vs.atoms {
-            if rej_set.contains(a.atom_id.as_str()) && a.clean {
-                a.clean = false;
-                rejected_cnt += 1;
-            }
+    tl:&mut SolvedTimeline,vs:&mut VaultStore,lock_val:&serde_json::Value,
+)->Result<(usize,usize,HashMap<usize,String>)>{
+    let lock=parse_lock(lock_val,&tl.as_edit_blueprint(),vs)?;
+    // Check the whole batch before changing the edit. Two beats may exchange takes.
+    let atoms:HashMap<_,_>=vs.atoms.iter().map(|a|(a.atom_id.as_str(),a)).collect();
+    let mut staged=tl.clone();
+    for sn in &mut staged.nodes{
+        if let Some(id)=lock.picks.get(&sn.node.id){
+            sn.replace_take(id.clone(),true);
+        }else if sn.chosen_atom_id.as_ref().is_some_and(|id|lock.reject_atoms.contains(id)){
+            sn.chosen_atom_id=None;
+            sn.best_in_offset_ms=0;
+            sn.needs_refill=true;
+            sn.refill_reason="director_rejected".into();
         }
+        sn.top_candidates.retain(|c|!lock.reject_atoms.contains(&c.atom_id));
     }
-
-    if let Some(picks) = lock_val.get("picks").and_then(|v| v.as_object()) {
-        for (k, v) in picks {
-            if let (Ok(nid), Some(aid)) = (k.parse::<usize>(), v.as_str()) {
-                if let Some(sn) = tl.nodes.iter_mut().find(|s| s.node.id == nid) {
-                    sn.chosen_atom_id = Some(aid.to_string());
-                    picked_cnt += 1;
-                }
-            }
-        }
+    for (&id,aid) in &lock.picks{
+        let proposal=staged.proposed_take(id,aid,true,&atoms)?;
+        if let Some(row)=staged.nodes.iter_mut().find(|s|s.node.id==id){*row=proposal;}
     }
-
-    let mut notes = HashMap::new();
-    if let Some(mnotes) = lock_val.get("missing_notes").and_then(|v| v.as_object()) {
-        for (k, v) in mnotes {
-            if let (Ok(nid), Some(txt)) = (k.parse::<usize>(), v.as_str()) {
-                notes.insert(nid, txt.to_string());
-            }
-        }
-    }
-    Ok((picked_cnt, rejected_cnt, notes))
+    let rejected=reject_takes(vs,&lock);
+    *tl=staged;
+    Ok((lock.picks.len(),rejected,lock.missing_notes))
 }
 
 pub fn build_missing_checklist_md(
@@ -212,11 +236,7 @@ pub fn build_missing_checklist_md(
     let mut weak_cnt = 0usize;
     for sn in &tl.nodes {
         let n = &sn.node;
-        let sig = sn
-            .top_candidates
-            .first()
-            .map(|c| parse_siglip_reason(&c.reason))
-            .unwrap_or(-1.0);
+        let sig = sn.chosen_similarity().unwrap_or(-1.0);
         let note = notes.get(&n.id);
         if sn.chosen_atom_id.is_none() || sig < threshold || note.is_some() {
             weak_cnt += 1;
@@ -267,7 +287,7 @@ for i, sn in enumerate(nodes):
     n = sn['node']
     aid = sn.get('chosen_atom_id')
     atom = atoms.get(aid, {}) if aid else {}
-    reason = sn['top_candidates'][0]['reason'] if sn.get('top_candidates') else ''
+    reason = next((c['reason'] for c in sn.get('top_candidates',[]) if c['atom_id']==aid),'')
     hdr = f"N{n['id']:02d} [{n['tier'].upper()} | {n['media_mode']} | {n['mood']}] {n['start_ms']/1000:.1f}s-{n['end_ms']/1000:.1f}s"
     meta = f"Shot: {atom.get('shot_size','?')} | Motion: {atom.get('motion_energy',0):.3f} | Crop: {atom.get('crop_zoom',1.0):.2f}x | Bug: {atom.get('has_corner_bug',False)}"
     cue = f"Cue: {n.get('visual_cue','')[:78]}"
@@ -351,8 +371,30 @@ pub(super) fn run_init_verb(
         .unwrap_or("cinecore_proj")
         .to_string();
 
-    let bp = if let Some(s) = srt.filter(|p| p.is_file()) {
-        compile_blueprint_from_srt(&proj_name, title, s, voice, bgm, &spec)?
+    if let Some(s) = srt {
+        anyhow::ensure!(s.is_file(), "Missing --srt file {}", s.display());
+    }
+    let recording = if !voice.trim().is_empty() {
+        let info = cinecore_vault::probe_media(Path::new(voice))?;
+        anyhow::ensure!(info.has_audio && info.duration_ms > 0, "No audio in --voice {}", voice);
+        Some(info.duration_ms)
+    } else { None };
+    let generated = project_dir.join("auto_aligned.srt");
+    let timed_srt = if srt.is_none() && recording.is_some() {
+        transcribe_voice_to_srt_with_words(Path::new(voice), &generated,
+            Some(&project_dir.join("auto_aligned.words.json")))?;
+        Some(generated.as_path())
+    } else { srt };
+    let bp = if let Some(s) = timed_srt {
+        let mut plan = compile_blueprint_from_srt(&proj_name, title, s, voice, bgm, &spec)?;
+        if let (Some(duration), Some(last)) = (recording, plan.nodes.last_mut()) {
+            anyhow::ensure!(duration > last.start_ms, "Last subtitle starts after the recording ends");
+            if duration.abs_diff(last.end_ms) > 2500 && srt.is_some() {
+                eprintln!("Review the last cut. Subtitle ends at {}ms and the recording at {}ms. Holding picture to the recording end.", last.end_ms, duration);
+            }
+            last.end_ms = duration;
+        }
+        plan
     } else {
         DirectorBlueprint {
             project_name: proj_name,
@@ -384,44 +426,88 @@ pub(super) fn run_init_verb(
     Ok(bp_path)
 }
 
-pub(super) fn pre_apply_lock_before_solve(
-    bp: &mut DirectorBlueprint,
-    vs: &mut VaultStore,
-    lock_val: &serde_json::Value,
-) -> (usize, usize) {
-    let mut rejected = 0usize;
-    if let Some(rejs) = lock_val.get("reject_atoms").and_then(|v| v.as_array()) {
-        let rej_set: std::collections::HashSet<&str> =
-            rejs.iter().filter_map(|x| x.as_str()).collect();
-        for a in &mut vs.atoms {
-            if rej_set.contains(a.atom_id.as_str()) && a.clean {
-                a.clean = false;
-                rejected += 1;
-            }
-        }
-    }
-
-    let clean_ids: std::collections::HashSet<&str> = vs
-        .atoms
-        .iter()
-        .filter(|a| a.clean)
-        .map(|a| a.atom_id.as_str())
-        .collect();
-
-    let mut pinned = 0usize;
-    if let Some(picks) = lock_val.get("picks").and_then(|v| v.as_object()) {
-        for (k, v) in picks {
-            if let (Ok(nid), Some(aid)) = (k.parse::<usize>(), v.as_str()) {
-                if clean_ids.contains(aid) {
-                    if let Some(node) = bp.nodes.iter_mut().find(|n| n.id == nid) {
-                        node.pinned_atom_id = Some(aid.to_string());
-                        pinned += 1;
-                    }
+/// Add user-supplied local footage to a manifest without replacing prior entries.
+pub(super) fn add_local_media(manifest: &Path, root: &Path) -> Result<usize> {
+    use std::hash::{Hash, Hasher};
+    use std::collections::HashSet;
+    anyhow::ensure!(root.is_dir(), "Invalid --media-dir {}", root.display());
+    let mut mf = SourceManifest::load(manifest)?;
+    let key = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let mut known: HashSet<PathBuf> = mf.sources.iter().map(|s| key(Path::new(&s.path))).collect();
+    let mut pending = vec![std::path::absolute(root)?];
+    let mut paths = Vec::new();
+    let project = manifest.parent().map(key);
+    while let Some(dir) = pending.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            let ty = e.file_type()?;
+            let path = e.path();
+            if ty.is_dir() {
+                let generated = Some(key(&dir)) == project && matches!(e.file_name().to_str(),
+                    Some("vault" | "export" | "audit" | "watch_critic" | "solver_tmp" | "rerank_sheets" | "gfx" | "drafts"));
+                if !generated && Some(key(&path)) != project { pending.push(path); }
+            } else if ty.is_file() {
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                if matches!(ext.as_str(), "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" |
+                    "jpg" | "jpeg" | "png" | "webp" | "bmp") && known.insert(key(&path)) {
+                    paths.push(path);
                 }
             }
         }
     }
-    (pinned, rejected)
+    paths.sort();
+    let count = paths.len();
+    for path in paths {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key(&path).hash(&mut hasher);
+        mf.sources.push(SourceEntry {
+            id: format!("local_{:016x}",hasher.finish()),
+            title: path.file_stem().unwrap_or_default().to_string_lossy().replace(['_', '-'], " "),
+            path: path.to_string_lossy().to_string(),
+            phase: "then".into(),
+            ..Default::default()
+        });
+    }
+    if count > 0 { mf.save(manifest)?; }
+    Ok(count)
+}
+
+pub(super) fn pre_apply_lock_before_solve(
+    bp:&mut DirectorBlueprint,vs:&mut VaultStore,lock_val:&serde_json::Value,
+)->Result<(usize,usize)> {
+    let lock=parse_lock(lock_val,bp,vs)?;
+    for node in &mut bp.nodes{
+        if let Some(id)=lock.picks.get(&node.id){node.pinned_atom_id=Some(id.clone());}
+    }
+    Ok((lock.picks.len(),reject_takes(vs,&lock)))
+}
+
+/// An automated second opinion can choose a near tie. It cannot create
+/// author locks, blacklist the whole source or override observed action.
+pub(super) fn apply_rank_suggestions(tl:&mut SolvedTimeline,vs:&VaultStore,value:&serde_json::Value)->(usize,usize) {
+    let atoms=vs.atoms.iter().map(|a|(a.atom_id.as_str(),a)).collect();
+    let mut counts=(0,0);
+    for index in 0..tl.nodes.len() {
+        let sn=&tl.nodes[index];
+        let id=sn.node.id;
+        if sn.node.pinned_atom_id.is_some() || sn.node.tier==BeatTier::Quote ||
+            sn.node.direction.needs_observations() || sn.chosen_atom_id.is_none(){continue;}
+        if value["missing_beats"].as_array().is_some_and(|items|items.iter().any(|i|i.as_u64()==Some(id as u64))) {
+            tl.nodes[index].needs_refill=true;
+            tl.nodes[index].refill_reason="visual_rerank_disputed".into();
+            counts.1+=1;
+            continue;
+        }
+        let Some(next)=value["picks"].get(id.to_string()).and_then(|s|s.as_str()) else{continue;};
+        if sn.chosen_atom_id.as_deref()==Some(next){continue;}
+        let Some(sim)=sn.top_candidates.iter().find(|p|p.atom_id==next).and_then(|c|c.similarity()) else{continue;};
+        if sim<0.105 || sn.chosen_similarity().is_some_and(|s|s-sim>0.020){continue;}
+        if let Ok(candidate)=tl.proposed_take(id,next,false,&atoms){
+            tl.nodes[index]=candidate;
+            counts.0+=1;
+        }
+    }
+    counts
 }
 
 pub(super) fn apply_cookie_env(cookies: Option<PathBuf>, cookies_browser: Option<String>) {

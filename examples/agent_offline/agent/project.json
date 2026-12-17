@@ -1,0 +1,42 @@
+{
+  "duration_ms": 4900,
+  "global_issues": [],
+  "premixed": false,
+  "project": "Ví dụ dữ liệu giả",
+  "recording": {
+    "inserted_gaps": false,
+    "slices": [
+      {
+        "duration_ms": 4900,
+        "source_start_ms": 0,
+        "timeline_start_ms": 0
+      }
+    ],
+    "source_ms": 4900,
+    "speech_budget_ms": 4900,
+    "timeline_ms": 4900
+  },
+  "summary": {
+    "account_quota": {
+      "cloud_model_calls_allowed": 0,
+      "meter": "unavailable",
+      "target_percent": 5
+    },
+    "beats": 2,
+    "blocked": 1,
+    "cue_sheets": true,
+    "entry": "examples/agent_offline/agent\\START.md",
+    "first": [
+      [
+        0,
+        2,
+        "missing_selected_take"
+      ]
+    ],
+    "global_issue_count": 0,
+    "queries_planned": 1,
+    "review": 0,
+    "stage": "selection",
+    "status": "blocked"
+  }
+}

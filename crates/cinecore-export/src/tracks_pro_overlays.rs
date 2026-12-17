@@ -61,14 +61,14 @@ pub(super) fn render_pro_2d_cached(
         }
     }
     let key_blob = format!(
-        "{}:{}:{}:{}:{}x{}:{}:{}",
+        "word-clock-v2:{}:{}:{}:{}:{}x{}:{}:{}",
         tpl,
         data,
         dur_ms,
         canvas.eff_aspect,
         canvas.width,
         canvas.height,
-        word_events.len(),
+        serde_json::to_string(&word_events).ok()?,
         tag
     );
     let kh = stable_hash_str(&key_blob);
@@ -110,10 +110,10 @@ pub(super) fn render_node_pro_overlays(
     pending_sam2_overlays: &mut Vec<(u64, u64, String)>,
     pending_kinetic_captions: &mut Vec<(u64, u64, String)>,
     upgraded_l3_beats: &mut HashSet<usize>,
-) {
-    let we: Vec<WordEvent> = n
-        .words
-        .iter()
+    animate_caption: bool,
+) -> bool {
+    let words_current=n.word_clock_current();
+    let we: Vec<WordEvent> = n.words.iter().filter(|_|words_current)
         .map(|w| WordEvent {
             word: w.word.clone(),
             start_ms: w.start_ms,
@@ -127,10 +127,9 @@ pub(super) fn render_node_pro_overlays(
                 continue;
             }
             let st_ms = n.start_ms.saturating_add(oe.start_offset_ms);
-            let du_ms = oe
-                .duration_ms
-                .unwrap_or_else(|| n.duration_ms().saturating_sub(oe.start_offset_ms))
-                .max(800);
+            let room=n.end_ms.saturating_sub(st_ms);
+            let du_ms=oe.duration_ms.unwrap_or(room).min(room);
+            if du_ms==0{continue;}
             let data_val = if oe.data.is_object() {
                 oe.data.clone()
             } else {
@@ -144,7 +143,11 @@ pub(super) fn render_node_pro_overlays(
                 data_val,
                 oe.theme.as_deref(),
                 du_ms,
-                we.clone(),
+                we.iter().filter_map(|w| {
+                    let lo = w.start_ms.saturating_sub(oe.start_offset_ms).min(du_ms);
+                    let hi = w.end_ms.saturating_sub(oe.start_offset_ms).min(du_ms);
+                    (hi > lo).then(|| WordEvent { word: w.word.clone(), start_ms: lo, end_ms: hi })
+                }).collect(),
                 &format!("b{:03}_oe{}", n.id, o_idx),
             ) {
                 pending_sam2_overlays.push((st_ms, du_ms, p_webm));
@@ -153,9 +156,9 @@ pub(super) fn render_node_pro_overlays(
         if cartridge.show_lower_thirds
             && !n.lower_third_label.is_empty()
             && !n.is_section_start
-            && n.overlay_elements.is_empty()
+            && !n.reserves_picture() && !opts.kinetic_captions
         {
-            let l3_dur = n.duration_ms().min(3200).max(900);
+            let l3_dur = n.duration_ms().min(3200);
             if let Some(l3_webm) = render_pro_2d_cached(
                 pro_overlays_dir,
                 canvas,
@@ -177,8 +180,8 @@ pub(super) fn render_node_pro_overlays(
         }
     }
 
-    if opts.kinetic_captions && !n.narration.trim().is_empty() && !n.channel.eq_ignore_ascii_case("gfx") {
-        let cap_dur = n.duration_ms().max(700);
+    if animate_caption && n.duration_ms()<=20_000 {
+        let cap_dur=n.duration_ms();
         if let Some(cap_webm) = render_pro_2d_cached(
             pro_overlays_dir,
             canvas,
@@ -193,8 +196,10 @@ pub(super) fn render_node_pro_overlays(
             &format!("b{:03}_cap", n.id),
         ) {
             pending_kinetic_captions.push((n.start_ms, cap_dur, cap_webm));
+            return true;
         }
     }
+    false
 }
 
 pub(super) fn build_v6_caption_segments<F>(

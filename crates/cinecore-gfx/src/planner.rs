@@ -160,27 +160,15 @@ fn extract_kinetic_callout(narration: &str) -> Option<(String, String, [f64; 3],
     None
 }
 
-fn has_evidence_cue(narration: &str) -> bool {
-    let low = narration.to_ascii_lowercase();
-    [
-        "reported",
-        "according to",
-        "court",
-        "arrested",
-        "headline",
-        "newspaper",
-        "article",
-        "police",
-        "investigat",
-        "theo báo",
-        "truyền thông",
-        "bài báo",
-        "tòa án",
-        "bị bắt",
-        "cảnh sát",
-    ]
-    .iter()
-    .any(|kw| low.contains(kw))
+fn callout_window(n:&cinecore_ir::StoryNode,text:&str,recorded:bool)->Option<(u64,u64)>{
+    // Repeated numbers with no unambiguous occurrence stay off the screen.
+    let start=match n.phrase_ms(text,None) {
+        Some(local)=>n.start_ms+local,
+        None if recorded || !n.words.is_empty()=>return None,
+        None=>n.start_ms,
+    };
+    let duration=n.end_ms.saturating_sub(start).min(2600);
+    (duration>=900).then_some((start,duration))
 }
 
 fn match_article_evidence<'a>(
@@ -188,8 +176,8 @@ fn match_article_evidence<'a>(
     evidences: &'a [ArticleEvidence],
     used_urls: &HashSet<String>,
 ) -> Option<&'a ArticleEvidence> {
-    let low = node_text.to_ascii_lowercase();
-    let tokens: Vec<&str> = low
+    let low = node_text.to_lowercase();
+    let tokens: HashSet<&str> = low
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| t.len() >= 4)
         .filter(|t| !matches!(*t, "that" | "with" | "from" | "this" | "about" | "today"))
@@ -200,11 +188,17 @@ fn match_article_evidence<'a>(
 
     let mut best: Option<(usize, &ArticleEvidence)> = None;
     for ev in evidences {
-        if used_urls.contains(&ev.url) || ev.headline.trim().is_empty() {
+        if used_urls.contains(&ev.url) || ev.headline.trim().is_empty() || ev.domain.trim().is_empty()
+            || !(ev.url.starts_with("https://") || ev.url.starts_with("http://")) {
             continue;
         }
-        let hay = format!("{} {}", ev.headline, ev.snippet).to_ascii_lowercase();
-        let hits = tokens.iter().filter(|t| hay.contains(**t)).count();
+        let host=ev.url.split_once("://").map(|(_,s)|s).unwrap_or("").split(['/', '?','#']).next().unwrap_or("")
+            .split(':').next().unwrap_or("").trim_end_matches('.').to_lowercase();
+        let domain=ev.domain.trim().trim_end_matches('.').to_lowercase();
+        if host.trim_start_matches("www.")!=domain.trim_start_matches("www.") || host.contains('@') {continue;}
+        let hay = format!("{} {}", ev.headline, ev.snippet).to_lowercase();
+        let in_article:HashSet<&str>=hay.split(|c:char|!c.is_alphanumeric()).collect();
+        let hits=tokens.intersection(&in_article).count();
         if hits >= 2 && best.map(|(bh, _)| hits > bh).unwrap_or(true) {
             best = Some((hits, ev));
         }
@@ -215,7 +209,7 @@ fn match_article_evidence<'a>(
 pub fn build_motion_gfx_plan(
     tl: &SolvedTimeline,
     vault: &VaultStore,
-    _cartridge: &CartridgeSpec,
+    cartridge: &CartridgeSpec,
     prosody: Option<&VoiceProsodyProfile>,
     hunt_index: Option<&UniversalHuntIndex>,
 ) -> MotionGfxPlan {
@@ -251,6 +245,9 @@ pub fn build_motion_gfx_plan(
     let mut last_punch_ms: Option<u64> = None;
     let mut total_duration_ms = 0u64;
 
+    let edits=cinecore_ir::edit_decisions(tl,vault,cartridge);
+    let prosody=prosody.filter(|p|p.duration_ms.abs_diff(tl.nodes.last().map_or(0,|s|s.node.end_ms))<=50 &&
+        (p.voice_path.is_empty() || p.voice_path==tl.voice_path));
     let evidences = hunt_index.map(|h| h.evidences.as_slice()).unwrap_or(&[]);
 
     for (idx, sn) in tl.nodes.iter().enumerate() {
@@ -272,6 +269,8 @@ pub fn build_motion_gfx_plan(
             }
         }
 
+        let edit=&edits[idx];
+        if edit.protect_picture || edit.dissolve_ms>0 {continue;}
         let mut beat_has_overlay_card = false;
 
         // 1. THEN | NOW Split-Screen on `then -> now` transitions (max 12 per video, >= 20s spacing)
@@ -336,21 +335,6 @@ pub fn build_motion_gfx_plan(
                     });
                     last_card_ms = Some(n.start_ms);
                     beat_has_overlay_card = true;
-                } else if has_evidence_cue(&n.narration) && n.tier == BeatTier::Hero {
-                    let clean_hl: String = n.narration.chars().take(110).collect();
-                    newspaper_cards.push(NewspaperCardCue {
-                        beat_id: n.id,
-                        start_ms: n.start_ms,
-                        duration_ms: dur_ms.min(3_600),
-                        domain: "ARCHIVE RECORD".into(),
-                        headline: clean_hl,
-                        published_date: String::new(),
-                        snippet: n.section_title.clone(),
-                        highlight_phrase: String::new(),
-                        rendered_path: String::new(),
-                    });
-                    last_card_ms = Some(n.start_ms);
-                    beat_has_overlay_card = true;
                 }
             }
         }
@@ -360,10 +344,11 @@ pub fn build_motion_gfx_plan(
             let callout_cd_ok = last_callout_ms.map(|t| n.start_ms >= t + 6_500).unwrap_or(true);
             if callout_cd_ok {
                 if let Some((text, style, color_rgb, font_size)) = extract_kinetic_callout(&n.narration) {
+                    if let Some((start_ms,duration_ms))=callout_window(n,&text,!tl.voice_path.trim().is_empty()) {
                     kinetic_callouts.push(KineticCallout {
                         beat_id: n.id,
-                        start_ms: n.start_ms,
-                        duration_ms: dur_ms.min(2_600),
+                        start_ms,
+                        duration_ms,
                         text,
                         style,
                         color_rgb,
@@ -371,7 +356,9 @@ pub fn build_motion_gfx_plan(
                         pos_x: 0.42,
                         pos_y: 0.56,
                     });
-                    last_callout_ms = Some(n.start_ms);
+                    last_callout_ms = Some(start_ms);
+                    beat_has_overlay_card=true;
+                    }
                 }
             }
         }
@@ -384,22 +371,20 @@ pub fn build_motion_gfx_plan(
         {
             let punch_cd_ok = last_punch_ms.map(|t| n.start_ms >= t + 45_000).unwrap_or(true);
             let is_hero_tense = matches!(n.mood, Mood::Tense | Mood::Action);
-            let prosody_peak = prosody
-                .map(|pr| {
-                    pr.emphasis_peaks.iter().any(|pk| {
-                        pk.delta_db >= 7.5 && pk.time_ms >= n.start_ms && pk.time_ms < n.end_ms
-                    })
-                })
-                .unwrap_or(false);
-
-            if punch_cd_ok && (is_hero_tense || prosody_peak) {
+            let peak=prosody.into_iter().flat_map(|p|&p.emphasis_peaks)
+                .filter(|pk|pk.delta_db>=7.5 && pk.time_ms>=n.start_ms+650 && pk.time_ms+160<=n.end_ms)
+                .filter(|pk| !n.word_clock_current() || n.words.iter().any(|w|
+                    (n.start_ms+w.start_ms..n.start_ms+w.end_ms).contains(&pk.time_ms)))
+                .max_by(|a,b|a.delta_db.total_cmp(&b.delta_db)).map(|p|p.time_ms);
+            let still=atom_opt.is_some_and(|a|!a.is_photo() && a.motion_energy<0.18 && a.crop_zoom<=1.35);
+            if punch_cd_ok && still && (peak.is_some() || (is_hero_tense && tl.voice_path.trim().is_empty())) {
                 punch_ins.push(PunchInCue {
                     beat_id: n.id,
                     start_ms: n.start_ms,
                     duration_ms: dur_ms,
-                    peak_scale: 1.05,
-                    hold_ms: 900.min(dur_ms / 2),
-                    reason: if is_hero_tense {
+                    peak_scale: if is_hero_tense {1.05}else{1.03},
+                    hold_ms: peak.map(|at|n.end_ms-at).unwrap_or(900.min(dur_ms / 2)),
+                    reason: if peak.is_none() {
                         "hero_tense_slow_push".into()
                     } else {
                         "voice_emphasis_slow_push".into()
@@ -427,4 +412,37 @@ pub fn build_motion_gfx_plan(
     };
     plan.recompute_stats(total_duration_ms);
     plan
+}
+
+#[cfg(test)]
+mod editorial_tests {
+    use super::*;
+    use cinecore_ir::{StoryNode,WordTiming};
+
+    #[test]
+    fn editorial_number_appears_on_the_word_or_stays_offscreen(){
+        let mut n=StoryNode{start_ms:3000,end_ms:7500,narration:"Có 62 người".into(),
+            words:[("Có",0),("62",1360),("người",2200)].iter().map(|&(word,t)|
+                WordTiming{word:word.into(),start_ms:t,end_ms:t+350}).collect(),..Default::default()};
+        assert_eq!(callout_window(&n,"62",true),Some((4360,2600)));
+        n.narration="Có 62 người và 62 xe".into();
+        assert_eq!(callout_window(&n,"62",true),None);
+        n.words.clear();
+        assert_eq!(callout_window(&n,"62",true),None);
+    }
+
+    #[test]
+    fn editorial_article_needs_distinct_matching_words_and_a_consistent_source(){
+        let ev=ArticleEvidence{url:"https://news.example.org/article".into(),domain:"other.example.org".into(),
+            headline:"Voyager returns data".into(),published_date:String::new(),snippet:"Probe update".into(),
+            lead_image_url:String::new(),extra_images:vec![],video_urls:vec![]};
+        let mut pool=[ev];
+        let used=HashSet::new();
+        assert!(match_article_evidence("Voyager data",&pool,&used).is_none());
+        pool[0].domain="news.example.org".into();
+        assert!(match_article_evidence("Voyager Voyager",&pool,&used).is_none());
+        assert!(match_article_evidence("Voyager data",&pool,&used).is_some());
+        assert!(match_article_evidence("Voyager data",&[],&used).is_none());
+        assert!(match_article_evidence("Voyager data",&pool,&HashSet::from([pool[0].url.clone()])).is_none());
+    }
 }
