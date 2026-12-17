@@ -1,6 +1,6 @@
-# CineCore CLI 0.8.1
+# CineCore CLI 0.9.0
 
-The 68 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
+The 87 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
 
 Regenerate from the repository root after a release build with `python tools/cli_reference.py target/release/cinecore.exe`.
 
@@ -74,7 +74,15 @@ Solve the timeline with optional director locks and music structure.
 
 `cinecore cut [OPTIONS] --blueprint <BLUEPRINT> --vault <VAULT> --out <OUT>`
 
-`--blueprint` · `--music-map` · `--vault` · `--plugin` · `--plugins-dir` · `--out` · `--lock` · `--materialize-dir` · `--beam-width` · `--pad-sec` · `--cookies` · `--cookies-from-browser`
+`--blueprint` · `--align-voice` · `--premixed` · `--word-timings` · `--music-map` · `--vault` · `--plugin` · `--plugins-dir` · `--out` · `--lock` · `--materialize-dir` · `--beam-width` · `--pad-sec` · `--cookies` · `--cookies-from-browser` · `--no-repace` · `--auto-pace` · `--refine-cuts` · `--rerank` · `--rerank-model` · `--style-dna`
+
+## cutout-png
+
+Segment subject into transparent RGBA PNG via GroundingDINO + SAM2.1 (+ GrabCut fallback).
+
+`cinecore cutout-png [OPTIONS] --input <INPUT> --out <OUT>`
+
+`--input` · `--out` · `--target` · `--border-px`
 
 ## dense-slice
 
@@ -114,7 +122,13 @@ Build a four-act tribute blueprint, vault and solved edit from a local film, sub
 
 `cinecore dialogue-montage [OPTIONS] --source <SOURCE> --srt <SRT> --music-map <MUSIC_MAP> --project-dir <PROJECT_DIR>`
 
-`--source` · `--srt` · `--music-map` · `--bgm` · `--project-dir` · `--plugin` · `--plugins-dir` · `--title` · `--cue-ids` · `--quotes`
+`--source` · `--srt` · `--music-map` · `--bgm` · `--project-dir` · `--plugin` · `--plugins-dir` · `--title` · `--cue-ids` · `--quotes` · `--vault`
+
+## doctor
+
+Check installation paths and optional capabilities. No model loads, network or decoders.
+
+`cinecore doctor`
 
 ## draft-preview
 
@@ -122,7 +136,7 @@ Render a local review MP4 with captions, overlays, motion keyframes and mastered
 
 `cinecore draft-preview [OPTIONS] --draft <DRAFT> --out <OUT>`
 
-`--draft` · `--out` · `--height` · `--fps` · `--proxy`
+`--draft` · `--out` · `--height` · `--fps` · `--proxy` · `--max-seconds`
 
 ## edit-pack
 
@@ -131,6 +145,14 @@ Build a compact summary for contextual editing.
 `cinecore edit-pack [OPTIONS] --solved <SOLVED> --vault <VAULT> --out-dir <OUT_DIR>`
 
 `--solved` · `--vault` · `--out-dir` · `--batch-size` · `--top-k` · `--start-beat` · `--end-beat` · `--smart` · `--auto-accept-siglip`
+
+## edit-plan
+
+Inspect the editorial constraints and recording clock using JSON only.
+
+`cinecore edit-plan [OPTIONS] <--blueprint <BLUEPRINT>|--solved <SOLVED>>`
+
+`--blueprint` · `--solved` · `--vault` · `--manifest` · `--recording-ms` · `--agent-dir` · `--hunt-index` · `--cartridge` · `--prosody` · `--out` · `--strict`
 
 ## enrich-bible
 
@@ -154,7 +176,7 @@ Export a 13-track CapCut draft with optional V5 graphics, captions and mastered 
 
 `cinecore export [OPTIONS] --solved <SOLVED> --vault <VAULT> --out-dir <OUT_DIR>`
 
-`--solved` · `--vault` · `--plugin` · `--plugins-dir` · `--out-dir` · `--voice` · `--gfx-plan` · `--gfx-batch` · `--auto-gfx` · `--captions` · `--draft-name` · `--drafts-root` · `--register-in-capcut` · `--max-render` · `--separate-quote-stems` · `--master-audio` · `--studio-visuals`
+`--solved` · `--vault` · `--plugin` · `--plugins-dir` · `--out-dir` · `--voice` · `--premixed` · `--gfx-plan` · `--gfx-batch` · `--auto-gfx` · `--captions` · `--draft-name` · `--drafts-root` · `--register-in-capcut` · `--max-render` · `--separate-quote-stems` · `--master-audio` · `--studio-visuals` · `--aspect` · `--theme` · `--pro-overlays` · `--kinetic-captions` · `--master-look` · `--arrange-bgm-stems` · `--export-xml`
 
 ## export-capcut
 
@@ -162,7 +184,31 @@ Export SolvedTimeline into CapCut Desktop 9.x draft.
 
 `cinecore export-capcut [OPTIONS] --solved <SOLVED> --vault <VAULT>`
 
-`--solved` · `--vault` · `--cartridge` · `--plugin` · `--plugins-dir` · `--draft-name` · `--register-in-capcut` · `--strict` · `--sound-plan` · `--gfx-plan` · `--separate-quote-stems` · `--master-audio` · `--studio-visuals`
+`--solved` · `--vault` · `--cartridge` · `--plugin` · `--plugins-dir` · `--draft-name` · `--register-in-capcut` · `--strict` · `--sound-plan` · `--gfx-plan` · `--separate-quote-stems` · `--master-audio` · `--studio-visuals` · `--aspect` · `--theme` · `--pro-overlays` · `--kinetic-captions` · `--master-look`
+
+## export-xml
+
+Export SolvedTimeline as FCP7 XML (DaVinci Resolve / Premiere Pro) + OpenTimelineIO (.otio).
+
+`cinecore export-xml [OPTIONS] --solved <SOLVED> --vault <VAULT>`
+
+`--solved` · `--vault` · `--gfx-plan` · `--out-xml` · `--out-otio`
+
+## extract-style-dna
+
+Extract Style DNA (pacing curves, shot ratios, warmth look) from a reference video (0 AI tokens).
+
+`cinecore extract-style-dna --video <VIDEO> --out <OUT>`
+
+`--video` · `--out`
+
+## extract-web
+
+Extract clean Markdown + captioned evidence images from any article URL or saved HTML via web_extract.py.
+
+`cinecore extract-web [OPTIONS] --url <URL> --out <OUT>`
+
+`--url` · `--html` · `--out`
 
 ## face-model
 
@@ -176,9 +222,9 @@ Check local InsightFace weights or install a verified research pack.
 
 Render a named template or HTML scene into a motion graphics asset.
 
-`cinecore gfx [OPTIONS] --out <OUT>`
+`cinecore gfx [OPTIONS]`
 
-`--html` · `--template` · `--data` · `--out` · `--width` · `--height` · `--duration` · `--fps` · `--transparent` · `--gfx-plan` · `--beat-id` · `--start-ms` · `--word-events`
+`--html` · `--template` · `--data` · `--out` · `--width` · `--height` · `--duration` · `--fps` · `--transparent` · `--aspect` · `--theme` · `--preview-strip` · `--preview-only` · `--gfx-plan` · `--beat-id` · `--start-ms` · `--word-events`
 
 ## global-search
 
@@ -203,6 +249,14 @@ Build temporal links and contextual embeddings for a vault.
 `cinecore graph-index [OPTIONS] --vault <VAULT>`
 
 `--vault` · `--skip-story-gpu`
+
+## hook-tournament
+
+Run Pairwise A/B 30s Hook Tournament (renders hook_ab_sheet.jpg & hook_winner.json).
+
+`cinecore hook-tournament [OPTIONS] --blueprint <BLUEPRINT> --vault <VAULT>`
+
+`--blueprint` · `--vault` · `--out-dir` · `--backend` · `--model`
 
 ## hunt
 
@@ -242,7 +296,7 @@ Find sources for a topic or entity, optionally using configured providers.
 
 `cinecore hunt-v3 [OPTIONS] --out-index <OUT_INDEX>`
 
-`--query` · `--blueprint` · `--solved` · `--siglip-threshold` · `--scope` · `--phase` · `--max-queries` · `--limit` · `--out-index` · `--materialize` · `--manifest` · `--media-dir` · `--max-photos` · `--max-videos` · `--min-short-side` · `--no-youtube` · `--no-sniff` · `--no-cluster-beats` · `--gap-fill` · `--no-cache`
+`--query` · `--search-plan` · `--query-offset` · `--blueprint` · `--solved` · `--siglip-threshold` · `--scope` · `--phase` · `--max-queries` · `--limit` · `--out-index` · `--materialize` · `--manifest` · `--media-dir` · `--max-photos` · `--max-videos` · `--min-short-side` · `--no-youtube` · `--no-sniff` · `--no-cluster-beats` · `--gap-fill` · `--no-cache` · `--article-url` · `--article-index` · `--seed-faces`
 
 ## index-film
 
@@ -332,6 +386,14 @@ Compile a DirectorBlueprint automatically from SRT (or Whisper-transcribe voice 
 
 `--project-name` · `--video-title` · `--srt` · `--voice` · `--bgm` · `--cartridge` · `--out`
 
+## polish-script
+
+Run 2-pass Writer -> Harsh Editor script polish (No See-Say subtext + breather hooks).
+
+`cinecore polish-script [OPTIONS] --blueprint <BLUEPRINT>`
+
+`--blueprint` · `--out` · `--backend` · `--model`
+
 ## polish-v3
 
 Run prosody, sound, graphics and editorial review before CapCut export.
@@ -342,7 +404,7 @@ Run prosody, sound, graphics and editorial review before CapCut export.
 
 ## preview-render
 
-Fast 480p@15fps NVENC proxy preview render with optional Beat HUD, GFX overlays & voice+BGM mix for multimodal critic screening.
+Render a review MP4 with the exported layers, trims and soundtrack, plus an optional beat HUD.
 
 `cinecore preview-render [OPTIONS] --solved <SOLVED> --vault <VAULT> --out <OUT>`
 
@@ -355,6 +417,14 @@ Evaluate frames from remote MP4 or M3U8 sources in memory.
 `cinecore probe-ram [OPTIONS] --urls <URLS> --topic <TOPIC>`
 
 `--urls` · `--topic` · `--cue` · `--min-short-side`
+
+## produce
+
+1-Command Pro Production Pipeline: init -> polish -> seed-faces -> hunt-v3 -> vault-ingest -> cut -> targeted watch-critic -> CapCut + XML export.
+
+`cinecore produce [OPTIONS] --project-dir <PROJECT_DIR>`
+
+`--project-dir` · `--topic` · `--title` · `--plugin` · `--plugins-dir` · `--srt` · `--voice` · `--align-voice` · `--word-timings` · `--auto-bgm` · `--premixed` · `--bgm` · `--media-dir` · `--style-dna` · `--auto-hunt` · `--seed-faces` · `--rerank` · `--backend` · `--aspect` · `--theme` · `--master-look` · `--arrange-bgm-stems` · `--export-xml` · `--register-in-capcut` · `--editorial-strict` · `--render-review` · `--review-height`
 
 ## promote-internet
 
@@ -420,6 +490,14 @@ Render candidate contact sheets for review.
 
 `--mode` · `--solved` · `--vault` · `--out` · `--rows-per-sheet` · `--only-priority` · `--input` · `--start` · `--end` · `--fps`
 
+## seed-faces
+
+Auto-seed clean reference portraits into reference_faces/ via Wikipedia, Wikimedia & optional TMDB.
+
+`cinecore seed-faces [OPTIONS]`
+
+`--entity` · `--era` · `--blueprint` · `--out-dir` · `--max-photos`
+
 ## serve-ui
 
 Start the local Director Studio web UI for a solved project.
@@ -451,6 +529,68 @@ Solve optimal shot sequence using Rust Beam Search + CartridgeSpec or Style Plug
 `cinecore solve [OPTIONS] --blueprint <BLUEPRINT> --vault <VAULT> --out <OUT>`
 
 `--blueprint` · `--vault` · `--cartridge` · `--plugin` · `--plugins-dir` · `--out` · `--beam-width`
+
+## studio-check
+
+Recompute the Studio gate from current project metadata. Nonzero on REVIEW or BLOCK.
+
+`cinecore studio-check [OPTIONS] --project-dir <PROJECT_DIR>`
+
+`--project-dir` · `--solved` · `--full` · `--beat`
+
+## studio-discover
+
+Query local catalogs or opt in to public metadata search for reviewed research jobs.
+
+`cinecore studio-discover [OPTIONS] --plan <PLAN> --out <OUT>`
+
+`--plan` · `--out` · `--catalog` · `--online` · `--language` · `--max-requests` · `--offset` · `--batch` · `--limit`
+
+## studio-export
+
+Recheck an approved plan, then build the editable CapCut draft, XML and OTIO.
+
+`cinecore studio-export [OPTIONS] --project-dir <PROJECT_DIR> --solved <SOLVED> --out-dir <OUT_DIR>`
+
+`--project-dir` · `--solved` · `--out-dir` · `--drafts-root` · `--register-in-capcut`
+
+## studio-genres
+
+List the built-in Studio genre policies as JSON.
+
+`cinecore studio-genres`
+
+## studio-index
+
+Index local JSONL sources for later offline full-text retrieval.
+
+`cinecore studio-index --input <INPUT> --catalog <CATALOG>`
+
+`--input` · `--catalog`
+
+## studio-init
+
+Attach Studio to a blueprint or start from SRT, without reading media.
+
+`cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT>`
+
+`--project-dir` · `--genre` · `--intent` · `--srt` · `--title` · `--voice`
+
+## studio-plan
+
+Choose witnessed shots and licensed cues, then write a local agent folder. Metadata only.
+
+`cinecore studio-plan [OPTIONS] --project-dir <PROJECT_DIR>`
+
+`--project-dir` · `--out-dir` · `--strict`
+
+## sync-check
+
+Verify the final encode against source trims, picture timing and a local audio reference.
+
+`cinecore sync-check [OPTIONS] --solved <SOLVED> --vault <VAULT> --program <PROGRAM>`
+
+`--solved` · `--vault` · `--draft` · `--program` · `--reference` · `--compare-slices` · `--pictures` · `--tolerance` · `--out`
 
 ## tag-scene-card
 
@@ -538,7 +678,15 @@ Synthesize local narration from text or timed SRT with F5-TTS and an authorized 
 
 `cinecore voice-f5 [OPTIONS]`
 
-`--check` · `--research` · `--ref-audio` · `--ref-text` · `--text` · `--script` · `--out` · `--out-srt` · `--model` · `--ckpt-file` · `--vocab-file` · `--vocoder-dir` · `--home` · `--speed` · `--steps` · `--seed` · `--device`
+`--check` · `--research` · `--ref-audio` · `--ref-text` · `--text` · `--script` · `--out` · `--out-srt` · `--model` · `--ckpt-file` · `--vocab-file` · `--vocoder-dir` · `--home` · `--speed` · `--steps` · `--seed` · `--device` · `--ref-bank` · `--humanize` · `--hook-qc-n`
+
+## voice-omni
+
+Check or explicitly synthesize with an installed local OmniVoice model. No fine-tuning.
+
+`cinecore voice-omni [OPTIONS] --model-dir <MODEL_DIR> --ref-audio <REF_AUDIO> --ref-text <REF_TEXT>`
+
+`--check` · `--model-dir` · `--ref-audio` · `--ref-text` · `--text` · `--out` · `--device`
 
 ## watch-critic
 

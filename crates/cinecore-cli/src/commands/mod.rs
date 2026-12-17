@@ -141,6 +141,7 @@ mod virtual_materialize;
 mod virtual_search;
 mod voice;
 mod watch_critic;
+mod voice_omni;
 
 #[cfg(test)]
 mod tests;
@@ -178,6 +179,8 @@ enum Commands {
     EditPlan(edit_plan::Options),
     /// Synthesize local narration from text or timed SRT with F5-TTS and an authorized reference voice.
     VoiceF5(voice_f5::Options),
+    /// Check or explicitly synthesize with an installed local OmniVoice model. No fine-tuning.
+    VoiceOmni(voice_omni::Options),
     /// Check local InsightFace weights or install a verified research pack.
     FaceModel(face_model::Options),
     /// Render a local review MP4 with captions, overlays, motion keyframes and mastered audio.
@@ -343,6 +346,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::StudioCheck(args) => studio::check(args),
         Commands::StudioExport(args) => studio::export(args),
         Commands::VoiceF5(args) => voice_f5::run(args),
+        Commands::VoiceOmni(args) => voice_omni::run(args),
         Commands::FaceModel(args) => face_model::run(args),
         Commands::DraftPreview(args) => draft_preview::run(args),
         Commands::SyncCheck(args) => sync_check::run(args),

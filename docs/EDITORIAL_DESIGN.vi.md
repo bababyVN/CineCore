@@ -49,4 +49,4 @@ Khi phân tích tệp cục bộ, cảnh CU/MS sạch có thể lấy thêm tố
 
 ## Hạn mức tài khoản
 
-5% là mục tiêu cho tài khoản AI. Không có bộ đo quota của agent bên ngoài. Lệnh tạo thư mục gọi 0 mô hình đám mây. Máy chủ MCP mặc định loại khóa OpenAI và Gemini khỏi môi trường tiến trình con và chọn local cho produce. Không bật CINECORE_ALLOW_CLOUD_AI=1 nếu cần giữ chế độ này. Chạy CLI riêng, lượt chat của agent, nhà cung cấp tìm kiếm và xử lý GPU có chi phí riêng. Không suy ra mức tiêu tài khoản từ số byte hay số cảnh.
+Ưu tiên xử lý cục bộ và chỉ chuyển ca khó cho agent khi đáng chi phí. Không có bộ đo quota của agent bên ngoài. Lệnh tạo thư mục gọi 0 mô hình đám mây. Máy chủ MCP mặc định loại khóa OpenAI và Gemini khỏi môi trường tiến trình con và chọn local cho produce. Không bật CINECORE_ALLOW_CLOUD_AI=1 nếu cần giữ chế độ này. Chạy CLI riêng, lượt chat của agent, nhà cung cấp tìm kiếm và xử lý GPU có chi phí riêng. Không suy ra mức tiêu tài khoản từ số byte hay số cảnh.

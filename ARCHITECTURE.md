@@ -1,4 +1,4 @@
-# Kiến trúc Hệ thống CineCore v0.8.2 (LLM-Readable Architecture Guide)
+# Kiến trúc Hệ thống CineCore v0.9.0 (LLM-Readable Architecture Guide)
 
 Xem [cách cài đặt và chạy ví dụ](README.md), [lệnh và tùy chọn](docs/CLI.md), [quy trình đạo diễn](.agent/skills/cinecore-director/SKILL.md) và [phạm vi nghiệm thu](docs/ACCEPTANCE.md).
 
@@ -264,12 +264,12 @@ python workers\deep_analyze.py --mode transcribe-srt --input voice.mp3 --output 
 # (LLM đọc rerank_sheets\rerank_batch_01.jpg hoặc gọi MCP cinecore_rerank_sheets -> lock.json)
 .\target\release\cinecore.exe cut --blueprint projects\demo\blueprint.json --vault projects\demo\vault\vault.json --plugin top15_docu --lock projects\demo\lock.json --materialize-dir projects\demo\media --out projects\demo\solved.json
 
-# 6. Watch-Listen-Patch (auto / gemini / openai gpt-6.3-astra / ollama) -> Export CapCut + Resolve XML/OTIO
+# 6. Watch-Listen-Patch (auto / gemini / openai (explicit model) / ollama) -> Export CapCut + Resolve XML/OTIO
 .\target\release\cinecore.exe watch-critic --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --blueprint projects\demo\blueprint.json --gfx-plan projects\demo\gfx_plan.json --plugin top15_docu --out-dir projects\demo\watch_critic --backend openai --apply
 Get-Process CapCut -ErrorAction SilentlyContinue | Stop-Process -Force
 .\target\release\cinecore.exe export --solved projects\demo\solved.json --vault projects\demo\vault\vault.json --plugin top15_docu --out-dir projects\demo\export --gfx-plan projects\demo\gfx_plan.json --aspect 16:9 --theme auto --pro-overlays --master-look cinematic_warm --arrange-bgm-stems --export-xml --separate-quote-stems --master-audio --studio-visuals --register-in-capcut
 
-# Hoặc chạy 1 lệnh khép kín toàn bộ pipeline v0.8.2 (--rerank auto + auto-BGM từ music_vault):
+# Hoặc chạy 1 lệnh khép kín toàn bộ pipeline v0.9.0 (--rerank auto + auto-BGM từ music_vault):
 .\target\release\cinecore.exe produce --project-dir projects\demo --title "<Tiêu đề>" --voice voice.mp3 --auto-hunt --seed-faces --arrange-bgm-stems --export-xml --master-look cinematic_warm
 ```
 
@@ -281,3 +281,12 @@ Get-Process CapCut -ErrorAction SilentlyContinue | Stop-Process -Force
 4. **Hạn chế YouTube trên Windows 11**: `yt-dlp --cookies-from-browser chrome/edge` bị chặn bởi khóa DPAPI của Windows 11; hãy xuất file `cookies.txt` chuẩn Netscape và gán vào `CINECORE_YTDLP_COOKIES`, hoặc dùng `--no-youtube` để khai thác `mixkit_video` + `archive_org` + `nasa_media` + `wikimedia`.
 5. **Tỷ lệ `yt-dlp` & Seeking Stream dài**: Khi cắt nhiều đoạn gameplay 45–60s từ video YouTube dài qua `ffmpeg -ss ... -i <googlevideo_url>`, một số stream `VISIONOS`/high-bitrate có thể bị throttle gây timeout; ưu tiên `h264/avc1` (`bestvideo[height<=720][vcodec^=avc1][ext=mp4]`) hoặc dùng `sniper-clip` / `--download-sections` thay vì `-ss` thuần trên luồng throttled.
 6. **Không tin điểm Audit mù quáng**: Luôn mở và nhìn trực tiếp `audit_reel.jpg`, `gfx_check.jpg` và `batch_XX_sheet.jpg` để phát hiện chữ cháy giữa khung hình, watermark, mặt streamer hoặc sai bối cảnh ngày/đêm trước khi xuất bản cuối.
+
+
+## Studio v0.9 contract
+
+Studio is a metadata-first release path layered above the older media workflows. cinecore-studio resolves genre-specific pacing and shot grammar, binds every claim to a sentence, indexes witnessed trims, rejects unsupported causal links, chooses measured music passages, and produces a local agent handoff. studio_research.py provides bounded offline SQLite retrieval plus opt-in public metadata discovery. It does not crawl the Internet without limit or approve rights.
+
+The Studio planner never opens a media path. studio-check recomputes the plan and compares the exact serialized solved timeline. studio-export is the only Studio command allowed to probe durations, render cited graphics, and create an editable draft. It requires local paths and SHA-256 records. Pending rights, missing source evidence, stale clocks and changed files close the final gate.
+
+Local model adapters are separate from the planner. Ollama requires an installed model and a vision capability for image review. OmniVoice and F5-TTS accept only authorized local reference speech. A model response is a proposal and never creates a visual witness, license decision, or causal fact.

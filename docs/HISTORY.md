@@ -1,3 +1,5 @@
+| v0.9.0 | Current | Metadata-first Studio contracts, grounded source selection, causal citations, measured sound, offline catalogs, portable install and plan-only MCP |
+
 # CineCore version history
 
 | Version | Legacy Tag / Milestone | Summary |

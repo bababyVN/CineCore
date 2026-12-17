@@ -48,9 +48,7 @@ pub(super) fn doctor() -> Result<()> {
         .collect::<std::collections::BTreeMap<_, _>>();
     let components = [
         "studio_research.py",
-        "studio_review.py",
         "voice_omni.py",
-        "studio_audio.py",
         "model_policy.py",
         "voice_f5.py",
         "align_voice.py",

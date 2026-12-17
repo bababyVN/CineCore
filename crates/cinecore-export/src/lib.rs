@@ -642,7 +642,7 @@ fn assemble(
     let workers_dir = worker_script_path()
         .parent()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("workers"));
+        .unwrap_or_else(cinecore_ir::workers_dir);
     let py_exe = python_gpu_exe();
     let cm_script = workers_dir.join("color_match.py");
     let dp_script = workers_dir.join("depth_parallax.py");
