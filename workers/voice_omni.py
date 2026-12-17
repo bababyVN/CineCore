@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 
@@ -46,6 +47,8 @@ def inspect(model_dir: Path, ref_audio: Path | None, ref_text: str | None) -> di
 def generate(model_dir: Path, text: str, ref_audio: Path, ref_text: str, out: Path, device: str) -> dict:
     if out.exists():
         raise FileExistsError(f"Output already exists: {out}")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     try:
         import soundfile as sf
         import torch
@@ -55,7 +58,7 @@ def generate(model_dir: Path, text: str, ref_audio: Path, ref_text: str, out: Pa
     if device not in {"cpu", "cuda"}:
         raise ValueError("Device must be cpu or cuda")
     dtype = torch.float16 if device == "cuda" else torch.float32
-    model = OmniVoice.from_pretrained(str(model_dir), device_map=("cuda:0" if device == "cuda" else "cpu"), dtype=dtype, local_files_only=True)
+    model = OmniVoice.from_pretrained(str(model_dir), device_map=("cuda:0" if device == "cuda" else "cpu"), dtype=dtype)
     audio = model.generate(text=text, ref_audio=str(ref_audio), ref_text=ref_text)[0]
     out.parent.mkdir(parents=True, exist_ok=True)
     sf.write(out, audio, 24000)
