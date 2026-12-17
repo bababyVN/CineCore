@@ -206,10 +206,10 @@ def render(draft, out, cli, height=720, fps=30, proxy=False, max_seconds=None, h
                 if photo
                 else ["-ss", off / 1e6, "-t", src / 1e6]
             )
-            fit = f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
+            fit = f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:out_color_matrix=bt709:out_range=tv,setsar=1"
             if layers and layers.has_blur(i):
                 canvas_filter = (
-                    f"split[bg][fg];[bg]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                    f"split[bg][fg];[bg]scale={width}:{height}:force_original_aspect_ratio=increase:out_color_matrix=bt709:out_range=tv,"
                     f"crop={width}:{height},setsar=1,boxblur={max(2,height//32)}:2[fill];"
                     f"[fg]{fit}[center];[fill][center]overlay=(W-w)/2:(H-h)/2:shortest=1"
                 )

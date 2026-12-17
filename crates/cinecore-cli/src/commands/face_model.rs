@@ -26,7 +26,7 @@ pub(super) fn run(a: Options) -> Result<()> {
         cmd.arg("--archive").arg(p);
     }
     if !cmd.status()?.success() {
-        bail!("InsightFace model setup failed");
+        bail!("Face model not ready. Check the directory and packages, or run face-model --research for evaluation.");
     }
     Ok(())
 }

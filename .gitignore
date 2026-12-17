@@ -4,6 +4,8 @@
 /global_cache/
 /story_cache/
 /.venv/
+/.venv-f5/
+/missing_sources_checklist.md
 .env
 *.mp4
 *.mkv

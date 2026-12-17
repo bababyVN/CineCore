@@ -10,22 +10,23 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 
+const isWindows = process.platform === "win32";
 function resolveCinecoreBin() {
-  const fromEnv = (process.env.CINECORE_BIN || "").trim();
-  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
-  const relWin = path.join(REPO_ROOT, "target", "release", "cinecore.exe");
-  if (fs.existsSync(relWin)) return relWin;
-  const dbgWin = path.join(REPO_ROOT, "target", "debug", "cinecore.exe");
-  if (fs.existsSync(dbgWin)) return dbgWin;
-  return "cinecore";
+  const configured = process.env.CINECORE_BIN?.trim();
+  if (configured) return configured;
+  const name = isWindows ? "cinecore.exe" : "cinecore";
+  for (const dir of ["bin", "target/release", "target/debug"]) {
+    const binary = path.join(REPO_ROOT, dir, name);
+    if (fs.existsSync(binary)) return binary;
+  }
+  return name;
 }
 
 function resolvePythonBin() {
-  const fromEnv = (process.env.CINECORE_PYTHON || "").trim();
-  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
-  const venv = "F:\\ai_movie_editor\\.venv\\Scripts\\python.exe";
-  if (fs.existsSync(venv)) return venv;
-  return "python";
+  const configured = process.env.CINECORE_PYTHON?.trim();
+  if (configured) return configured;
+  const venv = path.join(REPO_ROOT, ".venv", isWindows ? "Scripts/python.exe" : "bin/python");
+  return fs.existsSync(venv) ? venv : (isWindows ? "python" : "python3");
 }
 
 // Keep the agent server local by default. No account meter is available.
@@ -39,9 +40,6 @@ function runProcess(bin, args) {
       }
     }
     if (!env.CINECORE_PYTHON) env.CINECORE_PYTHON = resolvePythonBin();
-    if (!env.HF_HOME && fs.existsSync("F:\\AME_models\\hf")) {
-      env.HF_HOME = "F:\\AME_models\\hf";
-    }
     const child = spawn(bin, args, { cwd: REPO_ROOT, env, windowsHide: true });
     let stdout = "";
     let stderr = "";

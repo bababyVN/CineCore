@@ -1,8 +1,21 @@
 # Kiến trúc Hệ thống CineCore v0.8.2 (LLM-Readable Architecture Guide)
 
-Tài liệu này mô tả chi tiết cấu trúc, luồng dữ liệu, mô hình toán học và playbook vận hành của **CineCore v0.8.2** (gồm **1-Command `produce`, Studio Wizard UI + MCP Server 18 tools, F5-TTS Humanize & Whisper Hook QC, Auto-SAM2 Cutout PNG, HTTP 206 `moov/sidx` Smart Range, 4-Mood Music Vault**), được viết để một LLM khác có thể hiểu ngay cách engine hoạt động và trực tiếp đóng vai trò **Đạo diễn / Biên tập viên (Director / Editor)**.
+Xem [cách cài đặt và chạy ví dụ](README.md), [lệnh và tùy chọn](docs/CLI.md), [quy trình đạo diễn](.agent/skills/cinecore-director/SKILL.md) và [phạm vi nghiệm thu](docs/ACCEPTANCE.md).
 
----
+## Thành phần mới của v0.8.1
+
+| Dữ liệu vào | Xử lý | Kết quả cần kiểm tra |
+| --- | --- | --- |
+| Văn bản, SRT, giọng tham chiếu | `voice-f5` gọi môi trường Python độc lập | WAV 24 kHz và SRT theo câu |
+| Từ khóa, phụ đề web | `workers/source_windows.py` và `media_range.py` kiểm tra mốc thời gian và phản hồi HTTP 206 | Cửa sổ, byte đã đọc, `visual_verified` |
+| Ảnh tham chiếu | `model_setup.py` kiểm tra bộ ONNX, `face_verify.py` so khớp từng giai đoạn | Kết quả chấp nhận hoặc loại ứng viên |
+| Nhạc cục bộ | `music_index.py`, `cinecore-ir/src/music.rs` và `pacing.rs` | `music_vault.json`, `audiomap.json` và các điểm ngắt |
+| Phim, phụ đề, bản đồ nhạc | `dialogue-montage` tạo `TimelineMode::DialogueMontage` | Blueprint, vault và timeline đã chọn cảnh |
+| Timeline và cảnh HTML | `cinecore-gfx/src/batch.rs` nạp mẫu, kiểm tra thời gian và tạo video | `rendered_gfx_plan.json`, V5 và phụ đề T3 |
+| Draft 13 track | `draft_preview.py` trộn PCM và `draft_layers.py` ghép lớp hình | MP4 để duyệt, không thay đổi tệp gốc |
+| MP4 và bản chép lời | `video-read`, MCP `cinecore_video_read` và `watch-critic --targeted` | Ảnh tổng quan, biểu đồ âm thanh và đề xuất chỉnh sửa |
+
+Đơn vị thời gian trong blueprint và tệp cảnh là mili giây. Draft CapCut lưu micro giây. Số khung hình của một shot lấy từ hiệu hai mốc đã làm tròn trên cùng đồng hồ, tránh sai lệch tích lũy. Mỗi lần cập nhật danh mục dự án đều kiểm tra lại bản ghi hiện hành.
 
 ## 1. Triết lý Cốt lõi: "Brain + Eyes + Hands"
 

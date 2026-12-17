@@ -1,27 +1,3 @@
-﻿# Core runtime (required)
-aiohttp>=3.10.0
-numpy>=1.26.0
-opencv-python>=4.9.0,<5
-Pillow>=10.0.0
-edge-tts>=6.1.12
-tabulate>=0.9.0
-
-# Crawler & media extraction
-yt-dlp>=2024.12.0
-beautifulsoup4>=4.12.0
-trafilatura>=1.12.0
-# Optional async Playwright crawler:
-# crawl4ai>=0.4.0
-
-# Vision / GPU AI (RTX 3070 8GB+ recommended)
-torch>=2.3.0
-transformers>=4.46.0
-faster-whisper>=1.0.3
-insightface>=0.7.3
-onnxruntime>=1.18.0
-
-# Audio Pro & Scale (optional — workers include pure-FFmpeg/NumPy fallbacks)
-# librosa>=0.10.2
-# demucs>=4.0.1
-# duckdb>=1.1.0
-# lancedb>=0.14.0
+# Full local worker environment. See README for smaller installation profiles.
+-e .[vision-gpu,crawler,audio-pro,review,test]
+# Voice generation has separate PyTorch constraints. Use requirements-f5.txt in its own venv.

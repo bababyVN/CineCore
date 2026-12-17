@@ -271,7 +271,7 @@ const STUDIO_HTML: &str = r#"<!doctype html>
 </header>
 <div class="local-bar">
   <span style="font-size:12px;color:#9ca3af">Thư mục phim gốc / ảnh mới của bạn:</span>
-  <input id="localDirInput" placeholder="VD: F:\Movies\HomeAlone1990_Full hoặc local_sources" style="min-width:340px;flex:1"/>
+  <input id="localDirInput" placeholder="VD: local_sources" style="min-width:340px;flex:1"/>
   <button class="btn-primary" onclick="ingestLocal()">Ingest Local Movie / Folder</button>
 </div>
 <div class="local-bar">

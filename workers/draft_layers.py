@@ -294,6 +294,10 @@ class Layers:
                 "17" if final else "14",
                 "-preset",
                 "veryfast",
+                "-r",
+                fps,
+                "-fps_mode",
+                "cfr",
                 "-video_track_timescale",
                 fps * 1000,
             ]

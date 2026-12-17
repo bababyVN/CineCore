@@ -521,11 +521,10 @@ pub fn export_capcut_v9_studio(
     } else {
         cartridge.name.as_str()
     };
-    let max_studio_renders = if opts.max_studio_renders == 0 {
-        12
-    } else {
-        opts.max_studio_renders
-    };
+    let max_studio_renders = opts.max_studio_renders;
+    // Keep the editor timeline at 30 fps. For an explicit fast preview, sample
+    // the motion of archival stills at 12 fps, independently of video sources.
+    let studio_fps = if env::var("CINECORE_FAST_GFX").as_deref() == Ok("1") { 12 } else { 30 };
     let _audit = validate_solved_timeline(tl, vault, strict)?;
     if tl.premixed && (tl.voice_path.trim().is_empty() || tl.nodes.iter().any(|sn| sn.node.tier == BeatTier::Quote)) {
         anyhow::bail!("A premixed edit needs a full-length program recording without separate dialogue beats");
@@ -709,17 +708,20 @@ pub fn export_capcut_v9_studio(
                 }
             }
 
-            if effective_is_photo && studio_renders_used < max_studio_renders {
+            if effective_is_photo && dur_us <= 30_000_000 && studio_renders_used < max_studio_renders {
                 let probe_dim = probe_media(Path::new(&effective_uri)).ok();
                 let aw = probe_dim.as_ref().map(|p| p.width).unwrap_or(atom.width);
                 let ah = probe_dim.as_ref().map(|p| p.height).unwrap_or(atom.height);
                 let p_aspect = if ah > 0 { aw as f64 / ah as f64 } else { 1.77 };
                 let render_dur_s = (dur_us as f64 / 1_000_000.0).max(1.0);
-                let h_render = stable_hash_str(&format!("{}:{}", effective_uri, n.id));
+                let h_render = stable_hash_str(&format!(
+                    "v2:{h_key}:{effective_uri}:{}:{dur_us}:{studio_fps}:{}:{}:{}",
+                    n.id, atom.source_title, atom.phase, cartridge.name
+                ));
                 if aw > 0 && ah > 0 && p_aspect < 1.45 {
                     let mp4_out =
                         studio_dir.join(format!("archival_b{:03}_{:016x}.mp4", n.id, h_render));
-                    if !cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
+                    if !cinecore_gfx::complete_video(&mp4_out, render_dur_s, studio_fps) {
                         let style = if atom.phase == "then" {
                             "archival_crt"
                         } else {
@@ -742,7 +744,7 @@ pub fn export_capcut_v9_studio(
                                     &HtmlRenderOptions {
                                         width: 1920,
                                         height: 1080,
-                                        fps: 30,
+                                        fps: studio_fps,
                                         duration_s: render_dur_s,
                                         transparent: false,
                                         word_events: Vec::new(),
@@ -751,7 +753,7 @@ pub fn export_capcut_v9_studio(
                             }
                         }
                     }
-                    if cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
+                    if cinecore_gfx::complete_video(&mp4_out, render_dur_s, studio_fps) {
                         effective_uri = mp4_out.to_string_lossy().to_string();
                         effective_is_photo = false;
                         studio_renders_used += 1;
@@ -776,7 +778,7 @@ pub fn export_capcut_v9_studio(
                     if depth_png.is_file() {
                         let mp4_out =
                             studio_dir.join(format!("parallax_b{:03}_{:016x}.mp4", n.id, h_render));
-                        if !cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
+                        if !cinecore_gfx::complete_video(&mp4_out, render_dur_s, studio_fps) {
                             let data = json!({
                                 "photo_path": effective_uri,
                                 "depth_path": depth_png.to_string_lossy().to_string(),
@@ -791,7 +793,7 @@ pub fn export_capcut_v9_studio(
                                         &HtmlRenderOptions {
                                             width: 1920,
                                             height: 1080,
-                                            fps: 30,
+                                            fps: studio_fps,
                                             duration_s: render_dur_s,
                                             transparent: false,
                                             word_events: Vec::new(),
@@ -800,7 +802,7 @@ pub fn export_capcut_v9_studio(
                                 }
                             }
                         }
-                        if cinecore_gfx::complete_video(&mp4_out, render_dur_s, 30) {
+                        if cinecore_gfx::complete_video(&mp4_out, render_dur_s, studio_fps) {
                             effective_uri = mp4_out.to_string_lossy().to_string();
                             effective_is_photo = false;
                             studio_renders_used += 1;

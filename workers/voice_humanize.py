@@ -1,7 +1,10 @@
 """CineCore F5-TTS Humanize Chain, 4-Mood Reference Bank & Best-of-N Whisper Hook QC."""
+
 from __future__ import annotations
 
 import argparse
+import os
+from functools import lru_cache
 import hashlib
 import json
 import re
@@ -15,17 +18,21 @@ ALLOWED_MOODS = ("curious", "story", "tense", "calm")
 
 
 def load_ref_bank(bank_path: Path | None) -> dict[str, dict[str, str]]:
-    if not bank_path or not bank_path.is_file():
+    if not bank_path:
         return {}
     raw = json.loads(bank_path.read_text(encoding="utf-8-sig"))
     out: dict[str, dict[str, str]] = {}
-    for k, v in (raw.items() if isinstance(raw, dict) else ()):
-        if not isinstance(v, dict):
-            continue
-        aud = str(v.get("audio") or "").strip()
-        txt = str(v.get("text") or "").strip()
-        if aud and txt and Path(aud).is_file():
-            out[str(k).strip().lower()] = {"audio": str(Path(aud).resolve()), "text": txt}
+    if not isinstance(raw, dict):
+        raise ValueError("Reference bank must be an object")
+    for key, entry in raw.items():
+        mood = key.strip().lower()
+        if mood not in ALLOWED_MOODS or not isinstance(entry, dict) or mood in out:
+            raise ValueError("Invalid or duplicate mood in the reference bank")
+        audio = bank_path.parent / str(entry.get("audio") or "").strip()
+        text = str(entry.get("text") or "").strip()
+        if not audio.is_file() or not text:
+            raise ValueError(f"Missing recording or transcript for {mood}")
+        out[mood] = {"audio": str(audio.resolve()), "text": text}
     return out
 
 
@@ -34,7 +41,9 @@ def extract_cue_moods(raw_script: str) -> list[str]:
     text = raw_script.lstrip("\ufeff").replace("\r", "")
     for block in re.split(r"\n\s*\n", text.strip()):
         m = re.search(r"\[MOOD:\s*([A-Za-z0-9_-]+)\s*\]", block, flags=re.I)
-        cleaned = re.sub(r"\[(?:VISUAL|SOURCE|GFX|SFX|MOOD):[^\]]*]", "", block, flags=re.I)
+        cleaned = re.sub(
+            r"\[(?:VISUAL|SOURCE|GFX|SFX|MOOD):[^\]]*]", "", block, flags=re.I
+        )
         cleaned = " ".join(re.sub(r"<[^>]+>", "", cleaned).split())
         if not cleaned and "-->" not in block:
             continue
@@ -57,13 +66,22 @@ def natural_pause_ms(prev_text: str, next_text: str, cue_idx: int) -> int:
         base = 260
     elif tail == ",":
         base = 185
-    jitter = int(hashlib.sha1(f"{cue_idx}:{next_text[:24]}".encode("utf-8")).hexdigest()[:4], 16) % 85
+    jitter = (
+        int(
+            hashlib.sha1(f"{cue_idx}:{next_text[:24]}".encode("utf-8")).hexdigest()[:4],
+            16,
+        )
+        % 85
+    )
     return max(180, min(440, base + jitter))
 
 
 def apply_broadcast_chain(in_wav: Path, out_wav: Path) -> Path:
     """Apply Broadcast EQ + De-ess + Gentle Compressor + -16 LUFS Loudnorm via FFmpeg."""
     out_wav.parent.mkdir(parents=True, exist_ok=True)
+    import soundfile as sf
+
+    info = sf.info(in_wav)
     af = (
         "highpass=f=80,"
         "equalizer=f=180:t=q:w=1.2:g=2,"
@@ -71,10 +89,25 @@ def apply_broadcast_chain(in_wav: Path, out_wav: Path) -> Path:
         "equalizer=f=3200:t=q:w=1.2:g=2.5,"
         "equalizer=f=6800:t=q:w=2.0:g=-3.0,"
         "acompressor=threshold=-18dB:ratio=2.5:attack=8:release=80,"
-        "loudnorm=I=-16:TP=-1.5:LRA=9"
+        "loudnorm=I=-16:TP=-1.5:LRA=9,"
+        f"aresample={info.samplerate},apad,atrim=end_sample={info.frames}"
     )
     subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(in_wav), "-af", af, "-c:a", "pcm_s16le", str(out_wav)],
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-n",
+            "-i",
+            str(in_wav),
+            "-af",
+            af,
+            "-c:a",
+            "pcm_s16le",
+            str(out_wav),
+        ],
         check=True,
         timeout=180,
     )
@@ -102,19 +135,27 @@ def compute_wer(ref_text: str, hyp_text: str) -> float:
     return round(dp[-1] / float(len(ref)), 4)
 
 
-def select_best_of_n_whisper(cands: list[np.ndarray], sr: int, expected_text: str) -> tuple[np.ndarray, float]:
-    """Pick the candidate take with lowest Whisper WER (early exit at 0.0); falls back cleanly."""
+@lru_cache(maxsize=1)
+def _local_asr(name):
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(name, device="cpu", compute_type="int8", local_files_only=True)
+
+
+def select_best_of_n_whisper(
+    cands: list[np.ndarray], sr: int, expected_text: str
+) -> tuple[np.ndarray, float | None]:
+    """Only a completed transcription can produce a WER. Never download a model."""
     if not cands:
         raise ValueError("No audio candidates supplied")
     if len(cands) == 1:
-        return cands[0], 0.0
+        return cands[0], None
     try:
-        from faster_whisper import WhisperModel
         import soundfile as sf
-    except Exception:
-        return cands[0], 0.0
 
-    model = WhisperModel("tiny", device="cpu", compute_type="int8")
+        model = _local_asr(os.environ.get("CINECORE_WHISPER_MODEL") or "tiny")
+    except (ImportError, FileNotFoundError, OSError, RuntimeError, ValueError):
+        return cands[0], None
     best_wave = cands[0]
     best_wer = 999.0
     with tempfile.TemporaryDirectory() as tmp:

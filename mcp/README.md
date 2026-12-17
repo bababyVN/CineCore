@@ -31,7 +31,7 @@ MCP defaults to local AI. It strips inherited OpenAI and Gemini API keys from ch
 
 ### Claude Code CLI
 ```powershell
-claude mcp add cinecore -- node "C:\Users\Admin\.gemini\antigravity\scratch\cinecore\mcp\cinecore-mcp.mjs"
+claude mcp add cinecore -- node "<CINECORE_ROOT>\mcp\cinecore-mcp.mjs"
 ```
 
 ### Cursor / Antigravity / Claude Desktop (`mcpServers` JSON)
@@ -41,10 +41,10 @@ claude mcp add cinecore -- node "C:\Users\Admin\.gemini\antigravity\scratch\cine
     "cinecore": {
       "command": "node",
       "args": [
-        "C:/Users/Admin/.gemini/antigravity/scratch/cinecore/mcp/cinecore-mcp.mjs"
+        "<CINECORE_ROOT>/mcp/cinecore-mcp.mjs"
       ],
       "env": {
-        "HF_HOME": "F:\\AME_models\\hf"
+        "HF_HOME": "<CINECORE_ROOT>/global_cache/hf"
       }
     }
   }

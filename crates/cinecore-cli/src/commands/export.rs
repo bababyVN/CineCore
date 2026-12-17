@@ -34,6 +34,7 @@ pub(super) struct Options {
     drafts_root: Option<PathBuf>,
     #[arg(long)]
     register_in_capcut: bool,
+    /// Cap V5 renders and studio still animations separately. Zero disables both.
     #[arg(long, default_value_t = 8)]
     max_render: usize,
     #[arg(long)]
@@ -125,7 +126,16 @@ pub(super) fn run(args: Options) -> Result<()> {
                 );
             }
         }
-        gp = custom;
+        if custom.punch_ins.is_empty()
+            && custom.kinetic_callouts.is_empty()
+            && custom.split_screens.is_empty()
+            && custom.newspaper_cards.is_empty()
+        {
+            // HTML-only plans from the original CLI extend the native plan.
+            gp.html_overlays.extend(custom.html_overlays);
+        } else {
+            gp = custom;
+        }
     }
     use cinecore_gfx::batch::{attach_captions, automatic_scenes, load_scenes, render_scenes};
     let mut scenes = if let Some(path) = gfx_batch {

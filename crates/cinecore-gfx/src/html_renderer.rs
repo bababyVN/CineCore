@@ -370,7 +370,8 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
 fn to_file_url(path: &Path) -> Result<String> {
     let abs = fs::canonicalize(path).with_context(|| format!("Canonicalize {}", path.display()))?;
     let clean = abs.to_string_lossy().replace("\\\\?\\", "").replace('\\', "/");
-    let encoded = clean.replace(' ', "%20");
+    let encoded = clean.replace('%', "%25").replace(' ', "%20")
+        .replace('#', "%23").replace('?', "%3F");
     if encoded.starts_with('/') {
         Ok(format!("file://{encoded}"))
     } else {
@@ -482,22 +483,28 @@ fn open_cdp_session(html_path: &Path, opts: &HtmlRenderOptions) -> Result<CdpSes
     let url = to_file_url(html_path)?;
     cdp_call(&mut ws, &mut msg_id, "Page.navigate", json!({ "url": url }))?;
 
-    for _ in 0..50 {
+    // Do not accept the previous about:blank document as a completed load.
+    let mut loaded = false;
+    for _ in 0..80 {
         let r = cdp_call(
             &mut ws,
             &mut msg_id,
             "Runtime.evaluate",
             json!({
-                "expression": "document.readyState === 'complete'",
+                "expression": "location.protocol === 'file:' && document.readyState === 'complete'",
                 "returnByValue": true
             }),
         )?;
         if r.pointer("/result/value").and_then(|v| v.as_bool()) == Some(true) {
+            loaded = true;
             break;
         }
         thread::sleep(Duration::from_millis(60));
     }
-    let _ = cdp_call(
+    if !loaded {
+        bail!("Scene did not finish loading: {}", html_path.display());
+    }
+    cdp_call(
         &mut ws,
         &mut msg_id,
         "Runtime.evaluate",
@@ -506,10 +513,10 @@ fn open_cdp_session(html_path: &Path, opts: &HtmlRenderOptions) -> Result<CdpSes
             "awaitPromise": true,
             "returnByValue": true
         }),
-    );
+    )?;
 
     let words_json = serde_json::to_string(&opts.word_events)?;
-    let _ = cdp_call(
+    cdp_call(
         &mut ws,
         &mut msg_id,
         "Runtime.evaluate",
@@ -517,7 +524,7 @@ fn open_cdp_session(html_path: &Path, opts: &HtmlRenderOptions) -> Result<CdpSes
             "expression": format!("window.__CINECORE_WORD_EVENTS__ = {words_json}; true"),
             "returnByValue": true
         }),
-    );
+    )?;
 
     Ok(CdpSession {
         _guard: guard,
@@ -663,6 +670,13 @@ pub fn render_html_to_video(
     let uniq = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let extension = out_path.extension().and_then(|e| e.to_str()).context("GFX needs a file extension")?;
     let staged = out_path.with_file_name(format!(".cinecore-{uniq}.partial.{extension}"));
+    struct PendingRender(PathBuf);
+    impl Drop for PendingRender {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _pending = PendingRender(staged.clone());
     let fast = !opts.transparent && env::var("CINECORE_FAST_GFX").is_ok_and(|v| v == "1");
     let mut ff_cmd = Command::new("ffmpeg");
     ff_cmd.args([
@@ -723,6 +737,7 @@ pub fn render_html_to_video(
         s
     });
 
+    let capture = (|| -> Result<()> {
     for idx in 0..total_frames {
         let t_sec = idx as f64 / fps as f64;
         let progress = if total_frames > 1 {
@@ -735,9 +750,15 @@ pub fn render_html_to_video(
         ff_stdin.write_all(&bytes)?;
     }
 
+        Ok(())
+    })();
+    if capture.is_err() {
+        let _ = ff_child.kill();
+    }
     drop(ff_stdin);
     let status = ff_child.wait()?;
     let stderr_txt = stderr_handle.join().unwrap_or_default();
+    capture.context("Could not render the complete HTML scene")?;
     if !status.success() {
         bail!("FFmpeg HTML GFX encode failed: {stderr_txt}");
     }

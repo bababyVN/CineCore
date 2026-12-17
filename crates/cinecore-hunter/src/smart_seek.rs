@@ -699,14 +699,10 @@ pub fn try_http_range_sidx_slice(
             let p = PathBuf::from("workers/media_range.py");
             p.is_file().then_some(p)
         })?;
-    let py = env::var("CINECORE_PYTHON")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            let v = Path::new("F:\\ai_movie_editor\\.venv\\Scripts\\python.exe");
-            v.is_file().then(|| v.to_string_lossy().to_string())
-        })
-        .unwrap_or_else(|| "python".to_string());
+    let py = env::var_os("CINECORE_PYTHON")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(cinecore_ir::default_python);
     let mut cmd = Command::new(py);
     cmd.env("PYTHONUTF8", "1")
         .arg(script)
