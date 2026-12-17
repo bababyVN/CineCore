@@ -1,9 +1,8 @@
-| v0.9.0 | Current | Metadata-first Studio contracts, grounded source selection, causal citations, measured sound, offline catalogs, portable install and plan-only MCP |
-
 # CineCore version history
 
 | Version | Legacy Tag / Milestone | Summary |
 | :--- | :--- | :--- |
+| v0.9.0 | Current | Metadata-first Studio contracts, grounded source selection, causal citations, measured sound, offline catalogs, portable install and plan-only MCP |
 | **`v0.1.0-proto`** | `v2.0.0` | Initial prototype pipeline baseline |
 | **`v0.2.0-proto`** | `v3.0.0` | Multi-provider discovery & CapCut export prototype |
 | **`v0.3.0-alpha`** | `v6.0.0` | Unified Temporal Context Graph, HTML5 GFX, Honest Critic |
