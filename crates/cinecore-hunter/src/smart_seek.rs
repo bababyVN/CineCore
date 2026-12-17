@@ -134,7 +134,7 @@ fn gpu_worker_paths() -> Option<(PathBuf, PathBuf)> {
         .unwrap_or_else(|_| cinecore_ir::default_python());
     let script = env::var("CINECORE_ANALYZER")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("workers").join("deep_analyze.py"));
+        .unwrap_or_else(|_| cinecore_ir::workers_dir().join("deep_analyze.py"));
     if (py.is_file() || py == PathBuf::from("python") || py == PathBuf::from("python3"))
         && script.is_file()
     {
@@ -547,7 +547,7 @@ pub fn verify_face_if_gallery_exists(
         return None;
     }
 
-    let script = PathBuf::from("workers").join("face_verify.py");
+    let script = cinecore_ir::workers_dir().join("face_verify.py");
     if !script.is_file() {
         return None;
     }

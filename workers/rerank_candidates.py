@@ -1,6 +1,11 @@
 """Stage-2 Visual Reranker over Top-5 diverse candidate strips for weak/Hook/Hero beats."""
 from __future__ import annotations
 
+if __package__:
+    from .model_policy import ask_local, remote_model
+else:
+    from model_policy import ask_local, remote_model
+
 import argparse
 import base64
 import json
@@ -141,25 +146,15 @@ def _prompt_for_batch(batch: dict) -> str:
 
 
 def _call_backend(backend: str, model: str, sheet_path: Path, prompt: str) -> dict:
+    model = remote_model(backend, model)
     img_b64 = base64.b64encode(sheet_path.read_bytes()).decode("ascii")
     if backend == "ollama":
-        req = urllib.request.Request(
-            "http://127.0.0.1:11434/api/chat",
-            data=json.dumps({
-                "model": model or "qwen2.5vl:3b",
-                "stream": False,
-                "messages": [{"role": "user", "content": prompt, "images": [img_b64]}],
-            }).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=120) as r:
-            body = json.loads(r.read().decode("utf-8"))
-        return _extract_json(body.get("message", {}).get("content", ""))
+        return ask_local(model or "qwen2.5vl:3b", "Compare the visible candidate frames.", {"brief": prompt}, [img_b64])
     if backend == "gemini":
         key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not key:
             raise ValueError("Missing GEMINI_API_KEY for --rerank gemini")
-        mdl = model or "gemini-2.5-flash"
+        mdl = model
         req = urllib.request.Request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}",
             data=json.dumps({
@@ -179,7 +174,7 @@ def _call_backend(backend: str, model: str, sheet_path: Path, prompt: str) -> di
         key = os.environ.get("OPENAI_API_KEY", "").strip()
         if not key:
             raise ValueError("Missing OPENAI_API_KEY for --rerank openai")
-        mdl = model or "gpt-6.3-astra"
+        mdl = model
         req = urllib.request.Request(
             "https://api.openai.com/v1/responses",
             data=json.dumps({
@@ -213,6 +208,7 @@ def main() -> int:
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--max-batches", type=int, default=6)
     args = ap.parse_args()
+    args.model = remote_model(args.backend, args.model)
 
     solved = json.loads(args.solved.read_text(encoding="utf-8-sig"))
     vault = json.loads(args.vault.read_text(encoding="utf-8-sig"))

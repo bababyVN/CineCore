@@ -509,6 +509,26 @@ pub fn export_capcut_v9_studio(
     gfx_plan: Option<&MotionGfxPlan>,
     opts: &CapCutExportOptions,
 ) -> Result<CapCutExportResult> {
+    anyhow::ensure!(tl.studio.is_none(), "Studio timelines require studio-export with the current project");
+    assemble(tl,vault,cartridge,overlays_dir,drafts_root,draft_name,register_in_root,strict,sound_plan,gfx_plan,opts,None)
+}
+
+pub mod studio;
+
+fn assemble(
+    tl: &SolvedTimeline,
+    vault: &VaultStore,
+    cartridge: &CartridgeSpec,
+    overlays_dir: &Path,
+    drafts_root: Option<&Path>,
+    draft_name: Option<&str>,
+    register_in_root: bool,
+    strict: bool,
+    sound_plan: Option<&SoundDesignPlan>,
+    gfx_plan: Option<&MotionGfxPlan>,
+    opts: &CapCutExportOptions,
+    release: Option<&cinecore_studio::Release>,
+) -> Result<CapCutExportResult> {
     let montage = tl.timeline_mode == cinecore_ir::TimelineMode::DialogueMontage;
     let separate_quote_stems = opts.separate_quote_stems || montage;
     let master_audio = opts.master_audio;
@@ -535,15 +555,20 @@ pub fn export_capcut_v9_studio(
         .map(|a| (a.atom_id.as_str(), a))
         .collect();
     let overlays = ensure_default_overlays(overlays_dir, &tl.watermark_label)?;
-    let sfx_pack = ensure_sfx_pack(&overlays_dir.join("sfx_pack"))?;
+    let sfx_pack = if release.is_some() || tl.premixed {
+        cinecore_audio::SfxPack { files: HashMap::new(), gains: HashMap::new() }
+    } else { ensure_sfx_pack(&overlays_dir.join("sfx_pack"))? };
     let auto_plan;
-    let active_plan: &SoundDesignPlan = match sound_plan.filter(|_| !tl.premixed) {
+    let empty_plan = SoundDesignPlan::default();
+    let active_plan: &SoundDesignPlan = if release.is_some() || tl.premixed {
+        &empty_plan
+    } else { match sound_plan {
         Some(p) => p,
         None => {
             auto_plan = build_sound_design_plan(tl, vault, cartridge, None);
             &auto_plan
         }
-    };
+    }};
 
     let root = drafts_root
         .map(PathBuf::from)
@@ -652,12 +677,14 @@ pub fn export_capcut_v9_studio(
         .unwrap_or_default();
 
     let mut total_end_us = 0u64;
-    let edits=cinecore_ir::edit_decisions(tl,vault,cartridge);
+    let ordinary;
+    let edits=if let Some(r)=release{&r.report().edits}
+        else{ordinary=cinecore_ir::edit_decisions(tl,vault,cartridge);&ordinary};
     let mut photo_idx = 0usize;
     let mut applied_punch_ins = 0usize;
     let mut fitted_beats = Vec::new();
 
-    for (sn,edit) in tl.nodes.iter().zip(&edits) {
+    for (sn,edit) in tl.nodes.iter().zip(edits) {
         let n = &sn.node;
         let start_us = n.start_ms * MS_TO_US;
         let dur_us = n.duration_ms() * MS_TO_US;
@@ -833,6 +860,11 @@ pub fn export_capcut_v9_studio(
             (0, len, SpeedProfile::Normal, Some(len as f64 / dur_us as f64))
         } else {
             let play = sn.playback(atom, Some(mat_dur_us))?;
+            if release.is_some() {
+                let reviewed = sn.playback(atom, None)?;
+                anyhow::ensure!(play.start_us==reviewed.start_us && play.duration_us==reviewed.duration_us,
+                    "Actual file would change reviewed trim at beat {}", n.id);
+            }
             if play.fitted {
                 fitted_beats.push(n.id);
             }
@@ -893,7 +925,7 @@ pub fn export_capcut_v9_studio(
                     ));
                     vol = 0.0;
                 }
-                Err(e) if montage => {
+                Err(e) if montage || release.is_some() => {
                     return Err(e.context(format!("Missing dialogue stem for beat {}", n.id)))
                 }
                 Err(e) => eprintln!("Keeping original dialogue for beat {}: {e}", n.id),
@@ -951,7 +983,7 @@ pub fn export_capcut_v9_studio(
             && !n.channel.eq_ignore_ascii_case("gfx") && !n.narration.trim().is_empty();
         let animate_caption=want_caption && !montage && n.tier!=BeatTier::Quote &&
             (n.word_clock_current() || (tl.voice_path.trim().is_empty() && n.words.is_empty()));
-        let animated=render_node_pro_overlays(
+        let animated=release.is_none() && render_node_pro_overlays(
             n,cartridge,opts,&canvas,eff_theme,&pro_overlays_dir,
             &mut pending_sam2_overlays,&mut pending_kinetic_captions,&mut upgraded_l3_beats,animate_caption,
         );
@@ -1210,7 +1242,7 @@ pub fn export_capcut_v9_studio(
         if tl.premixed && plan.inserted_gaps {
             anyhow::bail!("A premixed recording must span the complete timeline");
         }
-        if plan.inserted_gaps {
+        if plan.inserted_gaps && release.is_none() {
             let rt_wav = overlays_dir.join("mastered_audio").join("room_tone.wav");
             match extract_room_tone_wav(vp, None, &rt_wav) {
                 Ok(true) => room_tone_path = Some(rt_wav),
@@ -1235,7 +1267,32 @@ pub fn export_capcut_v9_studio(
         let target = if montage { &mut a1_segs } else { &mut a3_segs };
         target.push(make_audio_segment(&aid, st_us, stem_dur_us, 0, q_vol, refs));
     }
-    if !tl.premixed && total_end_us > 0 {
+    if let Some(r)=release {
+        // Exact licensed media only. Never loop over a silent region, fill a gap,
+        // substitute a synthetic sound, or quantize an onset a second time.
+        let mut files: HashMap<&str, (String, u64)> = HashMap::new();
+        for cue in &r.report().score.cues {
+            let (aid, duration) = if let Some(stored)=files.get(cue.path.as_str()){
+                stored.clone()
+            }else{
+                let path=r.resolve(&cue.path)?;
+                let info=probe_media(Path::new(&path))?;
+                anyhow::ensure!(info.has_audio,"Missing audio stream in {}", cue.path);
+                let mat=make_audio_material(Path::new(&path),info.duration_ms*MS_TO_US);
+                let pair=(mat["id"].as_str().unwrap().to_owned(),info.duration_ms);
+                audio_mats.push(mat);
+                files.insert(&cue.path,pair.clone()); pair
+            };
+            anyhow::ensure!(cue.source_ms+cue.duration_ms<=duration, "Short approved cue at beat {}",cue.beat);
+            let seg=make_audio_segment(&aid,cue.start_ms*MS_TO_US,cue.duration_ms*MS_TO_US,
+                cue.source_ms*MS_TO_US,cue.gain,attach_audio_refs());
+            match cue.track.as_str() {
+                "A2"=>a2_segs.push(seg),
+                "A4"=>a4_segs.push(seg),
+                _=>bail!("Unknown Studio sound track")
+            }
+        }
+    } else if !tl.premixed && total_end_us > 0 {
         let mut mastered_bgm_paths: HashMap<String, String> = HashMap::new();
         let mut bgm_mat_cache: HashMap<String, (String, u64)> = HashMap::new();
         let voice_ok = !tl.voice_path.is_empty() && Path::new(&tl.voice_path).is_file();
@@ -1739,7 +1796,7 @@ pub fn export_capcut_v9_studio(
         total_duration_ms: total_end_us / MS_TO_US,
         v1_segments: v1_segs.len(),
         transitions: transition_mats.len(),
-        sfx_cues: active_plan.sfx_cues.len(),
+        sfx_cues: release.map_or(active_plan.sfx_cues.len(), |r|r.report().score.cues.iter().filter(|c|c.track=="A4").count()),
         music_drops: active_plan.music_drops.len(),
         gfx_overlays: v5_gfx_segs.len(),
         kinetic_callouts: t3_kinetic_segs.len(),

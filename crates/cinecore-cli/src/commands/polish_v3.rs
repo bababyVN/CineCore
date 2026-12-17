@@ -49,8 +49,11 @@ pub(super) fn run(args: Options) -> Result<()> {
         threshold,
         no_refine,
     } = args;
+    cinecore_studio::guard_legacy(&solved)?;
+
     std::fs::create_dir_all(&out_dir)?;
     let mut tl = SolvedTimeline::load(&solved)?;
+    anyhow::ensure!(tl.studio.is_none(),"Use studio-export for this timeline");
     let vs = VaultStore::load(&vault)?;
     let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
 

@@ -20,7 +20,7 @@
     "account_quota": {
       "cloud_model_calls_allowed": 0,
       "meter": "unavailable",
-      "target_percent": 5
+      "policy": "local_first_review_by_value"
     },
     "beats": 2,
     "blocked": 1,

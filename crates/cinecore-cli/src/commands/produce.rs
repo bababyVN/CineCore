@@ -89,6 +89,7 @@ fn run_step(exe: &Path, label: &str, args: &[String]) -> Result<()> {
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
+    cinecore_studio::guard_legacy(&args.project_dir.join("blueprint.json"))?;
     std::fs::create_dir_all(&args.project_dir)?;
     let exe = std::env::current_exe().context("Cannot locate cinecore binary")?;
     let pdir = args.project_dir.to_string_lossy().to_string();

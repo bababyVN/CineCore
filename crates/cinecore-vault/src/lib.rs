@@ -236,14 +236,14 @@ pub fn worker_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_ANALYZER") {
         return PathBuf::from(p);
     }
-    PathBuf::from("workers").join("deep_analyze.py")
+    cinecore_ir::workers_dir().join("deep_analyze.py")
 }
 
 fn source_hunter_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_HUNTER") {
         return PathBuf::from(p);
     }
-    PathBuf::from("workers").join("source_hunter.py")
+    cinecore_ir::workers_dir().join("source_hunter.py")
 }
 
 pub fn is_remote_url(path: &str) -> bool {

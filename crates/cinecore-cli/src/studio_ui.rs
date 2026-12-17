@@ -818,6 +818,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
                     cartridge: None, siglip_threshold: None, max_beats: None, draft_name: None, local_dir: None,
                     urls: None, cue: None, scope: None, phase: None, cookies_browser: None,
                 });
+                cinecore_studio::guard_legacy(&cfg.solved_path)?;
                 let tl = SolvedTimeline::load(&cfg.solved_path)?;
                 let vs = VaultStore::load(&cfg.vault_path)?;
                 let cart_p = body.cartridge.as_deref()

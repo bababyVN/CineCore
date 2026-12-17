@@ -18,7 +18,10 @@ pub(super) struct Options {
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
+
+    cinecore_studio::guard_legacy(&args.solved)?;
     let tl = SolvedTimeline::load(&args.solved)?;
+    anyhow::ensure!(tl.studio.is_none(),"Use studio-export for this timeline");
     let vs = VaultStore::load(&args.vault)?;
     let gp = args
         .gfx_plan

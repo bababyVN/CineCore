@@ -25,6 +25,7 @@ pub(super) struct Options {
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
+    cinecore_studio::guard_legacy(&args.project_dir.join("blueprint.json"))?;
     let Options {
         project_dir,
         topic,

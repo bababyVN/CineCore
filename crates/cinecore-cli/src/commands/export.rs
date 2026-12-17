@@ -89,8 +89,11 @@ pub(super) fn run(args: Options) -> Result<()> {
         arrange_bgm_stems,
         export_xml,
     } = args;
-    std::fs::create_dir_all(&out_dir)?;
+    cinecore_studio::guard_legacy(&solved)?;
+
     let mut tl = SolvedTimeline::load(&solved)?;
+    anyhow::ensure!(tl.studio.is_none(),"Use studio-export for this timeline");
+    std::fs::create_dir_all(&out_dir)?;
     tl.premixed |= premixed;
     if tl.premixed {
         tl.bgm_path.clear();

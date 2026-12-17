@@ -14,7 +14,7 @@ fn worker_script_path() -> PathBuf {
     if let Ok(p) = env::var("CINECORE_DEEP_ANALYZE").or_else(|_| env::var("CINECORE_ANALYZER")) {
         return PathBuf::from(p);
     }
-    PathBuf::from("workers").join("deep_analyze.py")
+    cinecore_ir::workers_dir().join("deep_analyze.py")
 }
 
 /// Channel count alone is insufficient: e.g. hexagonal/6.0 variants and

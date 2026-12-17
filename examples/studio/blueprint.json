@@ -1,0 +1,107 @@
+{
+  "project_name": "studio-metadata",
+  "video_title": "Một chuyển động",
+  "voice_path": "media/narration.wav",
+  "nodes": [
+    {
+      "id": 14,
+      "start_ms": 0,
+      "end_ms": 2600,
+      "narration": "Chìa khóa rơi.",
+      "words": [
+        {
+          "word": "Chìa",
+          "start_ms": 200,
+          "end_ms": 430
+        },
+        {
+          "word": "khóa",
+          "start_ms": 560,
+          "end_ms": 790
+        },
+        {
+          "word": "rơi",
+          "start_ms": 1300,
+          "end_ms": 1530
+        }
+      ],
+      "section_number": 1,
+      "is_section_start": true,
+      "direction": {
+        "must_show": [
+          "chìa khóa"
+        ],
+        "sync": {
+          "phrase": "rơi",
+          "event": "chìa chạm bàn",
+          "lead_ms": 80
+        }
+      },
+      "mood": "tense",
+      "visual_cue": "chìa chạm bàn"
+    },
+    {
+      "id": 6,
+      "start_ms": 2600,
+      "end_ms": 5200,
+      "narration": "Lan khựng lại.",
+      "words": [
+        {
+          "word": "Lan",
+          "start_ms": 270,
+          "end_ms": 450
+        },
+        {
+          "word": "khựng",
+          "start_ms": 670,
+          "end_ms": 850
+        },
+        {
+          "word": "lại",
+          "start_ms": 1180,
+          "end_ms": 1360
+        }
+      ],
+      "section_number": 1,
+      "visual_cue": "Lan khựng lại",
+      "direction": {
+        "role": "reaction",
+        "cause_beat": 14
+      },
+      "mood": "reflective"
+    },
+    {
+      "id": 81,
+      "start_ms": 5200,
+      "end_ms": 9200,
+      "narration": "Mẫu nặng 2 kg.",
+      "words": [
+        {
+          "word": "Mẫu",
+          "start_ms": 250,
+          "end_ms": 455
+        },
+        {
+          "word": "nặng",
+          "start_ms": 720,
+          "end_ms": 925
+        },
+        {
+          "word": "2",
+          "start_ms": 1160,
+          "end_ms": 1365
+        },
+        {
+          "word": "kg",
+          "start_ms": 1630,
+          "end_ms": 1835
+        }
+      ],
+      "section_number": 2,
+      "is_section_start": true,
+      "visual_cue": "cân mẫu",
+      "mood": "curious"
+    }
+  ],
+  "aspect_ratio": "16:9"
+}

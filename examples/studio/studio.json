@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "project_id": "studio-example-01",
+  "project_name": "studio-metadata",
+  "genre": "film_analysis",
+  "intent": "Gây tò mò rồi giải thích số đo cho người mới. Chỉ chuyển sang khoa học ở chương 2.",
+  "changes": [
+    {
+      "chapter": 2,
+      "genre": "science"
+    }
+  ],
+  "beats": [
+    {
+      "beat": 14,
+      "sentence": "Chìa khóa rơi.",
+      "proposition": "chìa chạm bàn",
+      "action": "chìa chạm bàn",
+      "objects": [
+        "chìa khóa"
+      ],
+      "sound_events": [
+        "chìa chạm bàn"
+      ],
+      "music_moods": [
+        "tense"
+      ]
+    },
+    {
+      "beat": 6,
+      "sentence": "Lan khựng lại.",
+      "proposition": "Lan khựng lại",
+      "required_performance": "ngừng tay rồi nhìn xuống",
+      "silence": true
+    },
+    {
+      "beat": 81,
+      "sentence": "Mẫu nặng 2 kg.",
+      "proposition": "cân mẫu",
+      "claims": [
+        "weight"
+      ],
+      "graphic": {
+        "template": "statistic",
+        "claim": "weight",
+        "citation": 0
+      }
+    }
+  ],
+  "max_queries": 20,
+  "voice": {
+    "source": {
+      "uri": "media/narration.wav",
+      "origin": "Fixture narration.wav",
+      "rights": {
+        "status": "owned",
+        "basis": "Metadata-only example",
+        "attribution": "Fictional example"
+      }
+    },
+    "duration_ms": 9200
+  },
+  "sources": {
+    "story": {
+      "uri": "media/story.mp4",
+      "origin": "Fixture story.mp4",
+      "rights": {
+        "status": "owned",
+        "basis": "Metadata-only example",
+        "attribution": "Fictional example"
+      }
+    }
+  },
+  "observations": [
+    {
+      "beat": 6,
+      "atom": "reaction",
+      "source": "story",
+      "proposition": "Lan khựng lại",
+      "start_ms": 52800,
+      "end_ms": 55600,
+      "method": "editor",
+      "confidence": 1.0,
+      "note": "Fictional observation for the JSON contract",
+      "performance": "ngừng tay rồi nhìn xuống",
+      "framing": 0.9
+    }
+  ],
+  "claims": {
+    "weight": {
+      "text": "Mẫu nặng 2 kg.",
+      "entities": [
+        "mẫu thử"
+      ],
+      "measurement": {
+        "value": 2,
+        "unit": "kg"
+      },
+      "citations": [
+        {
+          "url": "https://lab.example.invalid/record",
+          "publisher": "Fictional lab",
+          "locator": "Record 02",
+          "excerpt": "Mẫu thử nặng 2000 g.",
+          "measurement": {
+            "value": 2000,
+            "unit": "g"
+          },
+          "verdict": "supports",
+          "primary": true
+        }
+      ]
+    }
+  },
+  "effects": [
+    {
+      "source": {
+        "uri": "media/metal.wav",
+        "origin": "Fixture metal.wav",
+        "rights": {
+          "status": "owned",
+          "basis": "Metadata-only example",
+          "attribution": "Fictional example"
+        }
+      },
+      "event": "chìa chạm bàn",
+      "onset_ms": 35,
+      "duration_ms": 380,
+      "peak_db": -8,
+      "confidence": 0.96
+    }
+  ],
+  "music": [
+    {
+      "source": {
+        "uri": "media/score.wav",
+        "origin": "Fixture score.wav",
+        "rights": {
+          "status": "owned",
+          "basis": "Metadata-only example",
+          "attribution": "Fictional example"
+        }
+      },
+      "instrumental": true,
+      "measured_lufs": -19,
+      "peak_db": -2,
+      "map": {
+        "path": "media/score.wav",
+        "mood": "tense",
+        "duration_ms": 10000,
+        "energy_curve": [
+          0.61,
+          0.63,
+          0.59,
+          0.25,
+          0.18,
+          0.32,
+          0.4,
+          0.45,
+          0.4,
+          0.44
+        ],
+        "energy_step_ms": 1000,
+        "downbeats_ms": [
+          1220,
+          5120
+        ],
+        "hard_stops": [
+          {
+            "start_ms": 6500,
+            "end_ms": 7000
+          }
+        ],
+        "energy_phases": [
+          {
+            "start_ms": 0,
+            "end_ms": 10000,
+            "level": "rolling",
+            "target_shot_ms": [
+              1600,
+              5000
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

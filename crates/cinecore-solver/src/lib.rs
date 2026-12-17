@@ -1106,6 +1106,7 @@ pub fn solve_sequence(
     }
 
     Ok(SolvedTimeline {
+        studio: None,
         premixed: bp.premixed,
         timeline_mode: bp.timeline_mode,
         breather_blocks: bp.breather_blocks.clone(),

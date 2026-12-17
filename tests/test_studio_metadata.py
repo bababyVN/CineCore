@@ -1,0 +1,168 @@
+"""Pure metadata and mocked provider tests. No decoding, downloads, audio or model inference."""
+
+import json
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from workers import model_policy as policy
+from workers import studio_research as research
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "examples" / "studio"
+
+
+def test_incremental_index_and_passages(tmp_path):
+    db = tmp_path / "Tư liệu.sqlite"
+    source = FIXTURE / "catalog.jsonl"
+    assert research.create_catalog(source, db)["added"] == 5
+    assert research.create_catalog(source, db)["unchanged"] == 5
+    jobs = [
+        {"beat": i, "kind": k, "text": q}
+        for i, (k, q) in enumerate(
+            [
+                ("article", "Mẫu thử nặng 2 kg"),
+                ("video", "chìa chạm bàn"),
+                ("music", "tense instrumental"),
+                ("sfx", "chìa chạm bàn field recording"),
+                ("graphic", "Minh họa cân mẫu"),
+                ("video", "ngoại ô Tokyo"),
+            ]
+        )
+    ]
+    with mock.patch("http.client.HTTPSConnection", side_effect=AssertionError):
+        r = research.discover(jobs, catalog=db)
+    assert [len(i["candidates"]) for i in r["results"]] == [1, 1, 1, 1, 1, 0]
+    assert r["requests"] == r["auto_approved"] == 0
+    assert r["unique_urls"] == 5
+    p = r["results"][0]["candidates"][0]
+    assert p["passage"]["excerpt"].strip() == "Mẫu thử nặng 2000 g."
+    assert p["verdict"] == p["passage"]["verdict"] == "unchecked"
+    assert p["rights"]["status"] == "unknown"
+    assert r["results"][1]["candidates"][0]["needs_trim_review"]
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(
+        json.dumps({"kind": "video", "url": "https://example.org/1", "title": "Tokyo"})
+        + "\n{",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="line 2"):
+        research.create_catalog(bad, db)
+    assert research.create_catalog(source, db)["total"] == 5
+    with pytest.raises(ValueError):
+        research.discover(jobs)
+    assert research.discover(jobs, catalog=db, batch=2)["next_offset"] == 2
+
+
+def test_fair_request_limit_and_no_automatic_rights():
+    def responses(host, route, params):
+        calls.append((host, route))
+        if host == "commons.wikimedia.org":
+            return {
+                "query": {
+                    "pages": [
+                        {
+                            "title": "key hits table",
+                            "fullurl": "https://example.org/1?utm_source=test",
+                            "imageinfo": [
+                                {
+                                    "mediatype": "VIDEO",
+                                    "extmetadata": {
+                                        "LicenseShortName": {"value": "CC0"}
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "title": "key hits table",
+                            "fullurl": "https://example.org/photo",
+                            "imageinfo": [{"mediatype": "BITMAP"}],
+                        },
+                    ]
+                }
+            }
+        if host == "api.openverse.org":
+            return {
+                "results": [
+                    {
+                        "title": "piano",
+                        "foreign_landing_url": "https://example.org/piano",
+                        "license": "cc0",
+                        "mature": False,
+                    }
+                ]
+            }
+        raise AssertionError(host)
+
+    calls = []
+    jobs = [
+        {"beat": i, "text": q, "kind": k}
+        for i, (k, q) in enumerate(
+            [
+                ("video", "key hits table"),
+                ("video", "key hits table"),
+                ("music", "piano"),
+            ]
+        )
+    ]
+    result = research.discover(
+        jobs, online=True, fetch=responses, pause=lambda _: None, max_requests=2
+    )
+    assert len(calls) == result["requests"] == 2
+    assert result["deferred_requests"] == 3
+    assert all(len(j["candidates"]) == 1 for j in result["results"])
+    assert result["unique_urls"] == 2
+    assert result["results"][0]["candidates"][0]["url"] == "https://example.org/1"
+    assert all(
+        j["candidates"][0]["rights"]["status"] == "unknown" for j in result["results"]
+    )
+
+
+def test_provider_failure_does_not_become_approval():
+    failures = mock.Mock(side_effect=RuntimeError("HTTP 429"))
+    jobs = [
+        {"beat": 3, "text": "x", "kind": "article"},
+        {"beat": 12, "text": "y", "kind": "article"},
+    ]
+    data = research.discover(jobs, online=True, fetch=failures, pause=lambda _: None)
+    assert data["requests"] == 3 and len(data["provider_errors"]) == 3
+    assert all(not item["candidates"] for item in data["results"])
+    with pytest.raises(ValueError):
+        research.discover(jobs, online=True, language="en/evil", fetch=failures)
+    assert failures.call_count == 3
+    for unsafe in (
+        "file:///tmp",
+        "javascript:alert()",
+        "https://name:secret@example.org/x",
+    ):
+        with pytest.raises(ValueError):
+            research.public_url(unsafe)
+
+
+def test_model_selection_never_inherits_cloud_permission(monkeypatch):
+    monkeypatch.delenv("CINECORE_ALLOW_CLOUD_AI", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    with pytest.raises(ValueError, match="disabled"):
+        policy.remote_model("openai", "configured")
+    monkeypatch.setenv("CINECORE_ALLOW_CLOUD_AI", "1")
+    with pytest.raises(ValueError, match="explicit"):
+        policy.remote_model("openai", None)
+    assert policy.remote_model("auto", None) == ""
+    with mock.patch.object(policy, "local_api") as api:
+        for name in ("bad:cloud", "https://example.org/bad", "../model"):
+            with pytest.raises(ValueError):
+                policy.installed_model(name)
+        api.assert_not_called()
+        api.side_effect = [
+            {"models": [{"model": "x:latest"}]},
+            {"remote_host": "elsewhere"},
+        ]
+        with pytest.raises(ValueError, match="Remote"):
+            policy.installed_model("x")
+        api.side_effect = [
+            {"models": [{"model": "x:latest"}]},
+            {"capabilities": ["completion"]},
+        ]
+        with pytest.raises(ValueError, match="image input"):
+            policy.installed_model("x", vision=True)

@@ -1,0 +1,16 @@
+[package]
+name = "cinecore-studio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+sha2 = "0.10"
+cinecore-ir = { path = "../cinecore-ir" }
+cinecore-hunter = { path = "../cinecore-hunter" }
+cinecore-solver = { path = "../cinecore-solver" }
+cinecore-critic = { path = "../cinecore-critic" }
+cinecore-audio = { path = "../cinecore-audio" }

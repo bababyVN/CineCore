@@ -8,6 +8,8 @@ name = "cinecore"
 path = "src/main.rs"
 
 [dependencies]
+uuid.workspace = true
+cinecore-studio = { path = "../cinecore-studio" }
 anyhow = { workspace = true }
 cinecore-audio = { path = "../cinecore-audio" }
 cinecore-critic = { path = "../cinecore-critic" }

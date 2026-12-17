@@ -1,0 +1,103 @@
+{
+  "topic": "fictional metadata",
+  "model_id": "none",
+  "atoms": [
+    {
+      "atom_id": "headline-only",
+      "source_id": "generic",
+      "source_title": "generic",
+      "uri": "media/generic.mp4",
+      "source_origin_ms": 45000,
+      "kind": "video",
+      "phase": "now",
+      "start_ms": 0,
+      "end_ms": 9000,
+      "width": 1920,
+      "height": 1080,
+      "scene_id": "table",
+      "clean": true,
+      "scene_card": {
+        "literal_action": "chìa chạm bàn",
+        "aesthetic_score": 10,
+        "vlm_verified_clean": true
+      },
+      "transcript": "Lan khựng lại."
+    },
+    {
+      "atom_id": "key",
+      "source_id": "story",
+      "source_title": "story",
+      "uri": "media/story.mp4",
+      "source_origin_ms": 45000,
+      "kind": "video",
+      "phase": "now",
+      "start_ms": 3000,
+      "end_ms": 7300,
+      "width": 1920,
+      "height": 1080,
+      "scene_id": "table",
+      "clean": true,
+      "observations": [
+        {
+          "label": "chìa khóa",
+          "source": "editor"
+        },
+        {
+          "label": "chìa chạm bàn",
+          "at_ms": 1800,
+          "source": "editor"
+        }
+      ]
+    },
+    {
+      "atom_id": "reaction",
+      "source_id": "story",
+      "source_title": "story",
+      "uri": "media/story.mp4",
+      "source_origin_ms": 45000,
+      "kind": "video",
+      "phase": "now",
+      "start_ms": 7500,
+      "end_ms": 10900,
+      "width": 1920,
+      "height": 1080,
+      "scene_id": "table",
+      "clean": true,
+      "story_samples": [
+        {
+          "at_ms": 350,
+          "expression": "still",
+          "composition": "portrait_closeup",
+          "tone": "calm_reflective",
+          "margin": 0.034,
+          "similarity": 0.155
+        },
+        {
+          "at_ms": 600,
+          "expression": "still",
+          "composition": "portrait_closeup",
+          "tone": "calm_reflective",
+          "margin": 0.034,
+          "similarity": 0.155
+        },
+        {
+          "at_ms": 900,
+          "expression": "downcast",
+          "composition": "portrait_closeup",
+          "tone": "calm_reflective",
+          "margin": 0.034,
+          "similarity": 0.155
+        },
+        {
+          "at_ms": 1300,
+          "expression": "downcast",
+          "composition": "portrait_closeup",
+          "tone": "calm_reflective",
+          "margin": 0.034,
+          "similarity": 0.155
+        }
+      ],
+      "shot_size": "CU"
+    }
+  ]
+}

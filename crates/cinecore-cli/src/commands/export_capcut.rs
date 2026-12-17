@@ -61,7 +61,10 @@ pub(super) fn run(args: Options) -> Result<()> {
         kinetic_captions,
         master_look,
     } = args;
+    cinecore_studio::guard_legacy(&solved)?;
+
     let tl = SolvedTimeline::load(&solved)?;
+    anyhow::ensure!(tl.studio.is_none(),"Use studio-export for this timeline");
     let vs = VaultStore::load(&vault)?;
     let spec = resolve_cartridge_or_plugin(cartridge, plugin, &plugins_dir)?;
     let sp = match sound_plan {

@@ -10,10 +10,11 @@ members = [
     "crates/cinecore-solver",
     "crates/cinecore-export",
     "crates/cinecore-cli",
+    "crates/cinecore-studio",
 ]
 
 [workspace.package]
-version = "0.8.2"
+version = "0.9.0"
 edition = "2021"
 
 [workspace.dependencies]

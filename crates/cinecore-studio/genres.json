@@ -1,0 +1,202 @@
+{
+  "cinema_tribute": {
+    "pacing_ms": [
+      900,
+      6800
+    ],
+    "sources_per_claim": 0,
+    "preferred_roles": [
+      "dialogue",
+      "reaction",
+      "action"
+    ],
+    "music_gain": 0.21,
+    "fx_gap_ms": 4600,
+    "reaction_hold_ms": 700,
+    "dissolve_ms": 390,
+    "allow_contrast": true,
+    "allow_graphics": false,
+    "allow_photos": false,
+    "max_source_ms": 12000
+  },
+  "film_analysis": {
+    "pacing_ms": [
+      1300,
+      6500
+    ],
+    "sources_per_claim": 0,
+    "preferred_roles": [
+      "detail",
+      "dialogue",
+      "reaction"
+    ],
+    "music_gain": 0.095,
+    "fx_gap_ms": 6500,
+    "reaction_hold_ms": 500,
+    "dissolve_ms": 160,
+    "allow_contrast": true,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 12500
+  },
+  "documentary": {
+    "pacing_ms": [
+      1900,
+      8200
+    ],
+    "sources_per_claim": 1,
+    "preferred_roles": [
+      "establishing",
+      "evidence",
+      "detail"
+    ],
+    "music_gain": 0.11,
+    "fx_gap_ms": 6800,
+    "reaction_hold_ms": 700,
+    "dissolve_ms": 320,
+    "allow_contrast": false,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 14000
+  },
+  "investigation": {
+    "pacing_ms": [
+      1800,
+      7000
+    ],
+    "sources_per_claim": 2,
+    "preferred_roles": [
+      "evidence",
+      "detail",
+      "dialogue"
+    ],
+    "music_gain": 0.075,
+    "fx_gap_ms": 12000,
+    "reaction_hold_ms": 600,
+    "dissolve_ms": 0,
+    "allow_contrast": false,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 11500
+  },
+  "science": {
+    "pacing_ms": [
+      2300,
+      9000
+    ],
+    "sources_per_claim": 1,
+    "preferred_roles": [
+      "detail",
+      "action",
+      "graphic"
+    ],
+    "music_gain": 0.085,
+    "fx_gap_ms": 6500,
+    "reaction_hold_ms": 500,
+    "dissolve_ms": 0,
+    "allow_contrast": false,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 16000
+  },
+  "history": {
+    "pacing_ms": [
+      2300,
+      9000
+    ],
+    "sources_per_claim": 1,
+    "preferred_roles": [
+      "evidence",
+      "establishing",
+      "graphic"
+    ],
+    "music_gain": 0.115,
+    "fx_gap_ms": 9000,
+    "reaction_hold_ms": 720,
+    "dissolve_ms": 420,
+    "allow_contrast": false,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 17500
+  },
+  "biography": {
+    "pacing_ms": [
+      1800,
+      8400
+    ],
+    "sources_per_claim": 1,
+    "preferred_roles": [
+      "reaction",
+      "dialogue",
+      "detail"
+    ],
+    "music_gain": 0.12,
+    "fx_gap_ms": 8500,
+    "reaction_hold_ms": 820,
+    "dissolve_ms": 350,
+    "allow_contrast": false,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 18000
+  },
+  "explainer": {
+    "pacing_ms": [
+      1200,
+      6300
+    ],
+    "sources_per_claim": 1,
+    "preferred_roles": [
+      "detail",
+      "graphic",
+      "action"
+    ],
+    "music_gain": 0.095,
+    "fx_gap_ms": 4700,
+    "reaction_hold_ms": 400,
+    "dissolve_ms": 90,
+    "allow_contrast": false,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 11500
+  },
+  "comedy": {
+    "pacing_ms": [
+      420,
+      5100
+    ],
+    "sources_per_claim": 0,
+    "preferred_roles": [
+      "reaction",
+      "pause",
+      "action"
+    ],
+    "music_gain": 0.14,
+    "fx_gap_ms": 1800,
+    "reaction_hold_ms": 540,
+    "dissolve_ms": 0,
+    "allow_contrast": true,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 9800
+  },
+  "film_recap": {
+    "pacing_ms": [
+      950,
+      4900
+    ],
+    "sources_per_claim": 0,
+    "preferred_roles": [
+      "action",
+      "reaction",
+      "dialogue"
+    ],
+    "music_gain": 0.115,
+    "fx_gap_ms": 4600,
+    "reaction_hold_ms": 450,
+    "dissolve_ms": 0,
+    "allow_contrast": true,
+    "allow_graphics": true,
+    "allow_photos": true,
+    "max_source_ms": 10500
+  }
+}

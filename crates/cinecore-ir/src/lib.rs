@@ -710,8 +710,18 @@ impl SolvedNode {
     }
 }
 
+/// A plan is not a release ticket. Re-read project decisions at export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StudioBinding {
+    pub project_id: String,
+    pub revision: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SolvedTimeline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio: Option<StudioBinding>,
     /// A1 is the final program mix. Never add synthetic sounds to it.
     #[serde(default)]
     pub premixed: bool,
@@ -947,6 +957,7 @@ impl StylePluginSpec {
 }
 
 pub fn load_style_plugin(plugins_dir: &Path, name: &str) -> Result<(StylePluginSpec, CartridgeSpec, String)> {
+    let plugins_dir=bundled_plugins(plugins_dir);
     let pdir = plugins_dir.join(name);
     let spec = StylePluginSpec::load(&pdir.join("plugin.toml"))?;
     let cpath = pdir.join(&spec.cartridge_path);
@@ -960,7 +971,12 @@ pub fn load_style_plugin(plugins_dir: &Path, name: &str) -> Result<(StylePluginS
     Ok((spec, cartridge, rules))
 }
 
+fn bundled_plugins(dir:&Path)->std::path::PathBuf {
+    if dir==Path::new("plugins") && !dir.is_dir(){install_root().join(dir)}else{dir.to_path_buf()}
+}
+
 pub fn list_style_plugins(plugins_dir: &Path) -> Result<Vec<StylePluginSpec>> {
+    let plugins_dir = bundled_plugins(plugins_dir);
     let mut out = Vec::new();
     if !plugins_dir.is_dir() {
         return Ok(out);
@@ -1167,8 +1183,29 @@ default_story_lock = true
 }
 
 /// Resolve the project interpreter before falling back to the process PATH.
+/// Resolve bundled resources from an installed bin/ or a Cargo target/ tree.
+/// User-supplied project and output paths keep their original working directory.
+pub fn install_root() -> std::path::PathBuf {
+    if let Some(dir)=std::env::var_os("CINECORE_HOME").filter(|v|!v.is_empty()){
+        return dir.into();
+    }
+    if let Ok(exe)=std::env::current_exe() {
+        for dir in exe.ancestors().skip(1).take(5) {
+            if dir.join("workers/deep_analyze.py").is_file() && dir.join("mcp/cinecore-mcp.mjs").is_file() {
+                return dir.to_path_buf();
+            }
+        }
+    }
+    ".".into()
+}
+
+pub fn workers_dir() -> std::path::PathBuf {
+    std::env::var_os("CINECORE_WORKERS_DIR").filter(|x|!x.is_empty())
+        .map(Into::into).unwrap_or_else(||install_root().join("workers"))
+}
+
 pub fn default_python() -> std::path::PathBuf {
-    let local = Path::new(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
+    let local = install_root().join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
     if local.is_file() { local.to_path_buf() }
     else { std::path::PathBuf::from(if cfg!(windows) { "python" } else { "python3" }) }
 }

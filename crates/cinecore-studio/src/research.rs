@@ -1,0 +1,516 @@
+//! Factual evidence is independent of the picture and of rights to reproduce an excerpt.
+use crate::model::*;
+use cinecore_hunter::{smart_seek::Selection, EntityQuery};
+use cinecore_ir::{DirectorBlueprint, StoryNode};
+use regex::Regex;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::LazyLock;
+
+fn canonical(m: &Measurement) -> (String, f64) {
+    // Keep binary/decimal and bit/byte distinctions. Never case-fold SI units.
+    let unit = m.unit.trim();
+    let (kind, factor) = match unit {
+        "B" | "byte" | "bytes" => ("B", 1.),
+        "KB" | "kB" => ("B", 1e3),
+        "MB" => ("B", 1e6),
+        "GB" => ("B", 1e9),
+        "KiB" => ("B", 1024.),
+        "MiB" => ("B", 1048576.),
+        "GiB" => ("B", 1073741824.),
+        "b" | "bit" | "bits" => ("B", 0.125),
+        "kb" | "Kb" => ("B", 125.),
+        "Mb" => ("B", 125000.),
+        "Gb" => ("B", 125000000.),
+        "t" | "tấn" => ("g", 1e6),
+        "mg" => ("g", 0.001),
+        "µg" => ("g", 1e-6),
+        "mL" | "ml" => ("L", 0.001),
+        "l" | "lít" => ("L", 1.),
+        "giây" => ("s", 1.),
+        "phút" => ("s", 60.),
+        "giờ" => ("s", 3600.),
+        "km/h" => ("m/s", 1. / 3.6),
+        "kW" => ("W", 1000.),
+        "MW" => ("W", 1e6),
+        "m" => ("m", 1.),
+        "km" => ("m", 1000.),
+        "cm" => ("m", 0.01),
+        "mm" => ("m", 0.001),
+        "g" => ("g", 1.),
+        "kg" => ("g", 1000.),
+        "ms" => ("s", 0.001),
+        "min" => ("s", 60.),
+        "h" => ("s", 3600.),
+        other => (other, 1.),
+    };
+    (kind.into(), factor * m.value)
+}
+fn agrees(a: &Measurement, b: &Measurement) -> bool {
+    let (u, x) = canonical(a);
+    let (v, y) = canonical(b);
+    !u.is_empty()
+        && u == v
+        && x.is_finite()
+        && y.is_finite()
+        && (x - y).abs() <= 1e-8 * x.abs().max(y.abs()).max(1.)
+}
+
+fn numeric_text(text: &str) -> Vec<Measurement> {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?u)([-+]?[0-9]+(?:[.,][0-9]+)?)\s*(KiB|MiB|GiB|kB|KB|MB|GB|Kb|Mb|Gb|kb|B|b|bits?|bytes?|km/h|m/s|km|cm|mm|m|kg|mg|µg|g|tấn|t|ms|min|s|h|giây|phút|giờ|mL|ml|L|lít|l|MW|kW|W|°C|°F|%)(?:[^\p{L}\p{N}_]|$)").unwrap()
+    });
+    NUMBER
+        .captures_iter(text)
+        .filter_map(|c| {
+            Some(Measurement {
+                value: c[1].replace(',', ".").parse().ok()?,
+                unit: c[2].into(),
+            })
+        })
+        .collect()
+}
+
+fn origin(c: &Citation) -> Option<(String, String)> {
+    let url = c.url.trim();
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) || url.contains('\\') {
+        return None;
+    }
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?
+        .split(['/', '?', '#'])
+        .next()?
+        .trim_end_matches('.')
+        .trim_start_matches("www.")
+        .to_lowercase();
+    if host.is_empty()
+        || !host.contains('.')
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label.chars().all(|x| x.is_alphanumeric() || x == '-')
+        })
+        || c.publisher.trim().is_empty()
+        || c.locator.trim().is_empty()
+        || c.excerpt.trim().is_empty()
+    {
+        return None;
+    }
+    let publisher = if c.original_publisher.trim().is_empty() {
+        &c.publisher
+    } else {
+        &c.original_publisher
+    };
+    Some((host, publisher.trim().to_lowercase()))
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct ClaimReview {
+    pub independent: usize,
+    pub primary: bool,
+    pub citations: Vec<String>,
+    pub causes: Vec<String>,
+    pub issues: Vec<String>,
+}
+
+pub fn inspect_claims(brief: &StudioBrief) -> BTreeMap<String, ClaimReview> {
+    let mut out = BTreeMap::new();
+    for (key, c) in &brief.claims {
+        let mut row = ClaimReview {
+            causes: c.causes.clone(),
+            ..Default::default()
+        };
+        let mut hosts = HashSet::new();
+        let mut publishers = HashSet::new();
+        if key.trim().is_empty() || c.text.trim().is_empty() {
+            row.issues.push("empty_claim".into());
+        }
+        let mut supported_causes = BTreeSet::new();
+        let quantities = numeric_text(&c.text);
+        if !quantities.is_empty() && c.measurement.is_none() {
+            row.issues.push("declare_measurement".into());
+        }
+        if let Some(m) = &c.measurement {
+            if m.unit.trim().is_empty()
+                || !m.value.is_finite()
+                || (!quantities.is_empty() && !quantities.iter().all(|x| agrees(x, m)))
+            {
+                row.issues.push("claim_value_conflict".into());
+            }
+        }
+        for proof in &c.citations {
+            if proof.verdict == Verdict::Contradicts {
+                row.issues.push("contradictory_source".into());
+                continue;
+            }
+            if proof.verdict != Verdict::Supports {
+                continue;
+            }
+            let Some((host, publisher)) = origin(proof) else {
+                row.issues.push("incomplete_citation".into());
+                continue;
+            };
+            if let Some(m) = &c.measurement {
+                let values = numeric_text(&proof.excerpt);
+                if !proof.measurement.as_ref().is_some_and(|v| agrees(m, v))
+                    || (!values.is_empty() && !values.iter().any(|q| agrees(m, q)))
+                {
+                    row.issues.push("source_value_or_unit_conflict".into());
+                    continue;
+                }
+            }
+            supported_causes.extend(proof.supports_causes.iter().cloned());
+            row.primary |= proof.primary;
+            if !hosts.contains(&host) && !publishers.contains(&publisher) {
+                hosts.insert(host);
+                publishers.insert(publisher);
+                row.citations.push(proof.url.clone());
+            }
+        }
+        for parent in &c.causes {
+            if !supported_causes.contains(parent) {
+                row.issues.push(format!("causal_link_not_cited:{parent}"));
+            }
+        }
+        row.independent = row.citations.len();
+        if row.independent == 0 {
+            row.issues.push("unsupported_claim".into());
+        }
+        row.issues.sort();
+        row.issues.dedup();
+        out.insert(key.clone(), row);
+    }
+    // Traverse only declared links. Chronology, semantic similarity or shared entities
+    // alone never turn one fact into evidence of another.
+    let direct = out.clone();
+    for (key, row) in &mut out {
+        let mut todo = row.causes.clone();
+        let mut visited = BTreeSet::new();
+        while let Some(parent) = todo.pop() {
+            if parent == *key {
+                row.issues.push("cyclic_cause".into());
+                break;
+            }
+            if !visited.insert(parent.clone()) {
+                continue;
+            }
+            if let Some(prev) = direct.get(&parent) {
+                if !prev.issues.is_empty() {
+                    row.issues.push(format!("unsupported_cause:{parent}"));
+                }
+                todo.extend(prev.causes.iter().cloned());
+            } else {
+                row.issues.push(format!("missing_cause:{parent}"));
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn factual_issues(
+    brief: &StudioBrief,
+    c: &EvidenceContract,
+    p: &GenreProfile,
+    graph: &BTreeMap<String, ClaimReview>,
+) -> Vec<String> {
+    let mut issues = Vec::new();
+    let sentence = c.sentence.trim();
+    if p.sources_per_claim > 0 && !sentence.is_empty() && c.claims.is_empty() {
+        issues.push("missing_claim".into());
+    }
+    for key in &c.claims {
+        if let Some(claim) = brief.claims.get(key) {
+            let literal = !sentence.is_empty() && sentence == claim.text.trim();
+            let reviewed = c.claim_bindings.get(key).is_some_and(|link| {
+                link.sentence == c.sentence
+                    && link.claim_text == claim.text
+                    && !link.reason.trim().is_empty()
+            });
+            if !literal && !reviewed {
+                issues.push(format!("confirm_claim_in_sentence:{key}"));
+            }
+        }
+    }
+    let mut stack = c.claims.clone();
+    let mut visited = BTreeSet::new();
+    while let Some(key) = stack.pop() {
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        match graph.get(&key) {
+            None => issues.push(format!("unknown_claim:{key}")),
+            Some(row) => {
+                issues.extend(row.issues.iter().map(|v| format!("{v}:{key}")));
+                if row.independent < p.sources_per_claim.max(1) {
+                    issues.push(format!("independent_sources_needed:{key}"));
+                }
+                stack.extend(row.causes.iter().cloned());
+            }
+        }
+    }
+    if !c.claims.is_empty() {
+        for m in numeric_text(sentence) {
+            if !c
+                .claims
+                .iter()
+                .filter_map(|id| brief.claims.get(id)?.measurement.as_ref())
+                .any(|v| agrees(v, &m))
+            {
+                issues.push(format!("uncited_script_value:{}{}", m.value, m.unit));
+            }
+        }
+    }
+    issues
+}
+
+/// Maps are drawn only from editor-provided points. Quoted text needs its own reproduction decision.
+pub(crate) fn graphic(brief: &StudioBrief, c: &EvidenceContract, n: &StoryNode) -> Option<Value> {
+    if brief.no_graphics
+        || !(400..=30000).contains(&n.duration_ms())
+        || n.direction.needs_observations()
+        || n.tier == cinecore_ir::BeatTier::Quote
+        || n.pinned_atom_id.is_some()
+        || !matches!(
+            n.direction.role,
+            cinecore_ir::ShotRole::Auto
+                | cinecore_ir::ShotRole::Graphic
+                | cinecore_ir::ShotRole::Evidence
+        )
+        || matches!(
+            n.media_mode,
+            cinecore_ir::MediaMode::Film
+                | cinecore_ir::MediaMode::Interview
+                | cinecore_ir::MediaMode::Photo
+        )
+        || n.required_phase.is_some()
+        || n.required_scope.is_some()
+        || n.required_source_id.is_some()
+        || n.required_scene_id.is_some()
+        || !n.required_characters.is_empty()
+        || !c.action.is_empty()
+        || !c.required_performance.is_empty()
+        || !c.objects.is_empty()
+        || n.direction.cause_beat.is_some()
+    {
+        return None;
+    }
+    let fallback;
+    let g = if let Some(g) = &c.graphic {
+        g
+    } else if c.allow_cited_card && c.claims.len() == 1 {
+        let id = c.claims.first()?;
+        let claim = brief.claims.get(id)?;
+        let i = claim.citations.iter().position(|p| {
+            p.verdict == Verdict::Supports
+                && origin(p).is_some()
+                && p.reproduction.as_ref().is_some_and(Rights::cleared)
+        })?;
+        fallback = Graphic::Quote {
+            claim: id.clone(),
+            citation: i,
+        };
+        &fallback
+    } else {
+        return None;
+    };
+    let (key, i) = match g {
+        Graphic::Quote { claim, citation }
+        | Graphic::Map {
+            claim, citation, ..
+        }
+        | Graphic::Statistic { claim, citation } => (claim, *citation),
+    };
+    if !c.claims.contains(key) {
+        return None;
+    }
+    let claim = brief.claims.get(key)?;
+    let cite = claim.citations.get(i)?;
+    if cite.verdict != Verdict::Supports || origin(cite).is_none() {
+        return None;
+    }
+    let credit = format!("{} · {}", cite.publisher, cite.locator);
+    let (template, data) = match g {
+        Graphic::Quote { .. } => {
+            if !cite.reproduction.as_ref().is_some_and(Rights::cleared)
+                || cite.excerpt.chars().count() > 280
+                || cite.excerpt.split_whitespace().count() as u64 * 240 > n.duration_ms()
+            {
+                return None;
+            }
+            (
+                "quote_card",
+                json!({"quote":cite.excerpt,"author":credit,"outlet":cite.url}),
+            )
+        }
+        Graphic::Statistic { .. } => {
+            let m = claim.measurement.as_ref()?;
+            if m.value < 0. || n.duration_ms() < 1500 {
+                return None;
+            }
+            (
+                "stat_bar",
+                json!({"title":claim.text,"source":credit,"unit":m.unit,"subtitle":claim.date,
+                "bars":[{"label":claim.entities.first().unwrap_or(&claim.text),"value":m.value,"accent":true}]}),
+            )
+        }
+        Graphic::Map { stops, .. } => {
+            if !(2..=6).contains(&stops.len())
+                || n.duration_ms() < stops.len() as u64 * 700
+                || stops.iter().any(|s| {
+                    s.name.trim().is_empty()
+                        || !(0.0..=100.).contains(&s.x)
+                        || !(0.0..=100.).contains(&s.y)
+                        || !cite.excerpt.to_lowercase().contains(&s.name.to_lowercase())
+                })
+            {
+                return None;
+            }
+            (
+                "map_route",
+                json!({"title":claim.text,"subtitle":claim.date,"eyebrow":"Sơ đồ minh họa","source":credit,
+                "stops":stops.iter().map(|s|json!({"label":s.name,"x":s.x,"y":s.y,"sub":""})).collect::<Vec<_>>()}),
+            )
+        }
+    };
+    Some(
+        json!({"beat_id":n.id,"start_ms":n.start_ms,"duration_ms":n.duration_ms(),"template":template,"data":data,"transparent":false,"fps":30}),
+    )
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Query {
+    pub beat: usize,
+    pub kind: &'static str,
+    pub text: String,
+    pub entities: Vec<String>,
+    pub scope: String,
+    pub phase: String,
+    pub selection: Selection,
+}
+
+pub fn discovery(
+    brief: &StudioBrief,
+    bp: &DirectorBlueprint,
+    missing: &BTreeSet<usize>,
+) -> Vec<Query> {
+    let mut groups = vec![];
+    for n in &bp.nodes {
+        let c = brief.beats.iter().find(|b| b.beat == n.id);
+        let facts: Vec<_> = c
+            .into_iter()
+            .flat_map(|v| v.claims.iter())
+            .filter_map(|k| brief.claims.get(k))
+            .collect();
+        let mut entities = n.required_characters.clone();
+        for fact in &facts {
+            entities.extend(fact.entities.clone());
+            entities.extend([fact.place.clone(), fact.date.clone()]);
+        }
+        entities.retain(|s| !s.trim().is_empty());
+        let mut unique = HashSet::new();
+        entities.retain(|item| unique.insert(item.to_lowercase()));
+        let context = entities.join(" ");
+        let mut rows = vec![];
+        let mut seen = BTreeSet::new();
+        let mut add = |kind, text: String| {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() || !seen.insert((kind, text.to_lowercase())) {
+                return;
+            }
+            rows.push(Query {
+                beat: n.id,
+                kind,
+                text,
+                entities: entities.clone(),
+                scope: n.required_scope.clone().unwrap_or_default(),
+                phase: n.required_phase.clone().unwrap_or_default(),
+                selection: Selection::from_node(n),
+            });
+        };
+        if missing.contains(&n.id) {
+            if n.pinned_atom_id.is_none()
+                && !brief
+                    .feedback
+                    .iter()
+                    .any(|f| f.beat == n.id && f.decision == Decision::Lock)
+                && c.is_none_or(|v| v.graphic.is_none())
+                && !n.channel.eq_ignore_ascii_case("gfx")
+                && n.required_source_id.is_none()
+                && n.required_scene_id.is_none()
+            {
+                let cue = c
+                    .map(|v| v.proposition.clone())
+                    .unwrap_or_else(|| n.effective_cue());
+                if let Some(c) = c {
+                    for q in &c.queries {
+                        add("video", q.clone())
+                    }
+                    if !c.objects.is_empty() || !c.action.is_empty() {
+                        add(
+                            "video",
+                            format!("{context} {} {}", c.objects.join(" "), c.action),
+                        );
+                    }
+                }
+                add("video", format!("{context} {cue}"));
+                if let Some(line) = n.requested_line() {
+                    add("video", format!("{context} \"{line}\""));
+                }
+                add("video", format!("{context} {cue} archive footage"));
+            }
+            for fact in facts {
+                add("article", format!("{context} {}", fact.text));
+            }
+            if let Some(c) = c.filter(|v| v.claims.is_empty()) {
+                add("article", c.sentence.clone());
+            }
+        }
+        if let Some(c) = c.filter(|v| !v.silence && !bp.premixed) {
+            if !brief.no_music {
+                for s in &c.music_moods {
+                    add("music", format!("{s} instrumental"));
+                }
+            }
+            if !brief.no_effects {
+                for s in &c.sound_events {
+                    add("sfx", format!("{s} field recording"));
+                }
+            }
+        }
+        groups.push(rows);
+    }
+    // Fair pagination. A hard opening beat cannot consume the whole discovery budget.
+    let mut out = vec![];
+    for depth in 0..groups.iter().map(Vec::len).max().unwrap_or_default() {
+        for rows in &groups {
+            if out.len() >= brief.max_queries {
+                return out;
+            }
+            if let Some(q) = rows.get(depth) {
+                out.push(q.clone())
+            }
+        }
+    }
+    out
+}
+pub fn hunt_queries(jobs: &[Query]) -> Vec<EntityQuery> {
+    jobs.iter()
+        .filter(|q| q.kind == "video")
+        .map(|q| EntityQuery {
+            query: q.text.clone(),
+            visual_query: q.text.clone(),
+            native_query: q.text.clone(),
+            entity_query: q.entities.join(" "),
+            scope: q.scope.clone(),
+            phase: q.phase.clone(),
+            desired_kind: "video".into(),
+            beat_ids: vec![q.beat],
+            selection: q.selection.clone(),
+            ..Default::default()
+        })
+        .collect()
+}

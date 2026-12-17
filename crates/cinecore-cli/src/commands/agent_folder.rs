@@ -160,7 +160,7 @@ pub(super) fn create(
     put(dir, "queue.json", &serde_json::to_vec(&queue)?)?;
     let summary = json!({"status":plan.status,"stage":plan.stage,"beats":plan.beats.len(),"blocked":plan.blocked_beats.len(),"review":plan.review_beats.len(),
         "global_issue_count":plan.blocking_issues.len(),"queries_planned":queries.len(),"cue_sheets":cues,
-        "account_quota":{"target_percent":5,"meter":"unavailable","cloud_model_calls_allowed":0},
+        "account_quota":{"policy":"local_first_review_by_value","meter":"unavailable","cloud_model_calls_allowed":0},
         "first":queue.iter().filter(|x|x.0<3).take(5).collect::<Vec<_>>(),"entry":dir.join("START.md")});
     put(
         dir,

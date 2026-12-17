@@ -7,6 +7,11 @@ with deterministic local critique-to-patch generation as fallback.
 
 from __future__ import annotations
 
+if __package__:
+    from .model_policy import remote_model
+else:
+    from model_policy import remote_model
+
 import argparse
 import base64
 import re
@@ -315,14 +320,12 @@ def main() -> int:
     ap.add_argument("--targeted", action="store_true")
     ap.add_argument("--model")
     args = ap.parse_args()
+    args.model = remote_model(args.backend, args.model)
     if args.backend == "ollama":
         args.targeted = True
         args.model = args.model or "qwen2.5vl:3b"
-    elif args.backend == "openai":
+    elif args.backend in ("gemini", "openai"):
         args.targeted = True
-        args.model = args.model or "gpt-6.3-astra"
-    elif not args.model:
-        args.model = "gemini-2.5-flash"
 
     solved = json.loads(Path(args.solved).read_text(encoding="utf-8-sig"))
     audit = json.loads(Path(args.audit).read_text(encoding="utf-8-sig"))
@@ -330,13 +333,6 @@ def main() -> int:
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    use_gemini = args.backend == "gemini" or (args.backend == "auto" and bool(api_key))
-    use_openai_auto = args.backend == "auto" and not api_key and bool(openai_key) and not args.targeted
-    if use_openai_auto:
-        args.targeted = True
-        if args.model == "gemini-2.5-flash":
-            args.model = "gpt-6.3-astra"
-
     used_mode = "local"
     patches: list[dict] = []
     if args.targeted:
@@ -351,17 +347,11 @@ def main() -> int:
             reel = build_reel(video_p, windows, Path(args.out_patches).parent)
             patches = _run_gemini_video_critic(reel, selected, audit, args.model, api_key)
             used_mode = "targeted:gemini"
-        elif args.backend == "openai" or use_openai_auto:
+        elif args.backend == "openai":
             if not openai_key:
                 raise ValueError("Missing OPENAI_API_KEY")
-            try:
-                patches = _run_openai_video_critic(selected, windows, audit, args.model, openai_key)
-                used_mode = f"targeted:openai:{args.model}"
-            except Exception as exc:
-                if args.backend == "openai":
-                    raise
-                print(f"WATCH_CRITIC WARN: OpenAI critic failed ({exc}), retaining local checks")
-                used_mode = "targeted:local_fallback"
+            patches = _run_openai_video_critic(selected, windows, audit, args.model, openai_key)
+            used_mode = f"targeted:openai:{args.model}"
         elif args.backend == "ollama":
             try:
                 if __package__:
@@ -373,14 +363,6 @@ def main() -> int:
             except Exception as exc:
                 print(f"WATCH_CRITIC WARN: Ollama unavailable ({exc}), retaining local checks")
                 used_mode = "targeted:local_fallback"
-    elif use_gemini and api_key and video_p.is_file():
-        try:
-            patches = _run_gemini_video_critic(video_p, solved, audit, args.model, api_key)
-            used_mode = f"gemini:{args.model}"
-        except Exception as exc:
-            print(f"WATCH_CRITIC WARN: Gemini screening failed ({exc}), falling back to local")
-            patches = _run_local_critic(solved, audit)
-            used_mode = "local_fallback"
     else:
         patches = _run_local_critic(solved, audit)
 

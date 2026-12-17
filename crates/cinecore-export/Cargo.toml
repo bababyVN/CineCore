@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+cinecore-studio = { path = "../cinecore-studio" }
 anyhow = { workspace = true }
 cinecore-audio = { path = "../cinecore-audio" }
 cinecore-gfx = { path = "../cinecore-gfx" }

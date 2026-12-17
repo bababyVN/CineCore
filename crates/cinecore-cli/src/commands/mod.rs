@@ -70,6 +70,8 @@ mod critique;
 mod dialogue_montage;
 mod draft_preview;
 mod sync_check;
+mod studio;
+mod studio_workers;
 mod face_model;
 mod voice_f5;
 mod cut;
@@ -156,6 +158,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// List the built-in Studio genre policies as JSON.
+    StudioGenres,
+    /// Check installation paths and optional capabilities. No model loads, network or decoders.
+    Doctor,
+    /// Index local JSONL sources for later offline full-text retrieval.
+    StudioIndex(studio_workers::Index),
+    /// Query local catalogs or opt in to public metadata search for reviewed research jobs.
+    StudioDiscover(studio_workers::Discover),
+    /// Attach Studio to a blueprint or start from SRT, without reading media.
+    StudioInit(studio::Init),
+    /// Choose witnessed shots and licensed cues, then write a local agent folder. Metadata only.
+    StudioPlan(studio::Plan),
+    /// Recompute the Studio gate from current project metadata. Nonzero on REVIEW or BLOCK.
+    StudioCheck(studio::Check),
+    /// Recheck an approved plan, then build the editable CapCut draft, XML and OTIO.
+    StudioExport(studio::Export),
     /// Inspect the editorial constraints and recording clock using JSON only.
     EditPlan(edit_plan::Options),
     /// Synthesize local narration from text or timed SRT with F5-TTS and an authorized reference voice.
@@ -316,6 +334,14 @@ enum Commands {
 
 pub(crate) fn run() -> Result<()> {
     match Cli::parse().cmd {
+        Commands::StudioGenres => studio::profiles(),
+        Commands::Doctor => studio_workers::doctor(),
+        Commands::StudioIndex(args) => studio_workers::index(args),
+        Commands::StudioDiscover(args) => studio_workers::discover(args),
+        Commands::StudioInit(args) => studio::init(args),
+        Commands::StudioPlan(args) => studio::plan(args),
+        Commands::StudioCheck(args) => studio::check(args),
+        Commands::StudioExport(args) => studio::export(args),
         Commands::VoiceF5(args) => voice_f5::run(args),
         Commands::FaceModel(args) => face_model::run(args),
         Commands::DraftPreview(args) => draft_preview::run(args),

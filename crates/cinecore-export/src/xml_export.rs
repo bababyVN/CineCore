@@ -432,6 +432,11 @@ pub fn export_interchange_from_draft(
     xml: &Path,
     otio: &Path,
 ) -> Result<()> {
+    anyhow::ensure!(tl.studio.is_none(), "Studio interchange must use studio-export");
+    from_authorized_draft(tl,draft,xml,otio)
+}
+
+pub(super) fn from_authorized_draft(tl:&SolvedTimeline,draft:&Path,xml:&Path,otio:&Path)->Result<()> {
     let edit = Edit::from_draft(draft)?;
     edit.xml(tl, xml)?;
     edit.otio(tl, otio)
@@ -443,6 +448,7 @@ pub fn export_fcp7_xml(
     gfx_plan: Option<&MotionGfxPlan>,
     out_xml: &Path,
 ) -> Result<()> {
+    anyhow::ensure!(tl.studio.is_none(), "Studio interchange must use studio-export");
     Edit::from_solve(tl, vault, gfx_plan)?.xml(tl, out_xml)
 }
 
@@ -452,6 +458,7 @@ pub fn export_otio_json(
     gfx_plan: Option<&MotionGfxPlan>,
     out_otio: &Path,
 ) -> Result<()> {
+    anyhow::ensure!(tl.studio.is_none(), "Studio interchange must use studio-export");
     Edit::from_solve(tl, vault, gfx_plan)?.otio(tl, out_otio)
 }
 

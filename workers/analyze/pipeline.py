@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+if __package__ and "." in __package__:
+    from ..model_policy import remote_model
+else:
+    from model_policy import remote_model
+
 from PIL import Image
 from collections import defaultdict
 from pathlib import Path
@@ -717,6 +722,7 @@ def _sample_6frame_strip_b64(uri: str, start_ms: int, end_ms: int) -> str | None
 
 
 def _call_vision_vlm_json(backend: str, vlm_model: str, img_b64: str) -> dict | None:
+    vlm_model = remote_model(backend, vlm_model)
     prompt = (
         "Analyze this 6-frame chronological filmstrip from left to right. "
         "Return strict JSON only with keys: "
@@ -728,7 +734,7 @@ def _call_vision_vlm_json(backend: str, vlm_model: str, img_b64: str) -> dict | 
             key = os.environ.get("GEMINI_API_KEY", "").strip()
             if not key:
                 return None
-            mdl = vlm_model or "gemini-2.5-flash"
+            mdl = vlm_model
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"
             body = json.dumps({
                 "contents": [{
@@ -748,7 +754,7 @@ def _call_vision_vlm_json(backend: str, vlm_model: str, img_b64: str) -> dict | 
             key = os.environ.get("OPENAI_API_KEY", "").strip()
             if not key:
                 return None
-            mdl = vlm_model or "gpt-4o-mini"
+            mdl = vlm_model
             body = json.dumps({
                 "model": mdl,
                 "response_format": {"type": "json_object"},
@@ -789,12 +795,8 @@ def enrich_deep_mode(
 
     backend = (vlm_backend or "auto").strip().lower()
     if backend == "auto":
-        if os.environ.get("GEMINI_API_KEY", "").strip():
-            backend = "gemini"
-        elif os.environ.get("OPENAI_API_KEY", "").strip():
-            backend = "openai"
-        else:
-            backend = "none"
+        backend = "none"  # An inherited API key never authorizes an upload.
+    vlm_model = remote_model(backend, vlm_model)
 
     # 1. Batch in-RAM acoustic tagging per unique video source
     by_uri: dict[str, list[int]] = defaultdict(list)
@@ -885,8 +887,9 @@ def enrich_deep_mode(
                         if emo not in vibes:
                             vibes.insert(0, emo)
                         card["vibes"] = vibes[:3]
-                    card["vlm_verified_clean"] = True
-                    card["auto_inferred"] = False
+                    # A strip caption is a hypothesis, not verification of a specific trim.
+                    card["vlm_verified_clean"] = False
+                    card["auto_inferred"] = True
                     a["scene_card"] = card
                     vlm_enriched += 1
 

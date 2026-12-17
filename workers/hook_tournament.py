@@ -8,6 +8,11 @@
 """
 from __future__ import annotations
 
+if __package__:
+    from .model_policy import remote_model
+else:
+    from model_policy import remote_model
+
 import argparse
 import base64
 import copy
@@ -32,6 +37,7 @@ ABSTRACT_SUBTEXT_MAP = {
 
 
 def _call_llm_json(backend: str, model: str, prompt: str, image_path: Path | None = None) -> dict | None:
+    model = remote_model(backend, model)
     if backend == "openai":
         key = os.environ.get("OPENAI_API_KEY", "").strip()
         if not key:
@@ -42,7 +48,7 @@ def _call_llm_json(backend: str, model: str, prompt: str, image_path: Path | Non
             content.append({"type": "input_image", "image_url": f"data:image/jpeg;base64,{b64}"})
         req = urllib.request.Request(
             "https://api.openai.com/v1/responses",
-            data=json.dumps({"model": model or "gpt-6.3-astra", "input": [{"role": "user", "content": content}], "temperature": 0.2}).encode("utf-8"),
+            data=json.dumps({"model": model, "input": [{"role": "user", "content": content}], "temperature": 0.2}).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
         )
         with urllib.request.urlopen(req, timeout=90) as r:
@@ -56,7 +62,7 @@ def _call_llm_json(backend: str, model: str, prompt: str, image_path: Path | Non
         if image_path and image_path.is_file():
             b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
-        mdl = model or "gemini-2.5-flash"
+        mdl = model
         req = urllib.request.Request(
             f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}",
             data=json.dumps({"contents": [{"parts": parts}]}).encode("utf-8"),
@@ -203,6 +209,7 @@ def main() -> int:
     ap.add_argument("--backend", default="local", choices=["local", "ollama", "gemini", "openai"])
     ap.add_argument("--model", default="")
     args = ap.parse_args()
+    args.model = remote_model(args.backend, args.model)
 
     bp = json.loads(args.blueprint.read_text(encoding="utf-8-sig"))
     if args.mode == "polish-script":

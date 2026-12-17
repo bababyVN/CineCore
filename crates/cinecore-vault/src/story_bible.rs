@@ -1344,8 +1344,9 @@ pub fn enrich_story_bible(bible_path: &Path, vault_path: &Path, enrichment_path:
             if !meta.footage_type.is_empty() {
                 card.footage_type = meta.footage_type.clone();
             }
-            card.vlm_verified_clean = true;
-            card.auto_inferred = false;
+            // A scene-level summary does not verify every sub-shot.
+            card.vlm_verified_clean = false;
+            card.auto_inferred = true;
         }
     }
 

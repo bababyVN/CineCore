@@ -1,0 +1,5 @@
+{"kind":"video","title":"Chìa khóa chạm bàn","description":"Cận cảnh bàn tay đánh rơi chìa khóa. Bản ghi minh họa hư cấu.","publisher":"Studio mẫu","url":"https://archive.example.invalid/keys","license_hint":"check original record"}
+{"kind":"article","title":"Biên bản cân mẫu thử","text":"Phiếu đo trong ví dụ chỉ là dữ liệu hư cấu. Mẫu thử nặng 2000 g. Sai số nhỏ hơn 1 g.","url":"https://lab.example.invalid/record","publisher":"Fictional lab","locator":"Record 02"}
+{"kind":"music","title":"Tense piano instrumental","url":"https://music.example.invalid/track","publisher":"Example piano","description":"Tense instrumental with a stop and low dynamics."}
+{"kind":"sfx","title":"Chìa chạm bàn gỗ","url":"https://sound.example.invalid/table","publisher":"Example sound","description":"Field recording of a key hitting a table."}
+{"kind":"graphic","title":"Minh họa cân mẫu","url":"https://graphics.example.invalid/scale","publisher":"Example design","description":"Sơ đồ cân mẫu thử."}

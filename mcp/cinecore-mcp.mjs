@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { legacyEnabled, studioDispatch, studioTools } from "./studio.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -33,7 +34,7 @@ function resolvePythonBin() {
 const localAI = process.env.CINECORE_ALLOW_CLOUD_AI !== "1";
 function runProcess(bin, args) {
   return new Promise((resolve) => {
-    const env = { ...process.env, PYTHONUTF8: "1" };
+    const env = { CINECORE_HOME: REPO_ROOT, ...process.env, PYTHONUTF8: "1" };
     if (localAI) {
       for (const key of Object.keys(env)) {
         if (/^(OPENAI|GEMINI)_API_KEY$/i.test(key)) delete env[key];
@@ -43,8 +44,12 @@ function runProcess(bin, args) {
     const child = spawn(bin, args, { cwd: REPO_ROOT, env, windowsHide: true });
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (d) => { stdout += d.toString(); });
-    child.stderr.on("data", (d) => { stderr += d.toString(); });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      if (stdout.length < 8 * 1024 * 1024) stdout += d;
+    });
+    child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-16384); });
     child.on("error", (err) => {
       resolve({ code: -1, stdout, stderr: `${stderr}\nSpawn error: ${err.message}` });
     });
@@ -412,6 +417,8 @@ TOOLS.push({
 });
 
 async function handleToolCall(name, args) {
+  const response = await studioDispatch(name, args, runCinecore);
+  if (response) return response;
   const tempFiles = [];
   const cleanup = () => {
     for (const f of tempFiles) {
@@ -788,6 +795,10 @@ rl.on("line", async (line) => {
     return;
   }
 
+  if (!req || typeof req !== "object" || Array.isArray(req) || typeof req.method !== "string") {
+    send({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } });
+    return;
+  }
   const { id, method, params } = req;
   if (method === "notifications/initialized" || id === undefined) {
     return;
@@ -801,13 +812,13 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "cinecore-mcp", version: "0.8.2" },
+          serverInfo: { name: "cinecore-mcp", version: "0.9.0" },
         },
       });
     } else if (method === "ping") {
       send({ jsonrpc: "2.0", id, result: {} });
     } else if (method === "tools/list") {
-      send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+      send({ jsonrpc: "2.0", id, result: { tools: legacyEnabled ? [...studioTools, ...TOOLS] : studioTools } });
     } else if (method === "tools/call") {
       const result = await handleToolCall(params?.name, params?.arguments || {});
       send({ jsonrpc: "2.0", id, result });

@@ -126,8 +126,9 @@ pub(super) fn run(args: Options) -> Result<()> {
                     .collect(),
                 camera_movement: camera.unwrap_or_default(),
                 color_mood: color_mood.unwrap_or_default(),
-                aesthetic_score: aesthetic.unwrap_or(8.5),
-                vlm_verified_clean: true,
+                aesthetic_score: aesthetic.unwrap_or_default(),
+                vlm_verified_clean: false,
+                auto_inferred: true,
                 best_for_intents: parsed_intents,
                 ..Default::default()
             };
