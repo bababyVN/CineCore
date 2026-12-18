@@ -173,6 +173,8 @@ Showcase là bằng chứng về workflow đang chạy. Nó không phải cam k�
 - [Showcase demos](docs/demos/README.md)
 - [Kiểm toán nguồn Orbit](docs/showcase/orbit-audit.md)
 - [Ranh giới acceptance](docs/ACCEPTANCE.md)
+- [Prompt cài đặt cho người mới](docs/BEGINNER_INSTALL_PROMPT.vi.md)
+- [English installation prompt](docs/BEGINNER_INSTALL_PROMPT.md)
 
 ## Quyền và giấy phép
 

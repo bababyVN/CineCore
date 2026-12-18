@@ -173,6 +173,8 @@ The showcase is evidence of a working workflow. It is not a guarantee that every
 - [Showcase demos](docs/demos/README.md)
 - [Orbit source audit](docs/showcase/orbit-audit.md)
 - [Acceptance boundaries](docs/ACCEPTANCE.md)
+- [Beginner installation prompt](docs/BEGINNER_INSTALL_PROMPT.md)
+- [Prompt cài đặt cho người mới](docs/BEGINNER_INSTALL_PROMPT.vi.md)
 
 ## Rights and license
 
