@@ -10,6 +10,22 @@
 
 <p align="center"><strong><a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">▶ Watch the 76-second CineCore source-to-edit demo</a></strong></p>
 
+## Watch on YouTube
+
+Click a thumbnail to stream the showcase on YouTube without downloading a local MP4. The duplicate Market Street URL was kept as one card.
+
+<table>
+  <tr>
+    <td align="center"><a href="https://www.youtube.com/watch?v=nrqTkDcdCsY"><img src="https://i.ytimg.com/vi/nrqTkDcdCsY/hqdefault.jpg" alt="CineCore v0.9.0" width="300"></a><br><strong>CineCore v0.9.0</strong></td>
+    <td align="center"><a href="https://www.youtube.com/watch?v=KO48yMx47tM"><img src="https://i.ytimg.com/vi/KO48yMx47tM/hqdefault.jpg" alt="Those Who Stayed" width="300"></a><br><strong>Those Who Stayed</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://www.youtube.com/watch?v=fIlDTrIDh4g"><img src="https://i.ytimg.com/vi/fIlDTrIDh4g/hqdefault.jpg" alt="The Shot That Moves" width="300"></a><br><strong>The Shot That Moves</strong></td>
+    <td align="center"><a href="https://www.youtube.com/watch?v=mTbZc0oQw2k"><img src="https://i.ytimg.com/vi/mTbZc0oQw2k/hqdefault.jpg" alt="Market Street" width="300"></a><br><strong>Market Street</strong></td>
+  </tr>
+</table>
+
+
 <p align="center"><strong>Local-first editorial control for source-grounded video.</strong><br>
 CineCore turns an agent's creative brief into a reviewable plan of shots, timing, sound, provenance and release checks.</p>
 

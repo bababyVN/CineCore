@@ -10,6 +10,22 @@
 
 <p align="center"><strong><a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">▶ Xem demo CineCore tìm nguồn, chọn cảnh và dựng phim — 76 giây</a></strong></p>
 
+## Xem trên YouTube
+
+Bấm thumbnail để xem showcase trực tiếp trên YouTube mà không cần tải MP4 về máy. Hai URL Market Street trùng nhau nên chỉ hiển thị một lần.
+
+<table>
+  <tr>
+    <td align="center"><a href="https://www.youtube.com/watch?v=nrqTkDcdCsY"><img src="https://i.ytimg.com/vi/nrqTkDcdCsY/hqdefault.jpg" alt="CineCore v0.9.0" width="300"></a><br><strong>CineCore v0.9.0</strong></td>
+    <td align="center"><a href="https://www.youtube.com/watch?v=KO48yMx47tM"><img src="https://i.ytimg.com/vi/KO48yMx47tM/hqdefault.jpg" alt="Those Who Stayed" width="300"></a><br><strong>Those Who Stayed</strong></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://www.youtube.com/watch?v=fIlDTrIDh4g"><img src="https://i.ytimg.com/vi/fIlDTrIDh4g/hqdefault.jpg" alt="The Shot That Moves" width="300"></a><br><strong>The Shot That Moves</strong></td>
+    <td align="center"><a href="https://www.youtube.com/watch?v=mTbZc0oQw2k"><img src="https://i.ytimg.com/vi/mTbZc0oQw2k/hqdefault.jpg" alt="Market Street" width="300"></a><br><strong>Market Street</strong></td>
+  </tr>
+</table>
+
+
 <p align="center"><strong>Source engine local-first cho dựng video có kiểm soát.</strong><br>
 CineCore biến brief của agent thành kế hoạch cảnh, thời gian, âm thanh, nguồn và các cổng kiểm duyệt có thể xem lại.</p>
 
