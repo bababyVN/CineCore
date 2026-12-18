@@ -4,6 +4,12 @@
   <img src="docs/showcase/cinecore-showcase-poster.png" alt="CineCore showcase poster" width="920">
 </p>
 
+<p align="center">
+  <a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4"><img src="docs/showcase/orbit-demo-thumbnail.jpg" alt="Watch CineCore source search, scene selection and editing demo" width="920"></a>
+</p>
+
+<p align="center"><strong><a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">▶ Watch the 76-second CineCore source-to-edit demo</a></strong></p>
+
 <p align="center"><strong>Local-first editorial control for source-grounded video.</strong><br>
 CineCore turns an agent's creative brief into a reviewable plan of shots, timing, sound, provenance and release checks.</p>
 

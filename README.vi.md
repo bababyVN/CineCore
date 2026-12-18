@@ -4,6 +4,12 @@
   <img src="docs/showcase/cinecore-showcase-poster.png" alt="Poster giới thiệu CineCore" width="920">
 </p>
 
+<p align="center">
+  <a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4"><img src="docs/showcase/orbit-demo-thumbnail.jpg" alt="Xem demo CineCore tìm nguồn, chọn cảnh và dựng phim" width="920"></a>
+</p>
+
+<p align="center"><strong><a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">▶ Xem demo CineCore tìm nguồn, chọn cảnh và dựng phim — 76 giây</a></strong></p>
+
 <p align="center"><strong>Source engine local-first cho dựng video có kiểm soát.</strong><br>
 CineCore biến brief của agent thành kế hoạch cảnh, thời gian, âm thanh, nguồn và các cổng kiểm duyệt có thể xem lại.</p>
 
