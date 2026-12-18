@@ -1,4 +1,4 @@
-# CineCore
+# CineCore v0.9.0
 
 <p align="center">
   <strong>Source-grounded video production for AI agents.</strong><br>
