@@ -31,6 +31,17 @@ Click any card to stream it on YouTube. The repository keeps the thumbnails in `
   </tr>
 </table>
 
+## 3D showcases
+
+These two references highlight 3D-driven visual direction and motion design. Click a card to stream it on YouTube.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><a href="https://www.youtube.com/watch?v=OpPFo6nZ2Pg"><img src="https://i.ytimg.com/vi/OpPFo6nZ2Pg/hqdefault.jpg" alt="Lines of Power 3D showcase" width="420"></a><br><strong>Lines of Power</strong><br><sub>3D / motion design · <a href="https://www.youtube.com/watch?v=OpPFo6nZ2Pg">Watch on YouTube</a></sub></td>
+    <td align="center" width="50%"><a href="https://www.youtube.com/watch?v=8doBwYbroX0"><img src="https://i.ytimg.com/vi/8doBwYbroX0/hqdefault.jpg" alt="The Missing Bar 3D showcase" width="420"></a><br><strong>The Missing Bar</strong><br><sub>3D / motion design · <a href="https://www.youtube.com/watch?v=8doBwYbroX0">Watch on YouTube</a></sub></td>
+  </tr>
+</table>
+
 ## What CineCore does
 
 CineCore is the production layer an AI agent can use after the creative brief is agreed. The agent supplies intent, audience, genre rules and hard decisions. CineCore turns that direction into a source-aware plan and keeps the evidence behind the edit.

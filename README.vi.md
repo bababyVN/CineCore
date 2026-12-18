@@ -31,6 +31,17 @@ Bấm từng thumbnail để xem trực tiếp trên YouTube. Thumbnail được
   </tr>
 </table>
 
+## Showcase 3D
+
+Hai video tham khảo này tập trung vào hình ảnh 3D và motion design. Bấm thumbnail để xem trực tiếp trên YouTube.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><a href="https://www.youtube.com/watch?v=OpPFo6nZ2Pg"><img src="https://i.ytimg.com/vi/OpPFo6nZ2Pg/hqdefault.jpg" alt="Showcase 3D Lines of Power" width="420"></a><br><strong>Lines of Power</strong><br><sub>3D / motion design · <a href="https://www.youtube.com/watch?v=OpPFo6nZ2Pg">Xem trên YouTube</a></sub></td>
+    <td align="center" width="50%"><a href="https://www.youtube.com/watch?v=8doBwYbroX0"><img src="https://i.ytimg.com/vi/8doBwYbroX0/hqdefault.jpg" alt="Showcase 3D The Missing Bar" width="420"></a><br><strong>The Missing Bar</strong><br><sub>3D / motion design · <a href="https://www.youtube.com/watch?v=8doBwYbroX0">Xem trên YouTube</a></sub></td>
+  </tr>
+</table>
+
 ## CineCore là gì
 
 CineCore là source engine local-first để AI agent sử dụng sau khi đã thống nhất brief. Agent giao ý đồ, khán giả, luật thể loại và các quyết định khó. CineCore biến chúng thành kế hoạch có nguồn chứng minh và giữ lại lịch sử quyết định.
