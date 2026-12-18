@@ -572,9 +572,15 @@ Index local JSONL sources for later offline full-text retrieval.
 
 Attach Studio to a blueprint or start from SRT, without reading media.
 
-`cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT>`
+`cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT> [--mode <MODE>]`
 
-`--project-dir` · `--genre` · `--intent` · `--srt` · `--title` · `--voice`
+`--project-dir` · `--genre` · `--intent` · `--mode high|medium|low` · `--srt` · `--title` · `--voice`
+
+## studio-modes
+
+Print the three editorial effort policies and their planning budgets.
+
+`cinecore studio-modes`
 
 ## studio-plan
 

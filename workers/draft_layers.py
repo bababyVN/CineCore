@@ -313,6 +313,11 @@ class Layers:
                     "-movflags",
                     "+faststart",
                 ]
-            cmd += ["-enc_time_base:v", f"1:{fps}", "-fps_mode", "passthrough", "review.mp4" if final else f"layer{count}.mp4"]
+            # The filter graph already establishes a constant frame clock.  Do
+            # not append a second, contradictory ``passthrough`` mode after
+            # ``cfr`` above.  FFmpeg rejects that combination on recent
+            # builds, which used to make preview-render fail after all shots
+            # had been assembled.
+            cmd += ["-enc_time_base:v", f"1:{fps}", "review.mp4" if final else f"layer{count}.mp4"]
             subprocess.run(list(map(str, cmd)), check=True, cwd=tmp, timeout=7200)
         return self.summary

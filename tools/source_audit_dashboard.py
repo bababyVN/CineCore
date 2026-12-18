@@ -219,6 +219,51 @@ def build(repo: Path, project: Path, output: Path) -> dict:
     for i, line in enumerate(notes):
         draw.text((90, py + 48 + i * 38), f"• {line}", fill="#c6d1e2", font=body)
     canvas.save(output / "source_funnel.png", quality=95)
+
+    # A second static diagnostic focuses on the reasons for low scores.
+    issue_counts = Counter()
+    for item in audit.get("weak_beats", []):
+        for issue in item.get("issues", []):
+            issue_counts[issue.split("(", 1)[0].strip()] += 1
+    worst = sorted(audit.get("weak_beats", []), key=lambda item: float(item.get("overall_score", 99)))[:10]
+    why = Image.new("RGB", (1800, 1280), "#0b1020")
+    wd = ImageDraw.Draw(why)
+    wd.text((70, 45), "Why CineCore scored low", fill="#f7fafc", font=title)
+    wd.text((70, 105), "Static audit of the selected timeline · no model video/audio inspection", fill="#a7b5cc", font=small)
+    wd.text((75, 175), "ISSUE FREQUENCY", fill="#d7e0ee", font=heading)
+    max_issue = max(issue_counts.values(), default=1)
+    issue_labels = {
+        "flat_stretch_no_pattern_interrupt": "flat stretch without pattern interrupt",
+        "low_siglip": "low visual-to-narration match",
+        "stale_static_photo_hold": "static photo held too long",
+        "long_static_photo_streak": "long streak of static photos",
+        "stale_long_clip": "long clip held too long",
+        "low_res": "low resolution",
+        "heavy_letterbox": "heavy letterbox",
+    }
+    iy = 225
+    for issue, count in issue_counts.most_common():
+        label = issue_labels.get(issue, issue)
+        wd.text((80, iy), label, fill="#cbd5e1", font=body)
+        wd.rounded_rectangle((650, iy + 4, 1400, iy + 39), 10, fill="#1a2440")
+        wd.rounded_rectangle((650, iy + 4, 650 + int(750 * count / max_issue), iy + 39), 10, fill="#ef6b73")
+        wd.text((1450, iy - 2), str(count), fill="#ffffff", font=heading)
+        iy += 62
+    wy = 700
+    wd.text((75, wy), "LOWEST-SCORING BEATS", fill="#d7e0ee", font=heading)
+    wd.text((75, wy + 45), "Beat · score · time range · chosen atom · reason", fill="#9fb0c9", font=small)
+    wy += 88
+    for item in worst:
+        beat = item.get("beat_id", "?")
+        score = float(item.get("overall_score", 0.0))
+        start = float(item.get("start_ms", 0)) / 1000
+        end = float(item.get("end_ms", 0)) / 1000
+        reasons = ", ".join(issue_labels.get(i.split("(", 1)[0].strip(), i.split("(", 1)[0].strip()) for i in item.get("issues", [])[:2])
+        line = f"N{int(beat):02d} · {score:.2f}/10 · {start:.1f}–{end:.1f}s · {item.get('chosen_atom_id', '')}"
+        wd.text((80, wy), line, fill="#f7fafc", font=body)
+        wd.text((105, wy + 32), reasons, fill="#ffb4b8", font=small)
+        wy += 68
+    why.save(output / "why_score_low.png", quality=95)
     return report
 
 

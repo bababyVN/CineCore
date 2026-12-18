@@ -1,7 +1,7 @@
 //! Studio planning/verification must stay independent of Python, codecs, network and model caches.
 use super::*;
 use anyhow::{ensure, Context};
-use cinecore_studio::{write_new, Project, Release, Status, StudioBrief};
+use cinecore_studio::{write_new, ProductionMode, Project, Release, Status, StudioBrief};
 use serde_json::json;
 use std::fs;
 
@@ -12,6 +12,9 @@ pub(super) struct Init {
     project_dir: PathBuf,
     #[arg(long)]
     genre: String,
+    /// Editorial effort mode. Medium is the default ROI setting.
+    #[arg(long, default_value = "medium")]
+    mode: String,
     /// Approved creative intent. No automatic script rewrite.
     #[arg(long)]
     intent: String,
@@ -114,7 +117,10 @@ pub(super) fn init(args: Init) -> Result<()> {
         DirectorBlueprint::load(&path)?
     };
     let id = uuid::Uuid::new_v4().to_string();
+    let mode: ProductionMode = args.mode.parse().map_err(anyhow::Error::msg)?;
     let mut b = StudioBrief::new(&bp, id.clone(), args.genre);
+    b.mode = mode;
+    b.max_queries = mode.policy().max_web_queries;
     b.intent = args.intent;
     write_new(&studio, &b)?;
     println!(

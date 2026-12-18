@@ -24,6 +24,97 @@ pub fn profiles() -> BTreeMap<String, GenreProfile> {
     serde_json::from_str(include_str!("../genres.json")).expect("built-in genre profiles")
 }
 
+/// Editorial effort profile selected by the agent before a project is planned.
+///
+/// The token figures are planning budgets for a 30-minute project. They are
+/// soft targets for the remote agent, not a promise about provider billing.
+/// Local indexing, ASR, vision embeddings and rendering remain outside these
+/// figures.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProductionMode {
+    High,
+    #[default]
+    Medium,
+    Low,
+}
+
+impl std::str::FromStr for ProductionMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "high" => Ok(Self::High),
+            "medium" | "med" => Ok(Self::Medium),
+            "low" => Ok(Self::Low),
+            other => Err(format!(
+                "unknown production mode {other}; use high, medium or low"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ModePolicy {
+    pub mode: ProductionMode,
+    pub target_context_tokens_30m: u64,
+    pub soft_context_limit_tokens_30m: u64,
+    pub max_web_queries: usize,
+    pub candidates_per_beat: usize,
+    pub alternatives_per_beat: usize,
+    pub research_passes: u8,
+    pub critique_passes: u8,
+    pub emotional_timing_weight: f64,
+    pub intentional_lead_lag_ms: u64,
+}
+
+impl ProductionMode {
+    pub const fn policy(self) -> ModePolicy {
+        match self {
+            // Maximum research breadth and alternate editorial readings.
+            Self::High => ModePolicy {
+                mode: Self::High,
+                target_context_tokens_30m: 24_000_000,
+                soft_context_limit_tokens_30m: 40_000_000,
+                max_web_queries: 256,
+                candidates_per_beat: 12,
+                alternatives_per_beat: 4,
+                research_passes: 3,
+                critique_passes: 3,
+                emotional_timing_weight: 1.25,
+                intentional_lead_lag_ms: 1_600,
+            },
+            // Best quality per remote token for a skilled individual.
+            Self::Medium => ModePolicy {
+                mode: Self::Medium,
+                target_context_tokens_30m: 6_000_000,
+                soft_context_limit_tokens_30m: 10_000_000,
+                max_web_queries: 96,
+                candidates_per_beat: 6,
+                alternatives_per_beat: 2,
+                research_passes: 2,
+                critique_passes: 2,
+                emotional_timing_weight: 1.2,
+                intentional_lead_lag_ms: 900,
+            },
+            // Batch mode. Grounding and voice clock stay mandatory while
+            // breadth, alternates and critique are deliberately bounded.
+            Self::Low => ModePolicy {
+                mode: Self::Low,
+                target_context_tokens_30m: 1_200_000,
+                soft_context_limit_tokens_30m: 2_000_000,
+                max_web_queries: 24,
+                candidates_per_beat: 3,
+                alternatives_per_beat: 0,
+                research_passes: 1,
+                critique_passes: 1,
+                emotional_timing_weight: 0.9,
+                intentional_lead_lag_ms: 300,
+            },
+        }
+    }
+}
+
 impl GenreProfile {
     pub(crate) fn validate(&self) -> Result<()> {
         let [lo, hi] = self.pacing_ms;
@@ -346,6 +437,8 @@ pub struct StudioBrief {
     pub project_name: String,
     pub intent: String,
     pub genre: String,
+    #[serde(default)]
+    pub mode: ProductionMode,
     pub profiles: BTreeMap<String, GenreProfile>,
     pub changes: Vec<Change>,
     pub beats: Vec<EvidenceContract>,
@@ -398,8 +491,9 @@ impl StudioBrief {
             project_name: bp.project_name.clone(),
             intent: bp.video_title.clone(),
             genre,
+            mode: ProductionMode::Medium,
             beats,
-            max_queries: 64,
+            max_queries: ProductionMode::Medium.policy().max_web_queries,
             ..Default::default()
         }
     }
@@ -413,7 +507,7 @@ impl StudioBrief {
             "Expected schema 1, a project_id and an approved intent"
         );
         ensure!(
-            !nodes.is_empty() && self.max_queries <= 4096,
+            !nodes.is_empty() && self.max_queries <= self.mode.policy().max_web_queries,
             "Empty script or excessive query budget"
         );
         let mut all = profiles();

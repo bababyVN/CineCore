@@ -161,6 +161,8 @@ struct Cli {
 enum Commands {
     /// List the built-in Studio genre policies as JSON.
     StudioGenres,
+    /// List the High, Medium and Low editorial effort policies.
+    StudioModes,
     /// Check installation paths and optional capabilities. No model loads, network or decoders.
     Doctor,
     /// Index local JSONL sources for later offline full-text retrieval.
@@ -338,6 +340,12 @@ enum Commands {
 pub(crate) fn run() -> Result<()> {
     match Cli::parse().cmd {
         Commands::StudioGenres => studio::profiles(),
+        Commands::StudioModes => {
+            use cinecore_studio::ProductionMode::{High, Low, Medium};
+            let modes = [High.policy(), Medium.policy(), Low.policy()];
+            println!("{}", serde_json::to_string_pretty(&modes)?);
+            Ok(())
+        }
         Commands::Doctor => studio_workers::doctor(),
         Commands::StudioIndex(args) => studio_workers::index(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),

@@ -1,37 +1,123 @@
-# CineCore v0.9.0
+# CineCore
 
-CineCore là source engine local-first cho agent đạo diễn. Rust quyết định timeline, bằng chứng, quyền dùng và điểm cắt. Worker Python đọc metadata hình/âm thanh khi người vận hành cho phép. Lập kế hoạch Studio mặc định chỉ đọc JSON/TOML, không giải mã media, không tải mạng và không gọi mô hình.
+<p align="center">
+  <img src="docs/showcase/cinecore-showcase-poster.png" alt="CineCore showcase poster" width="920">
+</p>
 
-CineCore không thể cam kết mọi video là kiệt tác tự động. Nó chặn cảnh thiếu bằng chứng, mốc thoại sai, bản nhạc chưa đo, quyền chưa rõ và trim đã đổi. Đánh giá nghệ thuật cuối cùng thuộc người dùng và agent.
+<p align="center"><strong>Local-first editorial control for source-grounded video.</strong><br>
+CineCore turns an agent's creative brief into a reviewable plan of shots, timing, sound, provenance and release checks.</p>
 
-## Cài đặt portable
+<p align="center">
+  <a href="#showcase">Showcase</a> · <a href="#how-it-works">How it works</a> · <a href="#quick-start">Quick start</a> · <a href="#design-boundaries">Design boundaries</a> · <a href="README.vi.md">Tiếng Việt</a>
+</p>
 
-Từ một checkout sạch, chạy python tools/install.py --python-venv, sau đó build bằng cargo build --locked --release --bin cinecore. Kiểm tra bằng target/release/cinecore doctor. Script chỉ tạo .studio-venv, bin/, cinecore-mcp.json và báo cáo hash. --install-base mới cài package Python. --build có thể gộp bước Rust. Không có model, media hay credential nào nằm trong Git. Dùng CINECORE_HOME nếu đặt checkout ở nơi khác.
+> CineCore is an editing and source engine. An AI agent supplies intent, constraints and difficult decisions. CineCore materializes the plan, checks its contracts and records what happened. It does not promise that an automated render is a masterpiece.
 
-MCP có chế độ plan và all. CINECORE_MCP_MODE=plan chỉ mở doctor, genre, Studio plan/check và catalog offline. all mới hiện lệnh legacy và production. Mặc định MCP loại khóa API đám mây khỏi tiến trình con.
+## Showcase
 
-## Quy trình Studio không media
+The showcase is an inspectable set of English shorts created for this repository. The films use local Kokoro voice synthesis, locally authored scores and effects, public-domain archival footage, NASA media with attribution, and original 3D motion design.
 
-Một project gồm blueprint.json, studio.json, vault.json hoặc vault/vault.json, cùng style.toml tùy chọn. Chạy studio-init, rồi studio-plan, rồi studio-check --solved. Lệnh plan tạo summary.json, queue.json, research.json, sound.json, credits.json và quyết định từng beat. PASS chỉ có nghĩa metadata đã thỏa hợp đồng. Không gọi studio-export cho tới khi người dùng duyệt quyền, hash tệp và cho phép bước production.
+| Film | Form | What it demonstrates |
+| --- | --- | --- |
+| **An Orbit of Light** | 76 s, 1920×1080, 24 fps | A complete CineCore source-audit case study and an English reconstruction of the original Orbit film |
+| **Lines of Power** | 78 s, original 3D | A fictional 25-voter map that makes boundary effects visible |
+| **The Missing Bar** | 78 s, original 3D | A physical explanation of shrinkflation using weight and unit price |
+| **Market Street** | 80 s, archive essay | Before and after views of San Francisco, 1906 |
+| **Close to Transport** | 81 s, comedy remix | A new English narration and score for One Week (1920) |
+| **The Shot That Moves** | 81 s, cinema essay | How placing the same close-up at a different point changes its meaning |
+| **Those Who Stayed** | 83.5 s, tribute | NASA Artemis I footage shaped around the people and work behind the launch |
 
-## Tìm nguồn có kiểm soát
+The MP4 files and subtitles are attached to the CineCore Short Films release at https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18. The release includes a provenance manifest for every film. Historical and NASA material keeps its original limitations. The 1906 aftermath transfer is visibly lower resolution, and the presentation preserves that fact.
 
-workers/studio_research.py nhận query đã duyệt, lập catalog SQLite từ JSONL và xếp hạng theo câu, thực thể, nhà xuất bản, thời gian và loại nguồn. Provider công khai gồm Wikimedia Commons, Internet Archive, Openverse, Wikipedia, Crossref và Europe PMC. --online là opt-in và chỉ gửi từ khóa đã duyệt. Kết quả luôn unchecked, giữ URL, đoạn trích, publisher, provenance và rights unknown. Không có khái niệm quét một nghìn tỷ nguồn trong một lệnh. Quy mô thực tế là catalog phân trang, giới hạn yêu cầu và cache cục bộ.
+<p align="center">
+  <img src="docs/showcase/source-map.jpg" alt="CineCore archive source contact sheet" width="48%">
+  <img src="docs/showcase/engineering-sources.jpg" alt="CineCore NASA source contact sheet" width="48%">
+</p>
 
-## Voice và âm nhạc
+### Production modes
 
-F5-TTS vẫn là đường dẫn local thử nghiệm. OmniVoice là adapter tùy chọn, không fine-tune và không tải model. Dùng voice-omni --check với model directory, reference recording được phép và transcript chính xác. Identity, vùng miền và phát âm được kiểm tra trước cảm xúc. voice-omni không tự đánh giá giọng là kiệt tác.
+High is for flagship or difficult beats. Medium is the default quality-per-token setting. Low is for clear, high-volume work. The mode changes research and critique effort while all grounding and release gates stay active. See [the full mode guide](docs/PRODUCTION_MODES.md). A labelled comparison video is attached to the release as `CineCore-Modes-Comparison-60s.mp4`.
 
-Music map cần audiomap đã đo energy, phrase, downbeat, hard stop, LUFS và peak. CineCore chọn từng đoạn theo chapter/genre, mốc agent, câu thoại và khoảng lặng. SFX chỉ được gắn với onset đã quan sát và bị loại nếu đè lên từ hoặc khoảng bảo vệ.
+### Orbit, measured end to end
 
-## Mô hình, quyền và release
+The Orbit case study is a real local run, not a claimed corpus-size estimate.
 
-Mô hình local Ollama phải tồn tại sẵn, đúng capability và không phải alias remote. Backend cloud chỉ chạy khi người dùng đặt CINECORE_ALLOW_CLOUD_AI=1 và cung cấp model ID rõ ràng. API key không tự cấp consent.
+- 12 search queries
+- 524 ranked hits
+- 302 distinct URLs
+- Internet Archive 155, Wikimedia Commons 42, imported NASA catalog 105
+- 24 NASA files sampled, 23 minutes 1 second of footage and 382 overview frames
+- 31 candidate ranges inspected, 3 rejected and 28 ranked
+- 9 final shots, 1 original score and 2 timed effects
+- CineCore 0.9.0 studio-plan, studio-check, studio-export and draft-preview
 
-studio-export là bước duy nhất có thể đọc duration, probe media, render graphics và tạo draft. Nó yêu cầu hash SHA-256 của từng nguồn được duyệt và chặn output nếu tệp thay đổi. Kết quả export được đánh dấu media_quality_verified=false cho tới khi người dùng và agent xem/nghe thật.
+The Orbit audit at outputs/CineCore-Orbit/KET-QUA.md contains the source counts, candidate decisions and limits. CineCore records observations and rights data, while the agent and operator remain responsible for editorial judgment.
 
-## Kiểm tra mã
+## How it works
 
-Các lệnh an toàn là cargo check --workspace --locked --all-targets, cargo test --locked -p cinecore-studio -p cinecore-ir -p cinecore-solver -p cinecore-critic, python -m pytest -q tests/test_studio_metadata.py tests/studio_contract.py và node --check mcp/studio.mjs. Chúng chỉ kiểm tra mã, JSON, SQLite giả lập, MCP và metadata. Chúng không phải bằng chứng chất lượng hình/âm thanh studio.
+    brief + script + word clock
+              │
+              ▼
+    local source index → observed candidate windows → agent decision
+              │                                      │
+              └──────── rights + hashes + notes ◄────┘
+                                                       │
+                                                       ▼
+                 CineCore Studio plan → check → export → draft preview
+                                                       │
+                                                       ▼
+                            timeline, cue sheet, subtitles, audit
 
-Xem thêm docs/STUDIO.md, ARCHITECTURE.md, docs/CLI.md, hướng dẫn agent và LICENSE.
+### The contracts
+
+- Picture clock keeps every beat contiguous and tied to the approved sentence or chapter.
+- Evidence contract requires an observed source window for a factual visual claim.
+- Voice clock checks transcript, speaker profile, accent, authorization and word timing.
+- Music map requires measured LUFS, peak, energy, downbeats, phrases and hard stops.
+- Sound gate rejects an effect when its onset overlaps protected speech or exceeds the approved gap.
+- Rights record stores origin, attribution, status and SHA-256 for every source.
+- Release gate blocks the final export while a source, voice, timing or rights decision is unresolved.
+
+## Quick start
+
+CineCore is local-first. A clean checkout can build the Rust CLI and install the Python workers.
+
+    python tools/install.py --python-venv
+    cargo build --locked --release --bin cinecore
+    target/release/cinecore doctor
+
+Plan and check a metadata project.
+
+    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/studio-plan
+    target/release/cinecore studio-check --project-dir examples/studio --solved .local/studio-plan/solved.json
+
+The default Studio planner reads project metadata. It does not silently search the web or upload media. Video inspection, ASR and rendering are explicit worker stages. See docs/STUDIO.md, docs/CLI.md and ARCHITECTURE.md.
+
+## Agent boundary
+
+CineCore is a tool used by an agent, similar to a source engine. The agent gives the project its genre rules, story intent, visual propositions, limits and decisions. CineCore chooses only within that locked scope, reports difficult cases and preserves the decision record. A person still needs to review the actual picture and sound before calling a release finished.
+
+## Cost and models
+
+- Rust planning, hashing, checks and timeline solving run locally.
+- The showcase uses local Kokoro 82M English voice inference.
+- Local Blender, FFmpeg, Pillow, OpenCV, SciPy and SoundFile handle motion, grading, mix and export.
+- No paid search API, cloud model or audience telemetry is required for the included examples.
+- Runtime cost depends on the machine, source volume and chosen local models. The repository does not claim a fixed token percentage or a guaranteed studio-equivalence score.
+
+## Rights and credits
+
+- NASA clips are used with source attribution and the NASA non-endorsement boundary.
+- A Trip Down Market Street Before the Fire and the selected early films are public-domain archive files. Check the manifest before redistribution.
+- VSCO-2-CE percussion and orchestral samples used in the showcase are CC0.
+- Salamander Grand Piano samples are credited under CC BY 3.0.
+- Kokoro weights are Apache-2.0. Voice selection remains subject to the model and voice documentation.
+- CineCore itself currently has no open-source license in this repository. Do not assume that a source license also licenses CineCore code.
+
+## Current limits
+
+CineCore can make a traceable, carefully authored cut. It cannot independently guarantee taste, factual completeness, legal clearance or audience response. A source that is technically available can still be artistically wrong. A beautiful frame can still fail the story. Those cases remain visible to the agent and operator instead of being hidden behind a confident export.
+
+## License
+
+No license has been granted for the CineCore source tree. See the source and asset manifests before copying, redistributing or commercializing anything.

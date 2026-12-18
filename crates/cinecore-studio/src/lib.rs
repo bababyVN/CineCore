@@ -1,5 +1,6 @@
 //! Local Studio decisions. No decoders, web searches, uploads or model inference here.
 //! A saved report is explanatory only. Export always recomputes from the project.
+mod emotional_timing;
 mod model;
 mod project;
 mod research;
@@ -11,6 +12,7 @@ use cinecore_ir::{
     BeatTier, CartridgeSpec, DirectorBlueprint, EditDecision, MediaAtom, SolvedNode,
     SolvedTimeline, StoryNode, StudioBinding, VaultStore,
 };
+pub use emotional_timing::{TimingAdjustment, TimingReport};
 pub use model::*;
 pub use project::*;
 pub use research::{hunt_queries, inspect_claims, ClaimReview, Query};
@@ -62,6 +64,8 @@ pub struct StudioReport {
     pub schema: u8,
     pub project_id: String,
     pub intent: String,
+    pub mode: ProductionMode,
+    pub mode_policy: ModePolicy,
     pub status: Status,
     pub revision: String,
     pub scope: &'static str,
@@ -73,6 +77,7 @@ pub struct StudioReport {
     pub claims: BTreeMap<String, ClaimReview>,
     pub edits: Vec<EditDecision>,
     pub score: Score,
+    pub timing: TimingReport,
     pub discovery: Vec<Query>,
     pub credits: BTreeMap<String, String>,
     pub questions: Vec<String>,
@@ -80,8 +85,13 @@ pub struct StudioReport {
 impl StudioReport {
     pub fn summary(&self) -> Value {
         json!({"project_id":self.project_id,"status":self.status,"revision":self.revision,
+            "mode":self.mode,"mode_policy":self.mode_policy,
             "total":self.decisions.len(),"global_issues":self.global_issues.iter().take(5).collect::<Vec<_>>(),
             "blocked":self.blocked.len(),"review":self.review.len(),"queries":self.discovery.len(),
+            "timing":{"adjusted":self.timing.adjusted_beats.len(),
+                "emotional_holds":self.timing.emotional_holds,
+                "reaction_tails":self.timing.reaction_tails,
+                "hard_sync_preserved":self.timing.hard_sync_preserved},
             "first":self.blocked.iter().chain(&self.review).take(5).filter_map(|id|self.decisions.iter().find(|b|b.beat==*id))
                 .map(|d|json!({"beat":d.beat,"next":d.next_step,"reason":d.issues.first().or(d.review.first())})).collect::<Vec<_>>(),
             "scope":self.scope})
@@ -334,9 +344,10 @@ pub fn plan(
         Approach::Contrast,
         Approach::Minimal,
     ];
+    let policy = b.mode.policy();
     let paths: Vec<_> = variants
         .iter()
-        .map(|&kind| selection::compose(kind, &nodes, &pools, &genres, v))
+        .map(|&kind| selection::compose(kind, &nodes, &pools, &genres, v, policy))
         .collect();
     // Compare all alternatives with the same criteria. No click estimates or invented audience data.
     let merits: Vec<f64> = paths
@@ -478,7 +489,7 @@ pub fn plan(
             .iter()
             .enumerate()
             .filter(|(j, _)| Some(*j) != chosen.picks[i])
-            .take(4)
+            .take(policy.alternatives_per_beat)
             .map(|(_, r)| r.clone())
             .collect();
         decisions.push(StudioDecision {
@@ -518,6 +529,10 @@ pub fn plan(
         expanded = cloned;
         &expanded
     };
+    // Give measured reactions and reflective beats a small amount of room
+    // after source selection. This runs before editorial checks and edit
+    // decisions so the exported timeline carries the same decision.
+    let timing = emotional_timing::apply(&mut tl, view, policy);
     let editorial = EditorialPlan::selected(&tl, view, b.voice.as_ref().map(|v| v.duration_ms));
     global.extend(editorial.blocking_issues.clone());
     let mut blocked = vec![];
@@ -616,9 +631,9 @@ pub fn plan(
         project_id: b.project_id.clone(),
         revision: revision.clone(),
     });
-    let report=StudioReport{schema:1,project_id:b.project_id.clone(),intent:b.intent.clone(),status,revision,
+    let report=StudioReport{schema:1,project_id:b.project_id.clone(),intent:b.intent.clone(),mode:b.mode,mode_policy:policy,status,revision,
         scope:"Metadata plan only. Requires local materialization and editorial viewing for quality assessment.",
-        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,discovery,credits,
+        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,discovery,credits,
         questions:vec!["What will the intended viewer understand from these pictures alone?".into(),
             "Where does the intended emotional turn land, and is there enough time to register it?".into(),
             "Which next question keeps the viewer watching? Use only local user/agent feedback.".into()]};

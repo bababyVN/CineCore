@@ -406,6 +406,7 @@ impl<'a> Index<'a> {
                     + n.framing_fit(a.shot_size)
                     + if reading.role_fit { 0.5 } else { 0. };
                 let emotion = reading.adjustment + if performance.is_some() { 0.5 } else { 0. };
+                let emotional_weight = self.brief.mode.policy().emotional_timing_weight;
                 let confidence = witness.map(|w| w.confidence).unwrap_or_else(|| {
                     if direct {
                         1.
@@ -426,7 +427,7 @@ impl<'a> Index<'a> {
                 };
                 let score = confidence * 5.
                     + framing
-                    + emotion
+                    + emotion * emotional_weight
                     + base_score
                     + if preferred { 6. } else { 0. }
                     + if a.is_photo() { 0. } else { 3. }
@@ -525,10 +526,13 @@ pub(crate) struct Path {
     pub run: u64,
 }
 
-fn affinity(kind: Approach, row: &Candidate, n: &StoryNode) -> f64 {
+fn affinity(kind: Approach, row: &Candidate, n: &StoryNode, policy: ModePolicy) -> f64 {
     match kind {
         Approach::Direct => 2. * row.confidence,
-        Approach::Emotional => row.emotion + if row.performance.is_some() { 1.5 } else { 0. },
+        Approach::Emotional => {
+            policy.emotional_timing_weight * row.emotion
+                + if row.performance.is_some() { 1.5 } else { 0. }
+        }
         Approach::Contrast => {
             if n.visual_strategy != VisualStrategy::Literal {
                 row.framing * 1.8
@@ -556,6 +560,7 @@ pub(crate) fn compose(
     pools: &[Pool],
     genres: &[(String, GenreProfile)],
     v: &VaultStore,
+    policy: ModePolicy,
 ) -> Path {
     let pinned: Vec<_> = nodes
         .iter()
@@ -581,7 +586,12 @@ pub(crate) fn compose(
 
             // Retain a gap as a possible branch so a scarce shot isn't stolen from a future lock.
             next.push((path, None, path.count, path.score, 0));
-            for (choice, row) in pools[i].ready.iter().enumerate() {
+            for (choice, row) in pools[i]
+                .ready
+                .iter()
+                .take(policy.candidates_per_beat)
+                .enumerate()
+            {
                 let a = &v.atoms[row.index];
                 if path
                     .picks
@@ -659,7 +669,7 @@ pub(crate) fn compose(
                         }
                     }
                 }
-                let score = path.score + row.score + affinity(kind, row, n) - cost
+                let score = path.score + row.score + affinity(kind, row, n, policy) - cost
                     + if n.pinned_atom_id.is_some() { 500. } else { 0. };
                 next.push((path, Some(choice), path.count + 1, score, run));
             }
