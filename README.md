@@ -175,6 +175,8 @@ The showcase is evidence of a working workflow. It is not a guarantee that every
 - [Acceptance boundaries](docs/ACCEPTANCE.md)
 - [Beginner installation prompt](docs/BEGINNER_INSTALL_PROMPT.md)
 - [Prompt cài đặt cho người mới](docs/BEGINNER_INSTALL_PROMPT.vi.md)
+- [Beginner 20–30 minute production prompt](docs/BEGINNER_PRODUCTION_PROMPT.md)
+- [Prompt sản xuất video 20–30 phút cho người mới](docs/BEGINNER_PRODUCTION_PROMPT.vi.md)
 
 ## Rights and license
 

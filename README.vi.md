@@ -175,6 +175,8 @@ Showcase là bằng chứng về workflow đang chạy. Nó không phải cam k�
 - [Ranh giới acceptance](docs/ACCEPTANCE.md)
 - [Prompt cài đặt cho người mới](docs/BEGINNER_INSTALL_PROMPT.vi.md)
 - [English installation prompt](docs/BEGINNER_INSTALL_PROMPT.md)
+- [Prompt sản xuất video 20–30 phút cho người mới](docs/BEGINNER_PRODUCTION_PROMPT.vi.md)
+- [English 20–30 minute production prompt](docs/BEGINNER_PRODUCTION_PROMPT.md)
 
 ## Quyền và giấy phép
 
