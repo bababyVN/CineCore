@@ -1,16 +1,23 @@
 # CineCore demos
 
-Các video lớn được phát hành dưới dạng GitHub Release asset để Git không phải lưu MP4 trong lịch sử mã nguồn.
+## Xem trực tiếp trên YouTube
 
-**Mở showcase trực tiếp** tại [CineCore Showcase — Genre and Production Modes](https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18).
+README đặt video **CineCore v0.9.0** ở vị trí hero đầu tiên. Ba video còn lại được hiển thị thành một hàng ngay bên dưới. Bấm thumbnail để xem bằng streaming, không cần tải MP4.
 
-Release gồm:
+- [CineCore v0.9.0](https://www.youtube.com/watch?v=nrqTkDcdCsY)
+- [Those Who Stayed](https://www.youtube.com/watch?v=KO48yMx47tM)
+- [The Shot That Moves](https://www.youtube.com/watch?v=fIlDTrIDh4g)
+- [Market Street](https://www.youtube.com/watch?v=mTbZc0oQw2k)
 
-- `CineCore-Genre-Reel-108s.mp4` là reel 1 phút 48 giây qua sáu dạng nội dung gồm chính trị, kinh tế, lịch sử, hài, điện ảnh và tribute.
-- `CineCore-Modes-Comparison-60s.mp4` là bản so sánh Low, Medium và High.
-- `CineCore-Modes-Low-20s.mp4`, `CineCore-Modes-Medium-20s.mp4` và `CineCore-Modes-High-20s.mp4` là các bản riêng.
-- `genre-demo-manifest.json` và `mode-run-report.json` ghi nguồn, thời lượng và chính sách chạy.
+## Release assets
 
-Các phim thể loại riêng đầy đủ vẫn nằm trong thư mục output cục bộ của workspace. Bản release reel dùng 18 giây đầu của mỗi phim để người xem có thể mở một file duy nhất.
+Các bản Full HD, reel và video so sánh Low/Medium/High nằm trong [GitHub Showcase Release](https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18). Git không lưu MP4 lớn trong lịch sử source tree.
 
-Cả ba mode đều được chạy qua `studio-plan` và `studio-check`. Bản so sánh Lines of Power dùng một plate đã duyệt cho mỗi nhịp, nên nó minh họa ngân sách lập kế hoạch và chính sách giữ phương án. Nó không phải phép đo rằng mode cao tự động tạo nghệ thuật tốt hơn.
+- `CineCore-76s-FullHD.mp4` là bản Orbit Full HD.
+- `CineCore-Genre-Reel-108s.mp4` là reel qua sáu thể loại.
+- `CineCore-Modes-Comparison-60s.mp4` là bản so sánh ba mode.
+- `genre-demo-manifest.json` và `mode-run-report.json` ghi lại thời lượng, pipeline và chính sách chạy.
+
+## Điều cần hiểu khi xem
+
+Các video là showcase của những project đã chuẩn bị. Chúng chứng minh pipeline có thể tạo kế hoạch, kiểm tra và xuất bản có truy vết. Chúng không chứng minh rằng mọi project tự động đều đạt chất lượng studio. Chất lượng còn phụ thuộc brief, nguồn đúng, bản quyền, voice, nhạc, GPU và duyệt cuối của agent hoặc người vận hành.

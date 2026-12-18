@@ -1,106 +1,181 @@
 # CineCore
 
 <p align="center">
-  <img src="docs/showcase/cinecore-showcase-poster.png" alt="Poster giới thiệu CineCore" width="920">
+  <strong>Source engine có nguồn kiểm chứng cho AI agent dựng video.</strong><br>
+  CineCore lập kế hoạch cảnh, đồng hồ lời, âm thanh, quyền nguồn và bản xuất theo cách có thể xem lại.
 </p>
 
 <p align="center">
-  <a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4"><img src="docs/showcase/orbit-demo-thumbnail.jpg" alt="Xem demo CineCore tìm nguồn, chọn cảnh và dựng phim" width="920"></a>
+  <a href="https://www.youtube.com/watch?v=nrqTkDcdCsY"><img src="docs/showcase/youtube/v090.jpg" alt="Xem CineCore v0.9.0 trên YouTube" width="920"></a>
 </p>
 
-<p align="center"><strong><a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">▶ Xem demo CineCore tìm nguồn, chọn cảnh và dựng phim — 76 giây</a></strong></p>
+<p align="center"><strong><a href="https://www.youtube.com/watch?v=nrqTkDcdCsY">▶ Xem CineCore v0.9.0 · 76 giây</a></strong><br>
+<a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">Tải bản Full HD</a></p>
 
-## Xem trên YouTube
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18">Showcase release</a> ·
+  <a href="docs/STUDIO.md">Hợp đồng Studio</a> ·
+  <a href="docs/PRODUCTION_MODES.vi.md">Ba mode sản xuất</a>
+</p>
 
-Bấm thumbnail để xem showcase trực tiếp trên YouTube mà không cần tải MP4 về máy. Hai URL Market Street trùng nhau nên chỉ hiển thị một lần.
+## Ba phim tiếp theo
+
+Bấm từng thumbnail để xem trực tiếp trên YouTube. Thumbnail được lưu trong `docs/showcase/youtube/` để README vẫn hiển thị ổn định.
 
 <table>
   <tr>
-    <td align="center"><a href="https://www.youtube.com/watch?v=nrqTkDcdCsY"><img src="https://i.ytimg.com/vi/nrqTkDcdCsY/hqdefault.jpg" alt="CineCore v0.9.0" width="300"></a><br><strong>CineCore v0.9.0</strong></td>
-    <td align="center"><a href="https://www.youtube.com/watch?v=KO48yMx47tM"><img src="https://i.ytimg.com/vi/KO48yMx47tM/hqdefault.jpg" alt="Those Who Stayed" width="300"></a><br><strong>Those Who Stayed</strong></td>
-  </tr>
-  <tr>
-    <td align="center"><a href="https://www.youtube.com/watch?v=fIlDTrIDh4g"><img src="https://i.ytimg.com/vi/fIlDTrIDh4g/hqdefault.jpg" alt="The Shot That Moves" width="300"></a><br><strong>The Shot That Moves</strong></td>
-    <td align="center"><a href="https://www.youtube.com/watch?v=mTbZc0oQw2k"><img src="https://i.ytimg.com/vi/mTbZc0oQw2k/hqdefault.jpg" alt="Market Street" width="300"></a><br><strong>Market Street</strong></td>
+    <td align="center" width="33%"><a href="https://www.youtube.com/watch?v=KO48yMx47tM"><img src="docs/showcase/youtube/those-who-stayed.jpg" alt="Those Who Stayed" width="300"></a><br><strong>Those Who Stayed</strong><br><sub>Tribute · 84 giây</sub></td>
+    <td align="center" width="33%"><a href="https://www.youtube.com/watch?v=fIlDTrIDh4g"><img src="docs/showcase/youtube/shot-that-moves.jpg" alt="The Shot That Moves" width="300"></a><br><strong>The Shot That Moves</strong><br><sub>Tiểu luận điện ảnh · 81 giây</sub></td>
+    <td align="center" width="33%"><a href="https://www.youtube.com/watch?v=mTbZc0oQw2k"><img src="docs/showcase/youtube/market-street.jpg" alt="Market Street" width="300"></a><br><strong>Market Street</strong><br><sub>Tiểu luận lịch sử · 80 giây</sub></td>
   </tr>
 </table>
 
+## CineCore là gì
 
-<p align="center"><strong>Source engine local-first cho dựng video có kiểm soát.</strong><br>
-CineCore biến brief của agent thành kế hoạch cảnh, thời gian, âm thanh, nguồn và các cổng kiểm duyệt có thể xem lại.</p>
+CineCore là source engine local-first để AI agent sử dụng sau khi đã thống nhất brief. Agent giao ý đồ, khán giả, luật thể loại và các quyết định khó. CineCore biến chúng thành kế hoạch có nguồn chứng minh và giữ lại lịch sử quyết định.
 
-<p align="center"><a href="README.md">English</a> · <a href="#showcase">Showcase</a> · <a href="#giới-hạn-thiết-kế">Giới hạn</a></p>
+- **Tìm nguồn** lập chỉ mục cục bộ cho video, tài liệu, nhạc và SFX.
+- **Chọn cảnh** gắn proposition hình ảnh với đoạn nguồn đã quan sát và đúng câu hoặc chương.
+- **Giữ đồng hồ dựng** bảo vệ mốc hành động, bằng chứng, trích dẫn và đồ họa, đồng thời cho phép giữ cảm xúc khi brief cho phép.
+- **Lập bản đồ âm thanh** kiểm tra thời lượng voice, mood nhạc và dữ liệu loudness trước khi đặt SFX.
+- **Lưu provenance và quyền** gồm nguồn gốc, ghi công, trạng thái và SHA-256.
+- **Chặn bản xuất** bằng trạng thái `PASS`, `REVIEW` hoặc `BLOCK` khi còn thiếu nguồn, mốc hoặc quyền.
 
-> CineCore là công cụ dựng và quản lý nguồn. Agent giao ý đồ, giới hạn và các quyết định khó. CineCore thực thi kế hoạch, kiểm tra hợp đồng và lưu lại những gì đã xảy ra. Hệ thống không hứa rằng bản dựng tự động nào cũng là kiệt tác.
+CineCore là công cụ cho agent. Nó thực thi và kiểm tra kế hoạch. Agent vẫn giữ vai trò định hướng sáng tạo, còn người vận hành phải xem và nghe bản cuối.
 
-## Showcase
+## v0.9.0 đã chứng minh điều gì
 
-Đây là bộ phim ngắn tiếng Anh có thể kiểm tra được, tạo cho repository này. Các phim dùng giọng Kokoro chạy cục bộ, nhạc và hiệu ứng viết tại máy, phim lưu trữ công cộng, tư liệu NASA có ghi nguồn và đồ họa 3D nguyên bản.
+Video đầu trang là ca kiểm toán nguồn Orbit chạy cục bộ. Đây là một ca đo được, không phải tuyên bố CineCore đã hiểu toàn bộ Internet.
 
-| Phim | Dạng | Điều minh họa |
-| --- | --- | --- |
-| **An Orbit of Light** | 76 giây, 1920×1080, 24 fps | Một ca kiểm toán nguồn hoàn chỉnh và bản dựng tiếng Anh của Orbit |
-| **Lines of Power** | 78 giây, 3D nguyên bản | Bàn cờ 25 cử tri cho thấy đường ranh giới ảnh hưởng ghế như thế nào |
-| **The Missing Bar** | 78 giây, 3D nguyên bản | Giải thích shrinkflation bằng khối lượng và đơn giá |
-| **Market Street** | 80 giây, tư liệu lưu trữ | San Francisco trước và sau năm 1906 |
-| **Close to Transport** | 81 giây, hài | Lời dẫn và nhạc mới cho One Week năm 1920 |
-| **The Shot That Moves** | 81 giây, điện ảnh | Cùng một cận cảnh đổi vị trí thì ý nghĩa đổi ra sao |
-| **Those Who Stayed** | 83,5 giây, tri ân | Tư liệu Artemis I kể về những người đứng sau lần phóng |
+| Số đo | Kết quả |
+| --- | ---: |
+| Truy vấn được duyệt | 12 |
+| Lượt xuất hiện sau xếp hạng | 524 |
+| URL duy nhất sau loại trùng | 302 |
+| Video được đưa vào kiểm tra | 24 |
+| Tổng tư liệu đã kiểm tra | 23 phút 1 giây |
+| Khung tổng quan và mẫu zoom | 382 + 955 |
+| Cửa sổ ứng viên đã kiểm tra | 31 |
+| Cửa sổ còn lại sau loại | 28 |
+| Cảnh cuối | 9 |
+| Hình cuối | H.264, 1920×1080, 24 fps |
+| Âm thanh cuối | AAC stereo, 48 kHz, −14,9 LUFS |
 
-Xem MP4 và phụ đề trong CineCore Short Films release tại https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18. Release có manifest nguồn cho từng phim. Tư liệu lịch sử và NASA vẫn giữ giới hạn chất lượng của nguồn. Bản hậu quả năm 1906 có độ phân giải thấp và được trình bày trung thực.
+Đọc [báo cáo kiểm toán Orbit](docs/showcase/orbit-audit.md) để xem đường đi của nguồn và giới hạn của phép đo. Lần chạy dùng bộ lập kế hoạch cục bộ, catalog công khai, FFmpeg, Blender và công cụ âm thanh cục bộ. Không gọi dịch vụ AI trả phí.
 
-## Ba chế độ sản xuất
+## Một project đi qua CineCore thế nào
 
-High dành cho phim chủ lực hoặc cảnh khó. Medium là mức mặc định có tỷ lệ chất lượng trên token tốt cho cá nhân. Low dành cho sản xuất hàng loạt với cảnh rõ ràng. Mode thay đổi độ sâu nghiên cứu và phản biện, nhưng không nới lỏng yêu cầu về bằng chứng, quyền và đồng hồ lời. Xem [hướng dẫn chi tiết](docs/PRODUCTION_MODES.md). Release có video minh họa ba mode mang tên `CineCore-Modes-Comparison-60s.mp4`.
+```text
+brief + kịch bản + word clock
+              │
+              ▼
+chỉ mục nguồn → đoạn đã quan sát → quyết định của agent
+              │                              │
+              └──── quyền + hash + ghi chú ◄─┘
+                                             │
+                                             ▼
+          Studio plan → check → export → draft preview
+                                             │
+                                             ▼
+             timeline · cue sheet · phụ đề · audit
+```
 
-## Quy trình
+### Các hợp đồng chính
 
-    brief + kịch bản + word clock
-                 │
-                 ▼
-    chỉ mục nguồn cục bộ → các đoạn đã quan sát → agent chọn
-                 │                                  │
-                 └──── quyền + hash + ghi chú ◄─────┘
-                                                    │
-                                                    ▼
-                 Studio plan → check → export → draft preview
-                                                    │
-                                                    ▼
-                         timeline, cue sheet, phụ đề, audit
+| Hợp đồng | Bảo vệ điều gì |
+| --- | --- |
+| Đồng hồ hình | Beat bám đúng câu, chương và thời gian nguồn đã duyệt. |
+| Bằng chứng | Claim hình ảnh có cửa sổ nguồn đã quan sát. |
+| Đồng hồ voice | Transcript, danh tính, vùng miền và phát âm có thể đo. |
+| Bản đồ nhạc | Mood, LUFS, peak, downbeat, phrase và hard stop được ghi lại. |
+| Cổng SFX | Onset không đè lên thoại và vùng bảo vệ. |
+| Hồ sơ quyền | Nguồn gốc, ghi công, trạng thái và hash đi cùng bản xuất. |
+| Cổng release | Quyết định nguồn, timing, voice hoặc quyền chưa xong sẽ chặn xuất cuối. |
 
-Các hợp đồng chính gồm đồng hồ hình, bằng chứng hình ảnh, đồng hồ giọng, bản đồ nhạc, cổng SFX, hồ sơ quyền và cổng release. Khi thiếu bằng chứng, mốc thoại, quyền hoặc bản đo âm thanh, CineCore giữ trạng thái chờ thay vì tự điền bừa.
+## Ba mode sản xuất
+
+Mode là ngân sách nỗ lực của agent. Mọi mode vẫn giữ bằng chứng, quyền, đồng hồ và cổng release.
+
+| Mode | Dùng cho | Mục tiêu tham khảo mỗi video 30 phút | Ứng viên / beat | Nghiên cứu / phản biện |
+| --- | --- | ---: | ---: | ---: |
+| **High** | Phim chủ lực, diễn xuất khó, sự kiện tranh chấp | 24M token, trần mềm 40M | 12 / 4 phương án | 3 / 3 vòng |
+| **Medium** | Bản phát hành thường của cá nhân có trình độ | 6M token, trần mềm 10M | 6 / 2 phương án | 2 / 2 vòng |
+| **Low** | Beat rõ và sản xuất số lượng lớn | 1,2M token, trần mềm 2M | 3 / 0 phương án | 1 / 1 vòng |
+
+Đây là ngân sách lập kế hoạch, không phải hóa đơn của provider. Lập chỉ mục, ASR, đọc khung và render cục bộ nằm ngoài con số context. Xem [hướng dẫn mode](docs/PRODUCTION_MODES.vi.md).
 
 ## Cài đặt nhanh
 
-    python tools/install.py --python-venv
-    cargo build --locked --release --bin cinecore
-    target/release/cinecore doctor
+### Yêu cầu
 
-    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/studio-plan
-    target/release/cinecore studio-check --project-dir examples/studio --solved .local/studio-plan/solved.json
+- Python 3.11 trở lên
+- Rust và Cargo với dependency đã khóa
+- Node.js cho MCP server
+- FFmpeg cho các stage media
 
-Xem docs/STUDIO.md, docs/CLI.md và ARCHITECTURE.md.
+```bash
+git clone https://github.com/bababyVN/CineCore.git
+cd CineCore
+python tools/install.py --python-venv
+cargo build --locked --release --bin cinecore
+target/release/cinecore doctor
+```
 
-## Ranh giới với agent
+Chạy project metadata mẫu:
 
-CineCore là công cụ được agent sử dụng, giống source engine. Agent giao thể loại, ý đồ, proposition hình ảnh, giới hạn và các quyết định. CineCore chỉ chọn trong phạm vi đã khóa, báo lại ca khó và bảo toàn lịch sử quyết định. Người vận hành vẫn phải xem và nghe bản xuất thật.
+```bash
+target/release/cinecore studio-plan \
+  --project-dir examples/studio \
+  --out-dir .local/studio-plan
 
-## Chi phí và mô hình
+target/release/cinecore studio-check \
+  --project-dir examples/studio \
+  --solved .local/studio-plan/solved.json
+```
 
-- Lập kế hoạch Rust, hash, kiểm tra và giải timeline chạy cục bộ.
-- Showcase dùng Kokoro 82M cho tiếng Anh.
-- Blender, FFmpeg, Pillow, OpenCV, SciPy và SoundFile chạy cục bộ.
-- Không cần dịch vụ tìm kiếm trả phí, mô hình cloud hay telemetry khán giả cho các ví dụ này.
-- Chi phí thật phụ thuộc máy, lượng nguồn và mô hình cục bộ. Repository không cam kết phần trăm token cố định hoặc ngang studio trong mọi trường hợp.
+Trên Windows dùng `target\\release\\cinecore.exe`. Planner và checker mặc định không giải mã media, gọi model hoặc tìm web. Đọc media, ASR, tìm online và export là các stage phải bật rõ.
 
-## Quyền và ghi công
+## Dùng với AI agent
 
-NASA được ghi nguồn và tuân thủ giới hạn không gợi ý NASA chứng thực. Phim cổ và A Trip Down Market Street Before the Fire dùng file lưu trữ thuộc phạm vi công cộng theo manifest. VSCO-2-CE dùng giấy phép CC0. Salamander Grand Piano ghi công theo CC BY 3.0. Kokoro ghi theo Apache-2.0. Kiểm tra manifest trước khi phân phối hoặc thương mại hóa.
+CineCore có MCP server chạy local:
 
-## Giới hạn thiết kế
+```text
+command: node
+args:    mcp/cinecore-mcp.mjs
+env:     CINECORE_HOME=<checkout>
+         CINECORE_MCP_MODE=plan
+```
 
-CineCore tạo ra bản dựng có nguồn, có dấu vết và có thể phản biện. Nó không tự bảo đảm gu thẩm mỹ, độ đầy đủ sự kiện, quyền pháp lý hay phản ứng khán giả. Khung hình đẹp vẫn có thể sai câu chuyện. Những trường hợp đó phải hiện rõ để agent và người dùng quyết định.
+Profile plan mặc định loại `OPENAI_API_KEY` và `GEMINI_API_KEY` khỏi tiến trình con. Cloud AI chỉ bật qua biến môi trường rõ ràng. Profile `plan` dành cho lập kế hoạch và kiểm tra. Profile `all` thêm tool legacy và export.
 
-## Giấy phép
+## Chi phí và vận hành cục bộ
 
-Source tree CineCore hiện chưa cấp giấy phép mở. Không mặc định rằng giấy phép của tư liệu cũng cấp quyền với code CineCore.
+- Lập kế hoạch Rust, hash, check và giải timeline chạy cục bộ.
+- Showcase dùng Kokoro cục bộ.
+- Blender, FFmpeg, Pillow, OpenCV, SciPy và SoundFile xử lý motion, mix và export tại máy.
+- Ví dụ đi kèm không cần paid search API, telemetry khán giả hoặc tỷ lệ token cố định.
+- Chi phí thật phụ thuộc lượng nguồn, model local, GPU, lưu trữ và thời gian render.
+
+## Giới hạn được công khai
+
+CineCore có thể tạo bản dựng có nguồn, có dấu vết và có thể phản biện. Nó không tự bảo đảm gu thẩm mỹ, độ đầy đủ sự kiện, quyền pháp lý hay phản ứng khán giả. Nguồn có thể tải được vẫn có thể sai về nghệ thuật. Khung hình đẹp vẫn có thể không phục vụ câu chuyện.
+
+Showcase là bằng chứng về workflow đang chạy. Nó không phải cam kết rằng mọi project không giám sát đều đạt chất lượng studio.
+
+## Tài liệu
+
+- [Hợp đồng Studio](docs/STUDIO.md)
+- [CLI reference](docs/CLI.md)
+- [Ba mode sản xuất](docs/PRODUCTION_MODES.vi.md)
+- [Roadmap ROI](docs/ROADMAP_ROI.vi.md)
+- [MCP server](mcp/README.md)
+- [Showcase demos](docs/demos/README.md)
+- [Kiểm toán nguồn Orbit](docs/showcase/orbit-audit.md)
+- [Ranh giới acceptance](docs/ACCEPTANCE.md)
+
+## Quyền và giấy phép
+
+Tư liệu NASA được ghi nguồn và không gợi ý NASA chứng thực. Phim lưu trữ và tư liệu San Francisco giữ điều khoản trong manifest nguồn. Sample âm thanh và voice có giấy phép riêng. Hãy kiểm tra manifest trước khi phân phối hoặc thương mại hóa.
+
+Source tree CineCore hiện chưa có giấy phép open source. Xem [LICENSE](LICENSE) và manifest asset trước khi sao chép hoặc phân phối code hay media.

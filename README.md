@@ -1,145 +1,181 @@
 # CineCore
 
 <p align="center">
-  <img src="docs/showcase/cinecore-showcase-poster.png" alt="CineCore showcase poster" width="920">
+  <strong>Source-grounded video production for AI agents.</strong><br>
+  A local-first source engine for choosing footage, timing cuts, shaping sound and keeping every decision reviewable.
 </p>
 
 <p align="center">
-  <a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4"><img src="docs/showcase/orbit-demo-thumbnail.jpg" alt="Watch CineCore source search, scene selection and editing demo" width="920"></a>
+  <a href="https://www.youtube.com/watch?v=nrqTkDcdCsY"><img src="docs/showcase/youtube/v090.jpg" alt="Watch CineCore v0.9.0 on YouTube" width="920"></a>
 </p>
 
-<p align="center"><strong><a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">▶ Watch the 76-second CineCore source-to-edit demo</a></strong></p>
+<p align="center"><strong><a href="https://www.youtube.com/watch?v=nrqTkDcdCsY">▶ Watch CineCore v0.9.0 · 76 seconds</a></strong><br>
+<a href="https://github.com/bababyVN/CineCore/releases/download/showcase-2026-12-18/CineCore-76s-FullHD.mp4">Download the Full HD file</a></p>
 
-## Watch on YouTube
+<p align="center">
+  <a href="README.vi.md">Tiếng Việt</a> ·
+  <a href="https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18">Showcase release</a> ·
+  <a href="docs/STUDIO.md">Studio contract</a> ·
+  <a href="docs/PRODUCTION_MODES.md">Production modes</a>
+</p>
 
-Click a thumbnail to stream the showcase on YouTube without downloading a local MP4. The duplicate Market Street URL was kept as one card.
+## Three more films
+
+Click any card to stream it on YouTube. The repository keeps the thumbnails in `docs/showcase/youtube/` so the landing page remains readable even when YouTube changes its preview service.
 
 <table>
   <tr>
-    <td align="center"><a href="https://www.youtube.com/watch?v=nrqTkDcdCsY"><img src="https://i.ytimg.com/vi/nrqTkDcdCsY/hqdefault.jpg" alt="CineCore v0.9.0" width="300"></a><br><strong>CineCore v0.9.0</strong></td>
-    <td align="center"><a href="https://www.youtube.com/watch?v=KO48yMx47tM"><img src="https://i.ytimg.com/vi/KO48yMx47tM/hqdefault.jpg" alt="Those Who Stayed" width="300"></a><br><strong>Those Who Stayed</strong></td>
-  </tr>
-  <tr>
-    <td align="center"><a href="https://www.youtube.com/watch?v=fIlDTrIDh4g"><img src="https://i.ytimg.com/vi/fIlDTrIDh4g/hqdefault.jpg" alt="The Shot That Moves" width="300"></a><br><strong>The Shot That Moves</strong></td>
-    <td align="center"><a href="https://www.youtube.com/watch?v=mTbZc0oQw2k"><img src="https://i.ytimg.com/vi/mTbZc0oQw2k/hqdefault.jpg" alt="Market Street" width="300"></a><br><strong>Market Street</strong></td>
+    <td align="center" width="33%"><a href="https://www.youtube.com/watch?v=KO48yMx47tM"><img src="docs/showcase/youtube/those-who-stayed.jpg" alt="Those Who Stayed" width="300"></a><br><strong>Those Who Stayed</strong><br><sub>Tribute · 84 seconds</sub></td>
+    <td align="center" width="33%"><a href="https://www.youtube.com/watch?v=fIlDTrIDh4g"><img src="docs/showcase/youtube/shot-that-moves.jpg" alt="The Shot That Moves" width="300"></a><br><strong>The Shot That Moves</strong><br><sub>Cinema essay · 81 seconds</sub></td>
+    <td align="center" width="33%"><a href="https://www.youtube.com/watch?v=mTbZc0oQw2k"><img src="docs/showcase/youtube/market-street.jpg" alt="Market Street" width="300"></a><br><strong>Market Street</strong><br><sub>Historical essay · 80 seconds</sub></td>
   </tr>
 </table>
 
+## What CineCore does
 
-<p align="center"><strong>Local-first editorial control for source-grounded video.</strong><br>
-CineCore turns an agent's creative brief into a reviewable plan of shots, timing, sound, provenance and release checks.</p>
+CineCore is the production layer an AI agent can use after the creative brief is agreed. The agent supplies intent, audience, genre rules and hard decisions. CineCore turns that direction into a source-aware plan and keeps the evidence behind the edit.
 
-<p align="center">
-  <a href="#showcase">Showcase</a> · <a href="#how-it-works">How it works</a> · <a href="#quick-start">Quick start</a> · <a href="#design-boundaries">Design boundaries</a> · <a href="README.vi.md">Tiếng Việt</a>
-</p>
+- **Source discovery** builds a local index of candidate footage, documents, music and sound effects.
+- **Scene selection** ties every visual proposition to an observed source window and a sentence or chapter.
+- **Editorial timing** keeps action, evidence, quotes and graphics on their required clock while allowing measured emotional holds where the brief permits them.
+- **Sound planning** checks voice timing, music mood and level data, then protects speech from SFX collisions.
+- **Rights and provenance** store origin, attribution, status and SHA-256 for every release asset.
+- **Release checks** return `PASS`, `REVIEW` or `BLOCK` instead of silently filling a missing beat.
 
-> CineCore is an editing and source engine. An AI agent supplies intent, constraints and difficult decisions. CineCore materializes the plan, checks its contracts and records what happened. It does not promise that an automated render is a masterpiece.
+CineCore is designed to be called by an agent. It records and enforces the plan. It does not replace the agent's creative direction or the operator's final review.
 
-## Showcase
+## What the v0.9.0 film proves
 
-The showcase is an inspectable set of English shorts created for this repository. The films use local Kokoro voice synthesis, locally authored scores and effects, public-domain archival footage, NASA media with attribution, and original 3D motion design.
+The hero film is the Orbit source-audit run. It is a measured local case study, rather than a claim about the whole Internet.
 
-| Film | Form | What it demonstrates |
-| --- | --- | --- |
-| **An Orbit of Light** | 76 s, 1920×1080, 24 fps | A complete CineCore source-audit case study and an English reconstruction of the original Orbit film |
-| **Lines of Power** | 78 s, original 3D | A fictional 25-voter map that makes boundary effects visible |
-| **The Missing Bar** | 78 s, original 3D | A physical explanation of shrinkflation using weight and unit price |
-| **Market Street** | 80 s, archive essay | Before and after views of San Francisco, 1906 |
-| **Close to Transport** | 81 s, comedy remix | A new English narration and score for One Week (1920) |
-| **The Shot That Moves** | 81 s, cinema essay | How placing the same close-up at a different point changes its meaning |
-| **Those Who Stayed** | 83.5 s, tribute | NASA Artemis I footage shaped around the people and work behind the launch |
+| Measure | Result |
+| --- | ---: |
+| Approved search queries | 12 |
+| Ranked appearances | 524 |
+| Distinct URLs after deduplication | 302 |
+| Candidate videos selected for inspection | 24 |
+| Source footage inspected | 23 min 1 s |
+| Overview frames and zoom samples | 382 + 955 |
+| Candidate windows inspected | 31 |
+| Ranked windows after rejection | 28 |
+| Final shots | 9 |
+| Final picture | H.264, 1920×1080, 24 fps |
+| Final sound | AAC stereo, 48 kHz, −14.9 LUFS |
 
-The MP4 files and subtitles are attached to the CineCore Short Films release at https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18. The release includes a provenance manifest for every film. Historical and NASA material keeps its original limitations. The 1906 aftermath transfer is visibly lower resolution, and the presentation preserves that fact.
+Read the [Orbit audit](docs/showcase/orbit-audit.md) for the selection trail and its limitations. The run used local planning, public catalogues and local FFmpeg, Blender and audio tooling. It did not call a paid AI service.
 
-<p align="center">
-  <img src="docs/showcase/source-map.jpg" alt="CineCore archive source contact sheet" width="48%">
-  <img src="docs/showcase/engineering-sources.jpg" alt="CineCore NASA source contact sheet" width="48%">
-</p>
+## How a project moves through CineCore
 
-### Production modes
-
-High is for flagship or difficult beats. Medium is the default quality-per-token setting. Low is for clear, high-volume work. The mode changes research and critique effort while all grounding and release gates stay active. See [the full mode guide](docs/PRODUCTION_MODES.md). A labelled comparison video is attached to the release as `CineCore-Modes-Comparison-60s.mp4`.
-
-### Orbit, measured end to end
-
-The Orbit case study is a real local run, not a claimed corpus-size estimate.
-
-- 12 search queries
-- 524 ranked hits
-- 302 distinct URLs
-- Internet Archive 155, Wikimedia Commons 42, imported NASA catalog 105
-- 24 NASA files sampled, 23 minutes 1 second of footage and 382 overview frames
-- 31 candidate ranges inspected, 3 rejected and 28 ranked
-- 9 final shots, 1 original score and 2 timed effects
-- CineCore 0.9.0 studio-plan, studio-check, studio-export and draft-preview
-
-The Orbit audit at outputs/CineCore-Orbit/KET-QUA.md contains the source counts, candidate decisions and limits. CineCore records observations and rights data, while the agent and operator remain responsible for editorial judgment.
-
-## How it works
-
-    brief + script + word clock
+```text
+brief + script + word clock
               │
               ▼
-    local source index → observed candidate windows → agent decision
+local source index → observed candidate windows → agent decision
               │                                      │
               └──────── rights + hashes + notes ◄────┘
                                                        │
                                                        ▼
-                 CineCore Studio plan → check → export → draft preview
+          Studio plan → check → export → draft preview
                                                        │
                                                        ▼
-                            timeline, cue sheet, subtitles, audit
+                 timeline · cue sheet · subtitles · audit
+```
 
 ### The contracts
 
-- Picture clock keeps every beat contiguous and tied to the approved sentence or chapter.
-- Evidence contract requires an observed source window for a factual visual claim.
-- Voice clock checks transcript, speaker profile, accent, authorization and word timing.
-- Music map requires measured LUFS, peak, energy, downbeats, phrases and hard stops.
-- Sound gate rejects an effect when its onset overlaps protected speech or exceeds the approved gap.
-- Rights record stores origin, attribution, status and SHA-256 for every source.
-- Release gate blocks the final export while a source, voice, timing or rights decision is unresolved.
+| Contract | It protects |
+| --- | --- |
+| Picture clock | A beat stays tied to its approved sentence, chapter and source time. |
+| Evidence | A factual visual claim has an observed source window. |
+| Voice clock | Transcript, speaker identity, accent and pronunciation remain measurable. |
+| Music map | Mood, LUFS, peak, downbeats, phrases and hard stops are recorded. |
+| Sound gate | SFX onset stays outside protected speech and approved gaps. |
+| Rights record | Source origin, attribution, status and hash survive export. |
+| Release gate | Unresolved source, timing, voice or rights decisions block the final export. |
+
+## Production modes
+
+The mode is the agent's effort budget. Every mode keeps evidence, rights, timing and release gates active.
+
+| Mode | Best for | Planning target for a 30-minute project | Candidates / beat | Research / critique |
+| --- | --- | ---: | ---: | ---: |
+| **High** | Flagship films, difficult acting, contested facts | 24M tokens, 40M soft ceiling | 12 / 4 alternatives | 3 / 3 passes |
+| **Medium** | A skilled individual's normal release | 6M tokens, 10M soft ceiling | 6 / 2 alternatives | 2 / 2 passes |
+| **Low** | Clear beats and high-volume production | 1.2M tokens, 2M soft ceiling | 3 / 0 alternatives | 1 / 1 pass |
+
+These are planning budgets, not provider invoices. Local indexing, ASR, frame inspection and rendering sit outside the model-context figure. See the [full mode guide](docs/PRODUCTION_MODES.md).
 
 ## Quick start
 
-CineCore is local-first. A clean checkout can build the Rust CLI and install the Python workers.
+### Requirements
 
-    python tools/install.py --python-venv
-    cargo build --locked --release --bin cinecore
-    target/release/cinecore doctor
+- Python 3.11 or newer
+- Rust and Cargo with the locked workspace dependencies
+- Node.js for the MCP server
+- FFmpeg for media stages
 
-Plan and check a metadata project.
+```bash
+git clone https://github.com/bababyVN/CineCore.git
+cd CineCore
+python tools/install.py --python-venv
+cargo build --locked --release --bin cinecore
+target/release/cinecore doctor
+```
 
-    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/studio-plan
-    target/release/cinecore studio-check --project-dir examples/studio --solved .local/studio-plan/solved.json
+Create and check the metadata-first example:
 
-The default Studio planner reads project metadata. It does not silently search the web or upload media. Video inspection, ASR and rendering are explicit worker stages. See docs/STUDIO.md, docs/CLI.md and ARCHITECTURE.md.
+```bash
+target/release/cinecore studio-plan \
+  --project-dir examples/studio \
+  --out-dir .local/studio-plan
 
-## Agent boundary
+target/release/cinecore studio-check \
+  --project-dir examples/studio \
+  --solved .local/studio-plan/solved.json
+```
 
-CineCore is a tool used by an agent, similar to a source engine. The agent gives the project its genre rules, story intent, visual propositions, limits and decisions. CineCore chooses only within that locked scope, reports difficult cases and preserves the decision record. A person still needs to review the actual picture and sound before calling a release finished.
+Windows uses `target\\release\\cinecore.exe` for the binary path. The planner and checker do not decode media, call a model or search the web by default. Media inspection, ASR, online discovery and export are explicit stages.
 
-## Cost and models
+## Agent integration
+
+CineCore includes an MCP server for agents that can run local processes.
+
+```text
+command: node
+args:    mcp/cinecore-mcp.mjs
+env:     CINECORE_HOME=<checkout>
+         CINECORE_MCP_MODE=plan
+```
+
+The default plan profile removes `OPENAI_API_KEY` and `GEMINI_API_KEY` from child processes. Cloud AI is opt-in through an explicit environment setting. `plan` exposes planning and checks. `all` adds the legacy tools and export stages.
+
+## Cost and local operation
 
 - Rust planning, hashing, checks and timeline solving run locally.
-- The showcase uses local Kokoro 82M English voice inference.
-- Local Blender, FFmpeg, Pillow, OpenCV, SciPy and SoundFile handle motion, grading, mix and export.
-- No paid search API, cloud model or audience telemetry is required for the included examples.
-- Runtime cost depends on the machine, source volume and chosen local models. The repository does not claim a fixed token percentage or a guaranteed studio-equivalence score.
+- The showcase voice uses local Kokoro inference.
+- Blender, FFmpeg, Pillow, OpenCV, SciPy and SoundFile handle local motion, mix and export.
+- No paid search API, audience telemetry or fixed token percentage is required for the included examples.
+- Actual cost depends on source volume, local models, GPU, storage and render time.
 
-## Rights and credits
+## Boundaries that stay visible
 
-- NASA clips are used with source attribution and the NASA non-endorsement boundary.
-- A Trip Down Market Street Before the Fire and the selected early films are public-domain archive files. Check the manifest before redistribution.
-- VSCO-2-CE percussion and orchestral samples used in the showcase are CC0.
-- Salamander Grand Piano samples are credited under CC BY 3.0.
-- Kokoro weights are Apache-2.0. Voice selection remains subject to the model and voice documentation.
-- CineCore itself currently has no open-source license in this repository. Do not assume that a source license also licenses CineCore code.
+CineCore can make a traceable, carefully authored cut. It cannot independently guarantee taste, factual completeness, legal clearance or audience response. A source that is available can still be artistically wrong. A beautiful frame can still fail the story. Those cases remain visible to the agent and operator.
 
-## Current limits
+The showcase is evidence of a working workflow. It is not a guarantee that every unattended project will reach studio quality.
 
-CineCore can make a traceable, carefully authored cut. It cannot independently guarantee taste, factual completeness, legal clearance or audience response. A source that is technically available can still be artistically wrong. A beautiful frame can still fail the story. Those cases remain visible to the agent and operator instead of being hidden behind a confident export.
+## Documentation
 
-## License
+- [Studio contract](docs/STUDIO.md)
+- [CLI reference](docs/CLI.md)
+- [Production modes](docs/PRODUCTION_MODES.md)
+- [ROI roadmap](docs/ROADMAP_ROI.vi.md)
+- [MCP server](mcp/README.md)
+- [Showcase demos](docs/demos/README.md)
+- [Orbit source audit](docs/showcase/orbit-audit.md)
+- [Acceptance boundaries](docs/ACCEPTANCE.md)
 
-No license has been granted for the CineCore source tree. See the source and asset manifests before copying, redistributing or commercializing anything.
+## Rights and license
+
+NASA footage is attributed and presented without implying NASA endorsement. The archival films and the San Francisco material retain the rights stated in their source manifests. Audio samples and voices retain their own licenses. Check the manifest before redistribution or commercial use.
+
+The CineCore source tree currently has no open-source license. See [LICENSE](LICENSE) and the asset manifests before copying or redistributing code or media.
