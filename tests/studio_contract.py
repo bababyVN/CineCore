@@ -87,7 +87,7 @@ def run(binary):
             call("studio_check", **params, solved=str(solved)), call("studio_check", **params, beat=6),
             call("studio_check", **params, beat=True), call("studio_plan", **params, unknown=1),
             call("studio_export", **params), call("studio_discover", online=True, plan="x", out="y"))
-        assert init["serverInfo"]["version"] == "0.9.0"
+        assert init["serverInfo"]["version"] == "0.9.1"
         names = {t["name"] for t in tools["tools"]}
         assert not names.intersection({"cinecore_produce", "cinecore_studio_export", "cinecore_hunt"})
         assert summary["structuredContent"] == fresh and not summary["isError"]

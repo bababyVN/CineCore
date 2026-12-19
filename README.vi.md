@@ -1,4 +1,4 @@
-# CineCore
+# CineCore v0.9.1
 
 <p align="center">
   <strong>Source engine có nguồn kiểm chứng cho AI agent dựng video.</strong><br>
@@ -16,7 +16,7 @@
   <a href="README.md">English</a> ·
   <a href="https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18">Showcase release</a> ·
   <a href="docs/STUDIO.md">Hợp đồng Studio</a> ·
-  <a href="docs/PRODUCTION_MODES.vi.md">Ba mode sản xuất</a>
+  <a href="docs/PRODUCTION_MODES.vi.md">Năm mode sản xuất</a>
 </p>
 
 ## Ba phim tiếp theo

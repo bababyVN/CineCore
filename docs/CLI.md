@@ -1,6 +1,6 @@
-# CineCore CLI 0.9.0
+# CineCore CLI 0.9.1
 
-The 87 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
+The 89 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
 
 Regenerate from the repository root after a release build with `python tools/cli_reference.py target/release/cinecore.exe`.
 
@@ -370,6 +370,14 @@ Materialize & verify clean candidates from a UniversalHuntIndex JSON into manife
 
 `--index` · `--manifest` · `--media-dir` · `--max-photos-per-query` · `--max-videos-per-query` · `--min-short-side`
 
+## media-index
+
+Build one local evidence index for video, audio and image assets.
+
+`cinecore media-index --input <INPUT> --out <OUT>`
+
+`--input` · `--out`
+
 ## missing-report
 
 Generate Human Missing-Source Checklist for beats below SigLIP threshold.
@@ -572,21 +580,13 @@ Index local JSONL sources for later offline full-text retrieval.
 
 Attach Studio to a blueprint or start from SRT, without reading media.
 
-`cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT> [--mode <MODE>]`
+`cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT>`
 
-`--project-dir` · `--genre` · `--intent` · `--mode low|medium|high|xhigh|max` · `--srt` · `--title` · `--voice`
-
-## media-index
-
-`cinecore media-index --input MEDIA_ROOT --out MEDIA_ROOT/.cinecore/media_index.json`
-
-Builds a local, hash-addressed index for video, audio and image assets. It
-records stream facts and optional `*.media.json` labels, reuses unchanged
-files, and sends no media to a model or network service.
+`--project-dir` · `--genre` · `--mode` · `--intent` · `--srt` · `--title` · `--voice`
 
 ## studio-modes
 
-Print the three editorial effort policies and their planning budgets.
+List the Max, XHigh, High, Medium and Low editorial effort policies.
 
 `cinecore studio-modes`
 

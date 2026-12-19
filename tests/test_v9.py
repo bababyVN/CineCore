@@ -51,6 +51,17 @@ def test_media_extractor_reuses_local_evidence_and_keeps_sidecar_labels(tmp_path
     assert all("sha256" in item for item in second["assets"])
 
 
+def test_media_extractor_rejects_sidecar_integrity_overrides(tmp_path):
+    root = tmp_path / "media"
+    root.mkdir()
+    photo = root / "map.png"
+    Image.new("RGB", (1280, 720), "black").save(photo)
+    photo.with_suffix(".media.json").write_text('{"sha256":"fake"}', encoding="utf-8")
+    result = media_extractor.extract(root, root / "index.json")
+    assert not result["assets"]
+    assert "canonical fields" in result["errors"][0]["reason"]
+
+
 @pytest.mark.parametrize("ext,raw", [
     ("json3", json.dumps({"events":[{"tStartMs":805000, "segs":[{"utf8":"Hà Nội"}]}]})),
     ("vtt", "WEBVTT\n\n00:13:25.000 --> 00:13:29.000\n<b>Hà Nội</b>"),

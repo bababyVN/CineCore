@@ -1,4 +1,4 @@
-# CineCore 0.9 acceptance
+# CineCore 0.9.1 acceptance
 
 ## Đã kiểm tra an toàn
 

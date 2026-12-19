@@ -102,7 +102,7 @@ checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
 name = "cinecore-audio"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-ir",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-cli"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-audio",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-critic"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-audio",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-export"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-audio",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-gfx"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-audio",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-hunter"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-ir",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-ir"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "regex",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-solver"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-ir",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-studio"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-audio",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "cinecore-vault"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "cinecore-hunter",

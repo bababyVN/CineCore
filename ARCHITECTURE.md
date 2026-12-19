@@ -1,4 +1,4 @@
-# Kiến trúc Hệ thống CineCore v0.9.0 (LLM-Readable Architecture Guide)
+# Kiến trúc Hệ thống CineCore v0.9.1 (LLM-Readable Architecture Guide)
 
 Xem [cách cài đặt và chạy ví dụ](README.md), [lệnh và tùy chọn](docs/CLI.md), [quy trình đạo diễn](.agent/skills/cinecore-director/SKILL.md) và [phạm vi nghiệm thu](docs/ACCEPTANCE.md).
 

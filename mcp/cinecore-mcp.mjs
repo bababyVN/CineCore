@@ -812,7 +812,7 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "cinecore-mcp", version: "0.9.0" },
+          serverInfo: { name: "cinecore-mcp", version: "0.9.1" },
         },
       });
     } else if (method === "ping") {

@@ -36,19 +36,33 @@ def _number(value: object, default: float = 0.0) -> float:
     return number if math.isfinite(number) else default
 
 
+def _fraction(value: object, default: float) -> float:
+    parsed = _number(value, default)
+    return max(0.0, min(1.0, parsed)) if math.isfinite(parsed) else default
+
+
 def _score(row: dict) -> tuple[float, list[str]]:
     reasons: list[str] = []
     selected = row.get("selected") or {}
+    if not isinstance(selected, dict):
+        selected = {}
     narration = row.get("narration", "")
     visual = row.get("proposition", "")
+    if not isinstance(narration, str):
+        narration = str(narration)
+    if not isinstance(visual, str):
+        visual = str(visual)
     score = 0.0
     confidence = _number(selected.get("confidence"))
     emotion = _number(selected.get("emotion"))
     framing = _number(selected.get("framing"))
-    if not selected:
+    # A reviewed map/stat/quote card is an intentional fallback. It has no
+    # selected media atom by design and must not be mistaken for a missing take.
+    approved_graphic = bool(row.get("graphic"))
+    if not selected and not approved_graphic:
         score += 4.0
         reasons.append("missing_selected_take")
-    if confidence < 0.86:
+    if confidence < 0.86 and not approved_graphic:
         score += 2.0
         reasons.append("low_visual_confidence")
     if emotion < 0.35 and EMOTION_WORDS.search(narration):
@@ -87,18 +101,30 @@ def route(
     low_fraction: float = 0.4,
     escalation_mode: str = "high",
 ) -> dict:
+    if not isinstance(escalation_mode, str):
+        raise TypeError("escalation_mode must be high, xhigh or max")
     escalation_mode = escalation_mode.strip().lower().replace("-", "")
     if escalation_mode not in {"high", "xhigh", "max"}:
         raise ValueError("escalation_mode must be high, xhigh or max")
     rows = []
-    for row in report.get("decisions", []):
+    decisions = report.get("decisions", [])
+    if not isinstance(decisions, list):
+        raise TypeError("report.decisions must be a list")
+    for row in decisions:
+        if not isinstance(row, dict):
+            raise TypeError("each decision must be an object")
+        beat = row.get("beat")
+        if isinstance(beat, bool) or not isinstance(beat, int) or beat < 0:
+            raise TypeError("beat must be a non-negative integer")
         score, reasons = _score(row)
-        rows.append({"beat": row.get("beat"), "score": round(score, 3), "reasons": reasons})
-    rows.sort(key=lambda x: (-x["score"], x["beat"] or 0))
+        rows.append({"beat": beat, "score": round(score, 3), "reasons": reasons})
+    rows.sort(key=lambda x: (-x["score"], x["beat"]))
     difficult = [r for r in rows if r["score"] >= 2.0]
     # Keep High bounded even if a noisy report marks every beat as difficult.
     fraction_limit = 1.0 if escalation_mode in {"xhigh", "max"} else 0.5
-    cap = round(len(rows) * max(0.05, min(fraction_limit, high_fraction))) if difficult else 0
+    requested_high_fraction = _fraction(high_fraction, 0.2)
+    requested_low_fraction = _fraction(low_fraction, 0.4)
+    cap = round(len(rows) * max(0.05, min(fraction_limit, requested_high_fraction))) if difficult else 0
     if difficult:
         cap = max(1, cap)
     # A critical beat is never silently left in Medium just because a caller
@@ -119,7 +145,7 @@ def route(
         and r["score"] < 1.0
         and not any(reason in r["reasons"] for reason in ("existing_issue", "existing_review"))
     ]
-    low_cap = round(len(rows) * max(0.0, min(0.75, low_fraction)))
+    low_cap = round(len(rows) * min(0.75, requested_low_fraction))
     low = easy[:low_cap]
     low_ids = {r["beat"] for r in low}
     for r in rows:
@@ -150,17 +176,22 @@ def route(
             else "normal" if r["score"] >= 1.0
             else "low"
         )
-    # Planning estimate only. Local ASR, indexing and rendering are outside
-    # this value. It lets the agent compare a routed plan with all-High.
-    per_beat = {
+    # Mode budgets are project-level targets for a 30-minute film. Weight them
+    # by the routed beat mix instead of multiplying a project budget by every
+    # beat, which would produce impossible multi-billion-token estimates.
+    project_budget = {
         "max": 96_000_000,
         "xhigh": 48_000_000,
         "high": 24_000_000,
         "medium": 6_000_000,
         "low": 1_200_000,
     }
-    estimated_tokens = sum(counts[mode] * per_beat[mode] for mode in counts)
-    all_high = len(rows) * per_beat["high"]
+    beat_count = len(rows)
+    estimated_tokens = (
+        round(sum(counts[mode] * project_budget[mode] for mode in counts) / beat_count)
+        if beat_count else 0
+    )
+    all_high = project_budget["high"] if beat_count else 0
     return {
         "schema": 2,
         "source_status": report.get("status"),
@@ -184,6 +215,7 @@ def route(
             "max_is_reserved_for": ["critical evidence failures"],
             "issues_never_downgraded": True,
             "all_clean_projects_get_high": False,
+            "budget_basis": "project_target_weighted_by_beat_mode",
         },
         "beats": sorted(rows, key=lambda x: x["beat"] or 0),
     }

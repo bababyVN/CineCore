@@ -20,6 +20,7 @@ VIDEO = {".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts"}
 AUDIO = {".wav", ".flac", ".m4a", ".mp3", ".ogg", ".aac", ".opus"}
 IMAGE = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 SKIP_PARTS = {".git", ".cinecore", "stems", "__pycache__"}
+RESERVED_FIELDS = {"path", "kind", "fingerprint", "sha256", "bytes", "probe"}
 
 
 def kind(path: Path) -> str | None:
@@ -81,6 +82,10 @@ def _sidecar(path: Path) -> dict[str, Any]:
         raise ValueError(f"invalid sidecar {sidecar}: {exc}") from exc
     if not isinstance(value, dict):
         raise TypeError(f"sidecar must be an object: {sidecar}")
+    reserved = RESERVED_FIELDS.intersection(value)
+    if reserved:
+        names = ", ".join(sorted(reserved))
+        raise ValueError(f"sidecar cannot override canonical fields: {names}")
     return value
 
 

@@ -1,3 +1,5 @@
+import pytest
+
 from workers.adaptive_routing import route
 
 
@@ -72,9 +74,15 @@ def test_token_estimate_is_total_project_cost_not_average_beat_cost():
         {"beat": 2, "narration": "Rõ", "proposition": "Rõ",
          "selected": {"confidence": 0.99, "emotion": 0.9, "framing": 0.9}},
     ]}, high_fraction=0.0, low_fraction=0.0)
-    assert result["estimated_all_high_tokens"] == 48_000_000
-    assert result["estimated_context_tokens"] == 12_000_000
-    assert result["estimated_token_savings"] == 36_000_000
+    assert result["estimated_all_high_tokens"] == 24_000_000
+    assert result["estimated_context_tokens"] == 6_000_000
+    assert result["estimated_token_savings"] == 18_000_000
+
+
+def test_token_estimate_stays_project_scale_for_long_scripts():
+    result = route({"decisions": [{"beat": i} for i in range(180)]})
+    assert result["estimated_all_high_tokens"] == 24_000_000
+    assert result["estimated_context_tokens"] <= 24_000_000
 
 
 def test_critical_evidence_failures_are_not_hidden_by_a_tiny_high_cap():
@@ -99,3 +107,35 @@ def test_xhigh_escalation_keeps_max_for_critical_beats_only():
     assert modes[2] == "xhigh"
     assert result["max_beats"] == 1
     assert result["xhigh_beats"] == 1
+
+
+def test_routing_rejects_malformed_decision_container():
+    with pytest.raises(TypeError, match="decisions must be a list"):
+        route({"decisions": {"beat": 1}})
+
+
+def test_routing_treats_malformed_selected_take_as_missing():
+    result = route({"decisions": [{
+        "beat": 1,
+        "narration": None,
+        "proposition": None,
+        "selected": "not-an-object",
+    }]})
+    assert result["beats"][0]["risk"] == "critical"
+
+
+def test_routing_rejects_invalid_beat_ids():
+    with pytest.raises(TypeError, match="beat must be a non-negative integer"):
+        route({"decisions": [{"beat": "one"}]})
+
+
+def test_approved_graphic_fallback_is_not_routed_as_missing_video():
+    result = route({"decisions": [{
+        "beat": 81,
+        "narration": "Mẫu nặng 2 kg.",
+        "proposition": "cân mẫu",
+        "graphic": {"template": "stat_bar"},
+    }]}, low_fraction=1.0)
+    row = result["beats"][0]
+    assert row["recommended_mode"] == "low"
+    assert row["risk"] == "low"
