@@ -66,6 +66,10 @@ def run(binary):
         routing = read(routed)
         assert routing["total_beats"] == 3
         assert routing["estimated_context_tokens"] <= routing["estimated_all_high_tokens"]
+        direct_route = cli(
+            "studio-route", "--report", first / "report.json", "--escalation-mode", "max",
+        )
+        assert direct_route["schema"] == 2 and direct_route["total_beats"] == 3
         solved = first / "solved.json"
         fresh = cli("studio-check", *args, "--solved", solved)
         assert fresh["revision"] == a["revision"]
