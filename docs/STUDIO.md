@@ -22,9 +22,15 @@ Voice dùng clock từ word timings. Identity, accent và pronunciation đứng 
 
 research.json chỉ là kế hoạch. studio-discover có thể dùng catalog offline hoặc provider công khai khi --online. Provider lỗi được ghi vào provider_errors. Mọi candidate là unchecked và auto_approved=0. Agent hoặc người dùng phải duyệt URL, đoạn gốc, đúng trim và quyền.
 
+## Routing
+
+Sau `studio-plan`, chạy `cinecore studio-route --report PLAN/report.json --escalation-mode xhigh --out PLAN/adaptive-routing.json`. Lệnh này chỉ tạo queue mode và ước tính context. Nó không đổi cảnh, không duyệt quyền và không xuất bản. `studio-export` vẫn là cổng cuối.
+
 ## Release
 
 studio-check --solved lập lại toàn bộ kế hoạch rồi so sánh JSON serialize chính xác. studio-export kiểm tra SHA, nguồn local, duration, audio stream, cue và graphic. Nó không tự thay asset, không lặp nhạc ngắn, không lấp khoảng trống bằng audio tổng hợp. Nếu một beat chờ quyền, các beat khác có thể tiếp tục nhưng export cuối bị chặn.
+
+Trong Director Studio, nút xuất tự nhận timeline Studio và đổi thành `Studio Export (gated)`. Nút `Build CapCut + XML (legacy)` bị khóa trong project Studio để tránh bỏ qua cổng kiểm duyệt. Đường dẫn xuất tương đối được đặt bên trong thư mục project và luôn yêu cầu thư mục mới.
 
 ## Giới hạn
 

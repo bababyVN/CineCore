@@ -36,8 +36,9 @@ pub(crate) struct ProduceReq {
 }
 
 pub(crate) fn wizard_html() -> &'static str {
-    r#"<div class="local-bar" style="border-color:#22c55e;background:#0f172a">
-  <span style="font-size:12px;color:#4ade80;font-weight:700">1-Click Produce (v0.9.1):</span>
+    r#"<div class="local-bar" style="border-color:#f59e0b;background:#0f172a">
+  <span style="font-size:12px;color:#fbbf24;font-weight:700">Legacy 1-Click Produce (v0.9.1):</span>
+  <span title="This button uses the legacy produce pipeline. For evidence gates, use studio-init → studio-plan → studio-route → studio-check → studio-export." style="font-size:11px;color:#fcd34d">Legacy pipeline · Studio gates are separate</span>
   <input id="wizProjectDir" placeholder="Project Dir (VD: projects\my_docu)" style="min-width:190px;flex:1"/>
   <input id="wizVoice" placeholder="Bản thu giọng hoặc bản phối" style="min-width:180px;flex:1"/>
   <input id="wizSrt" placeholder="Phụ đề SRT (nếu có)" style="min-width:160px;flex:1"/>
@@ -49,7 +50,7 @@ pub(crate) fn wizard_html() -> &'static str {
   <select id="wizAspect"><option value="16:9">16:9 YouTube</option><option value="9:16">9:16 Shorts</option></select>
   <select id="wizBackend"><option value="local">Xử lý cục bộ</option><option value="auto">Tự động</option><option value="openai">OpenAI Astra</option><option value="gemini">Gemini BYOK</option></select>
   <label style="font-size:11px;color:#cbd5e1;display:flex;align-items:center;gap:4px"><input type="checkbox" id="wizHunt"/>Auto-Hunt</label>
-  <button class="btn-export" onclick="runProduceWizard()">Build CapCut + XML</button>
+  <button id="legacyProduceBtn" class="btn-export" onclick="runProduceWizard()">Build CapCut + XML (legacy)</button>
 </div>"#
 }
 

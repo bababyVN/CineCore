@@ -1,6 +1,6 @@
 # CineCore CLI 0.9.1
 
-The 89 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
+The 90 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
 
 Regenerate from the repository root after a release build with `python tools/cli_reference.py target/release/cinecore.exe`.
 
@@ -597,6 +597,14 @@ Choose witnessed shots and licensed cues, then write a local agent folder. Metad
 `cinecore studio-plan [OPTIONS] --project-dir <PROJECT_DIR>`
 
 `--project-dir` · `--out-dir` · `--strict`
+
+## studio-route
+
+Route a Studio report to Low, Medium, High, XHigh or Max by measured risk.
+
+`cinecore studio-route [OPTIONS] --report <REPORT>`
+
+`--report` · `--out` · `--escalation-mode` · `--high-fraction` · `--low-fraction`
 
 ## sync-check
 

@@ -18,6 +18,7 @@ Có thể thêm `--manifest sources.json` khi dùng vault, `--recording-ms` nế
 - search.json bỏ qua cảnh đã khóa nguồn, đồ họa và cảnh có lựa chọn phù hợp theo dữ liệu hiện có. Nếu chưa có vault, đây là dự kiến nhu cầu. Kiểm tra từ khóa và thông tin riêng tư trước khi gửi ra ngoài.
 - sound.json và graphics.json được lập khi có timeline đã chọn, vault và cartridge. Đây là đề xuất chưa đo nhịp bản nhạc, chưa nghe phối âm và chưa duyệt hình. Khi thiếu dữ liệu vẫn cần xử lý các lỗi trong project.json trước.
 - Khi giải timeline, kiểm tra cả tệp `*.editorial.json`. Chế độ produce có `--editorial-strict` để dừng khi còn cảnh cần duyệt.
+- Nút `Legacy 1-Click Produce` trong UI vẫn chạy pipeline cũ. Với nguồn và cổng Studio, dùng `studio-init` → `studio-plan` → `studio-route` → `studio-check` → `studio-export`.
 
 ## Điều khiển một cảnh
 

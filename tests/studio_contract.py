@@ -57,6 +57,15 @@ def run(binary):
         assert a["status"] == "PASS" and a["total"] == 3
         first = Path(a["folder"])
         assert (first / "START.md").exists() and read(first / "queue.json") == []
+        routed = folder / "adaptive-routing.json"
+        route_result = cli(
+            "studio-route", "--report", first / "report.json", "--out", routed,
+            "--escalation-mode", "xhigh",
+        )
+        assert routed.exists() and route_result is None
+        routing = read(routed)
+        assert routing["total_beats"] == 3
+        assert routing["estimated_context_tokens"] <= routing["estimated_all_high_tokens"]
         solved = first / "solved.json"
         fresh = cli("studio-check", *args, "--solved", solved)
         assert fresh["revision"] == a["revision"]

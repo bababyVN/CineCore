@@ -35,7 +35,7 @@ struct CueReq {
     visual_cue: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct ActionReq {
     cartridge: Option<String>,
     siglip_threshold: Option<f64>,
@@ -47,6 +47,18 @@ struct ActionReq {
     scope: Option<String>,
     phase: Option<String>,
     cookies_browser: Option<String>,
+    out_dir: Option<String>,
+    #[serde(default)]
+    register_in_capcut: bool,
+}
+
+/// Locate the Studio project root from a solved plan path.
+fn studio_project_root(cfg: &StudioConfig) -> Result<PathBuf> {
+    cfg.solved_path
+        .ancestors()
+        .find(|p| p.join("studio.json").is_file() && p.join("blueprint.json").is_file())
+        .map(Path::to_owned)
+        .ok_or_else(|| anyhow!("Studio project root not found near {}", cfg.solved_path.display()))
 }
 
 fn read_body_json<T: for<'de> Deserialize<'de>>(req: &mut tiny_http::Request) -> Result<T> {
@@ -134,6 +146,7 @@ fn build_state_json(cfg: &StudioConfig) -> Result<serde_json::Value> {
         "available_cartridges": list_cartridges(&cfg.cartridges_dir),
         "has_blueprint": cfg.blueprint_path.as_ref().is_some_and(|p| p.is_file()),
         "has_manifest": cfg.manifest_path.as_ref().is_some_and(|p| p.is_file()),
+        "is_studio": solved.studio.is_some(),
         "stats": {
             "nodes": solved.nodes.len(),
             "vault_atoms": vault.atoms.len(),
@@ -216,7 +229,7 @@ const STUDIO_HTML: &str = r#"<!doctype html>
 <html lang="vi">
 <head>
 <meta charset="utf-8"/>
-<title>CineCore v1.0 Director Studio</title>
+<title>CineCore v0.9.1 Director Studio</title>
 <style>
   :root { --bg:#0d0f14; --panel:#161a23; --card:#1f2430; --accent:#facc15; --cyan:#38bdf8; --red:#f87171; --green:#34d399; --txt:#e5e7eb; --muted:#9ca3af; }
   * { box-sizing:border-box; }
@@ -259,14 +272,14 @@ const STUDIO_HTML: &str = r#"<!doctype html>
 <body>
 <header>
   <div class="brand">
-    <h1 id="title">CineCore v1.1 Director Studio</h1>
+    <h1 id="title">CineCore v0.9.1 Director Studio</h1>
     <div class="stats" id="stats"></div>
   </div>
   <div class="actions">
     <select id="cartSelect"></select>
     <button onclick="resolveAll()">Re-Solve</button>
     <button class="btn-hunt" onclick="huntGaps()">Hunt Gaps (Săn bù cảnh yếu)</button>
-    <button class="btn-export" onclick="exportCapcut()">Export CapCut</button>
+    <button id="exportBtn" class="btn-export" onclick="exportCapcut()" title="Legacy export for non-Studio timelines">Export CapCut (legacy)</button>
   </div>
 </header>
 <div class="local-bar">
@@ -342,6 +355,17 @@ async function api(url, body=null) {
 async function loadState() {
   STATE = await api('/api/state');
   document.getElementById('title').textContent = `${STATE.project_name} — ${STATE.video_title || STATE.cartridge_name}`;
+  const exportBtn = document.getElementById('exportBtn');
+  if (STATE.is_studio) {
+    exportBtn.textContent = 'Studio Export (gated)';
+    exportBtn.title = 'Rechecks Studio evidence, rights, hashes and timing before export';
+    exportBtn.onclick = exportStudio;
+    const legacy = document.getElementById('legacyProduceBtn');
+    if (legacy) {
+      legacy.disabled = true;
+      legacy.title = 'Disabled for Studio projects. Use Studio Export (gated).';
+    }
+  }
   const st = STATE.stats;
   document.getElementById('stats').innerHTML = `
     <span class="pill">Nodes: <b>${st.nodes}</b></span>
@@ -492,6 +516,16 @@ async function exportCapcut() {
   } catch(e) { toast(e.message, true); }
 }
 
+async function exportStudio() {
+  const out = window.prompt('Thư mục xuất Studio mới (để trống dùng mặc định):', 'studio-export');
+  if (out === null) return;
+  toast('Đang chạy Studio release gate và xuất CapCut + XML…');
+  try {
+    const r = await api('/api/export-studio', {out_dir: out.trim(), register_in_capcut: false});
+    toast(`Studio export PASS: ${r.output} · ${r.draft_dir}`);
+  } catch(e) { toast(e.message, true); }
+}
+
 async function openVault(nodeId) {
   VAULT_NODE_ID = nodeId;
   if (!VAULT) VAULT = await api('/api/vault');
@@ -543,7 +577,7 @@ loadState();
 pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
     let server = tiny_http::Server::http(&cfg.addr)
         .map_err(|e| anyhow!("Failed to bind Studio Web UI at {}: {e}", cfg.addr))?;
-    println!("CineCore v1.0 Director Studio listening on http://{} (Ctrl+C to exit)", cfg.addr);
+    println!("CineCore v0.9.1 Director Studio listening on http://{} (Ctrl+C to exit)", cfg.addr);
 
     for mut req in server.incoming_requests() {
         let method = req.method().as_str().to_uppercase();
@@ -663,10 +697,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
             }
         } else if method == "POST" && url == "/api/resolve" {
             let res: Result<_> = (|| {
-                let body: ActionReq = read_body_json(&mut req).unwrap_or(ActionReq {
-                    cartridge: None, siglip_threshold: None, max_beats: None, draft_name: None, local_dir: None,
-                    urls: None, cue: None, scope: None, phase: None, cookies_browser: None,
-                });
+                let body: ActionReq = read_body_json(&mut req).unwrap_or_default();
                 let cart_p = body.cartridge.as_deref()
                     .map(|c| cfg.cartridges_dir.join(format!("{c}.toml")))
                     .filter(|p| p.is_file())
@@ -689,10 +720,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
             }
         } else if method == "POST" && url == "/api/hunt-gaps" {
             let res: Result<_> = (|| {
-                let body: ActionReq = read_body_json(&mut req).unwrap_or(ActionReq {
-                    cartridge: None, siglip_threshold: None, max_beats: None, draft_name: None, local_dir: None,
-                    urls: None, cue: None, scope: None, phase: None, cookies_browser: None,
-                });
+                let body: ActionReq = read_body_json(&mut req).unwrap_or_default();
                 let Some(mf_p) = cfg.manifest_path.as_ref().filter(|p| p.is_file()) else {
                     return Err(anyhow!("Studio started without --manifest; cannot run hunt-gaps."));
                 };
@@ -814,10 +842,7 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
             }
         } else if method == "POST" && url == "/api/export-capcut" {
             let res: Result<_> = (|| {
-                let body: ActionReq = read_body_json(&mut req).unwrap_or(ActionReq {
-                    cartridge: None, siglip_threshold: None, max_beats: None, draft_name: None, local_dir: None,
-                    urls: None, cue: None, scope: None, phase: None, cookies_browser: None,
-                });
+                let body: ActionReq = read_body_json(&mut req).unwrap_or_default();
                 cinecore_studio::guard_legacy(&cfg.solved_path)?;
                 let tl = SolvedTimeline::load(&cfg.solved_path)?;
                 let vs = VaultStore::load(&cfg.vault_path)?;
@@ -834,6 +859,34 @@ pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
             match res {
                 Ok(v) => { let _ = req.respond(json_resp(v, 200)); }
                 Err(e) => { let _ = req.respond(json_resp(json!({"error": e.to_string()}), 500)); }
+            }
+        } else if method == "POST" && url == "/api/export-studio" {
+            let res: Result<_> = (|| {
+                let body: ActionReq = read_body_json(&mut req)?;
+                let root = studio_project_root(cfg)?;
+                let out = body
+                    .out_dir
+                    .filter(|v| !v.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| root.join("studio-export"));
+                let out = if out.is_absolute() { out } else { root.join(out) };
+                let release = cinecore_studio::Release::authorize(&root, &cfg.solved_path)?;
+                let result = cinecore_export::studio::export(
+                    &release,
+                    &out,
+                    None,
+                    body.register_in_capcut,
+                )?;
+                Ok(json!({
+                    "output": out,
+                    "draft_dir": result.draft_dir,
+                    "revision": release.report().revision,
+                    "registered": body.register_in_capcut
+                }))
+            })();
+            match res {
+                Ok(v) => { let _ = req.respond(json_resp(v, 200)); }
+                Err(e) => { let _ = req.respond(json_resp(json!({"error": e.to_string()}), 400)); }
             }
         } else if method == "POST" && url == "/api/produce" {
             let res: Result<_> = (|| {

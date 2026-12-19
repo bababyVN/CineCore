@@ -10,6 +10,7 @@ Mục tiêu là tăng chất lượng cảm nhận được trên mỗi token v�
 - Bộ `workers/adaptive_routing.py` tìm beat khó để nâng lên High, đưa beat sạch xuống Low và giữ ca còn lại ở Medium thay vì chạy High cho cả video. Report ghi cả ước tính token và phần tiết kiệm theo kế hoạch.
 - `workers/media_extractor.py` tạo một chỉ mục local chung cho video, audio và ảnh, có hash, stream facts và sidecar nhãn. CLI gọi bằng `cinecore media-index`. File không đổi được tái sử dụng.
 - Có thêm XHigh và Max. XHigh dành cho flagship. Max là ngân sách hữu hạn cho beat critical có giá trị thông tin cao và luôn cần duyệt cuối.
+- `cinecore studio-route` đã nối adaptive routing vào CLI. Nó đọc `report.json`, ghi queue mode và ước tính token. Nó không tự đổi cảnh hoặc tự duyệt nguồn.
 
 ## Thứ tự đầu tư tiếp theo
 
@@ -69,6 +70,13 @@ Ví dụ định tuyến sau khi có `report.json`:
 
 ```text
 python workers/adaptive_routing.py report.json --high-fraction 0.15 --low-fraction 0.40 --out adaptive-routing.json
+```
+
+Hoặc dùng CLI sau khi chạy `studio-plan`:
+
+```text
+cinecore studio-route --report studio-plans/REVISION/report.json \
+  --escalation-mode xhigh --out studio-plans/REVISION/adaptive-routing.json
 ```
 
 `adaptive-routing.json` là hàng đợi cho agent. Nó không tự duyệt quyền và không tự đổi cảnh.

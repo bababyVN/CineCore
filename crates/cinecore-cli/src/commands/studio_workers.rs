@@ -30,6 +30,23 @@ fn finish(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn finish_json(cmd: &mut Command) -> Result<()> {
+    let output = cmd.output().context(
+        "Could not start the Studio worker. Check CINECORE_PYTHON and installation paths.",
+    )?;
+    ensure!(
+        output.status.success(),
+        "Studio worker exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.trim().is_empty() {
+        print!("{stdout}");
+    }
+    Ok(())
+}
+
 fn find(tool: &str) -> Option<PathBuf> {
     let exe = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -93,6 +110,37 @@ pub(super) fn media_index(args: MediaIndex) -> Result<()> {
             .arg("--out")
             .arg(args.out),
     )
+}
+
+/// Route a completed Studio report to the cheapest safe editorial modes.
+#[derive(clap::Args)]
+pub(super) struct Route {
+    #[arg(long)]
+    report: PathBuf,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long, default_value = "high", value_parser = ["high", "xhigh", "max"])]
+    escalation_mode: String,
+    #[arg(long, default_value_t = 0.2)]
+    high_fraction: f64,
+    #[arg(long, default_value_t = 0.4)]
+    low_fraction: f64,
+}
+
+pub(super) fn route(args: Route) -> Result<()> {
+    let mut cmd = worker("adaptive_routing.py")?;
+    cmd
+        .arg(&args.report)
+        .arg("--escalation-mode")
+        .arg(&args.escalation_mode)
+        .arg("--high-fraction")
+        .arg(args.high_fraction.to_string())
+        .arg("--low-fraction")
+        .arg(args.low_fraction.to_string());
+    if let Some(out) = args.out {
+        cmd.arg("--out").arg(out);
+    }
+    finish_json(&mut cmd)
 }
 
 pub(super) fn index(args: Index) -> Result<()> {
