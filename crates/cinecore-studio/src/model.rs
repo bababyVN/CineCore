@@ -713,3 +713,28 @@ impl StudioBrief {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod production_mode_tests {
+    use super::*;
+
+    #[test]
+    fn flagship_modes_are_finite_and_require_review() {
+        assert_eq!("x-high".parse::<ProductionMode>().unwrap(), ProductionMode::XHigh);
+        assert_eq!("max".parse::<ProductionMode>().unwrap(), ProductionMode::Max);
+        for mode in [ProductionMode::XHigh, ProductionMode::Max] {
+            let policy = mode.policy();
+            assert!(policy.requires_final_review);
+            assert!(policy.value_of_information_gate);
+            assert!(policy.soft_context_limit_tokens_30m > policy.target_context_tokens_30m);
+        }
+    }
+
+    #[test]
+    fn medium_remains_the_default_roi_mode() {
+        let policy = ProductionMode::default().policy();
+        assert_eq!(policy.mode, ProductionMode::Medium);
+        assert!(!policy.requires_final_review);
+        assert!(policy.target_context_tokens_30m < ProductionMode::High.policy().target_context_tokens_30m);
+    }
+}
