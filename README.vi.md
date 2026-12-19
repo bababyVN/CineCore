@@ -104,12 +104,14 @@ chỉ mục nguồn → đoạn đã quan sát → quyết định của agent
 | Hồ sơ quyền | Nguồn gốc, ghi công, trạng thái và hash đi cùng bản xuất. |
 | Cổng release | Quyết định nguồn, timing, voice hoặc quyền chưa xong sẽ chặn xuất cuối. |
 
-## Ba mode sản xuất
+## Năm mode sản xuất
 
 Mode là ngân sách nỗ lực của agent. Mọi mode vẫn giữ bằng chứng, quyền, đồng hồ và cổng release.
 
 | Mode | Dùng cho | Mục tiêu tham khảo mỗi video 30 phút | Ứng viên / beat | Nghiên cứu / phản biện |
 | --- | --- | ---: | ---: | ---: |
+| **Max** | Nghiên cứu khó hoặc thử nghiệm cần giá trị thông tin cao | 96M token, trần mềm 160M | 32 / 10 phương án | 6 / 6 vòng, luôn duyệt cuối |
+| **XHigh** | Phim flagship sau định tuyến thích ứng | 48M token, trần mềm 80M | 18 / 6 phương án | 4 / 4 vòng, luôn duyệt cuối |
 | **High** | Phim chủ lực, diễn xuất khó, sự kiện tranh chấp | 24M token, trần mềm 40M | 12 / 4 phương án | 3 / 3 vòng |
 | **Medium** | Bản phát hành thường của cá nhân có trình độ | 6M token, trần mềm 10M | 6 / 2 phương án | 2 / 2 vòng |
 | **Low** | Beat rõ và sản xuất số lượng lớn | 1,2M token, trần mềm 2M | 3 / 0 phương án | 1 / 1 vòng |
@@ -132,6 +134,17 @@ python tools/install.py --python-venv
 cargo build --locked --release --bin cinecore
 target/release/cinecore doctor
 ```
+
+Nên tạo chỉ mục bằng chứng local trước khi agent chọn tư liệu:
+
+```bash
+target/release/cinecore media-index \
+  --input /duong/dan/media \
+  --out /duong/dan/media/.cinecore/media_index.json
+```
+
+Chỉ mục gồm video, audio và ảnh, lưu hash cùng thông tin stream, rồi tái sử
+dụng file không đổi. Stage này giữ media tại máy.
 
 Chạy project metadata mẫu:
 

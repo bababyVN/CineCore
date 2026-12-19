@@ -110,6 +110,8 @@ The mode is the agent's effort budget. Every mode keeps evidence, rights, timing
 
 | Mode | Best for | Planning target for a 30-minute project | Candidates / beat | Research / critique |
 | --- | --- | ---: | ---: | ---: |
+| **Max** | Hard research or one-off experiments with high value of information | 96M tokens, 160M soft ceiling | 32 / 10 alternatives | 6 / 6 passes, final review required |
+| **XHigh** | Flagship films after adaptive routing | 48M tokens, 80M soft ceiling | 18 / 6 alternatives | 4 / 4 passes, final review required |
 | **High** | Flagship films, difficult acting, contested facts | 24M tokens, 40M soft ceiling | 12 / 4 alternatives | 3 / 3 passes |
 | **Medium** | A skilled individual's normal release | 6M tokens, 10M soft ceiling | 6 / 2 alternatives | 2 / 2 passes |
 | **Low** | Clear beats and high-volume production | 1.2M tokens, 2M soft ceiling | 3 / 0 alternatives | 1 / 1 pass |
@@ -132,6 +134,17 @@ python tools/install.py --python-venv
 cargo build --locked --release --bin cinecore
 target/release/cinecore doctor
 ```
+
+Build a reusable local evidence index before asking an agent to choose media:
+
+```bash
+target/release/cinecore media-index \
+  --input /path/to/media \
+  --out /path/to/media/.cinecore/media_index.json
+```
+
+The index covers video, audio and images, stores hashes and stream facts, and
+reuses unchanged files. Media stays local during this stage.
 
 Create and check the metadata-first example:
 

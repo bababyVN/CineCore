@@ -9,13 +9,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 
+ACTION_WORDS = re.compile(
+    r"\b(bị|đánh|giết|rơi|chạy|bắt|trốn|cứu|nổ|khóc|cười|la|đập|mất|chết)\b",
+    flags=re.IGNORECASE,
+)
+CAUSE_WORDS = re.compile(
+    r"\b(vì|do|khiến|dẫn đến|sau đó|nhưng|tuy nhiên|để rồi|bởi)\b",
+    flags=re.IGNORECASE,
+)
+EMOTION_WORDS = re.compile(
+    r"\b(sợ|đau|hy vọng|tham|hối hận|hoang mang|nức nở|mỉm cười|cô độc|kinh hoàng|xót xa)\b",
+    flags=re.IGNORECASE,
+)
 
-ACTION_WORDS = re.compile(r"\b(bị|đánh|giết|rơi|chạy|bắt|trốn|cứu|nổ|khóc|cười|la|đập|mất|chết)\b", re.I)
-CAUSE_WORDS = re.compile(r"\b(vì|do|khiến|dẫn đến|sau đó|nhưng|tuy nhiên|để rồi|bởi)\b", re.I)
-EMOTION_WORDS = re.compile(r"\b(sợ|đau|hy vọng|tham|hối hận|hoang mang|nức nở|mỉm cười|cô độc|kinh hoàng|xót xa)\b", re.I)
+
+def _number(value: object, default: float = 0.0) -> float:
+    """Read report numbers defensively so one malformed beat cannot stop routing."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
 
 
 def _score(row: dict) -> tuple[float, list[str]]:
@@ -24,9 +42,12 @@ def _score(row: dict) -> tuple[float, list[str]]:
     narration = row.get("narration", "")
     visual = row.get("proposition", "")
     score = 0.0
-    confidence = float(selected.get("confidence", 0.0) or 0.0)
-    emotion = float(selected.get("emotion", 0.0) or 0.0)
-    framing = float(selected.get("framing", 0.0) or 0.0)
+    confidence = _number(selected.get("confidence"))
+    emotion = _number(selected.get("emotion"))
+    framing = _number(selected.get("framing"))
+    if not selected:
+        score += 4.0
+        reasons.append("missing_selected_take")
     if confidence < 0.86:
         score += 2.0
         reasons.append("low_visual_confidence")
@@ -45,6 +66,12 @@ def _score(row: dict) -> tuple[float, list[str]]:
     if row.get("issues"):
         score += 3.0
         reasons.append("existing_issue")
+    if row.get("pending"):
+        score += 0.75
+        reasons.append("pending_candidates")
+    if selected.get("performance") and emotion < 0.5:
+        score += 1.25
+        reasons.append("performance_uncertain")
     if len(narration.split()) >= 28:
         score += 0.75
         reasons.append("dense_sentence")
@@ -54,7 +81,15 @@ def _score(row: dict) -> tuple[float, list[str]]:
     return score, reasons
 
 
-def route(report: dict, high_fraction: float = 0.2, low_fraction: float = 0.4) -> dict:
+def route(
+    report: dict,
+    high_fraction: float = 0.2,
+    low_fraction: float = 0.4,
+    escalation_mode: str = "high",
+) -> dict:
+    escalation_mode = escalation_mode.strip().lower().replace("-", "")
+    if escalation_mode not in {"high", "xhigh", "max"}:
+        raise ValueError("escalation_mode must be high, xhigh or max")
     rows = []
     for row in report.get("decisions", []):
         score, reasons = _score(row)
@@ -62,7 +97,15 @@ def route(report: dict, high_fraction: float = 0.2, low_fraction: float = 0.4) -
     rows.sort(key=lambda x: (-x["score"], x["beat"] or 0))
     difficult = [r for r in rows if r["score"] >= 2.0]
     # Keep High bounded even if a noisy report marks every beat as difficult.
-    cap = max(1, round(len(rows) * max(0.05, min(0.5, high_fraction))))
+    fraction_limit = 1.0 if escalation_mode in {"xhigh", "max"} else 0.5
+    cap = round(len(rows) * max(0.05, min(fraction_limit, high_fraction))) if difficult else 0
+    if difficult:
+        cap = max(1, cap)
+    # A critical beat is never silently left in Medium just because a caller
+    # chose a small High fraction. The cap remains a useful default for noisy
+    # reports, while evidence failures always escalate.
+    critical = [r for r in difficult if r["score"] >= 5.0]
+    cap = max(cap, len(critical))
     high = difficult[:cap]
     high_ids = {r["beat"] for r in high}
     # Low is reserved for clean, local, low-ambiguity beats. A beat with an
@@ -80,26 +123,52 @@ def route(report: dict, high_fraction: float = 0.2, low_fraction: float = 0.4) -
     low = easy[:low_cap]
     low_ids = {r["beat"] for r in low}
     for r in rows:
-        r["recommended_mode"] = (
-            "high" if r["beat"] in high_ids else "low" if r["beat"] in low_ids else "medium"
-        )
+        if r["beat"] in high_ids:
+            # Max is reserved for critical evidence failures. XHigh is the
+            # flagship escalation for ordinary difficult beats. This keeps a
+            # broad request from turning every uncertain beat into Max.
+            if escalation_mode == "max" and r["score"] >= 5.0:
+                mode = "max"
+            elif escalation_mode in {"xhigh", "max"}:
+                mode = "xhigh"
+            else:
+                mode = "high"
+        else:
+            mode = "low" if r["beat"] in low_ids else "medium"
+        r["recommended_mode"] = mode
     counts = {
-        "high": len(high),
-        "medium": len(rows) - len(high) - len(low),
+        "max": sum(r["recommended_mode"] == "max" for r in rows),
+        "xhigh": sum(r["recommended_mode"] == "xhigh" for r in rows),
+        "high": sum(r["recommended_mode"] == "high" for r in rows),
+        "medium": sum(r["recommended_mode"] == "medium" for r in rows),
         "low": len(low),
     }
+    for r in rows:
+        r["risk"] = (
+            "critical" if r["score"] >= 5.0
+            else "high" if r["score"] >= 2.0
+            else "normal" if r["score"] >= 1.0
+            else "low"
+        )
     # Planning estimate only. Local ASR, indexing and rendering are outside
     # this value. It lets the agent compare a routed plan with all-High.
-    per_beat = {"high": 24_000_000, "medium": 6_000_000, "low": 1_200_000}
-    estimated_tokens = sum(
-        counts[mode] * per_beat[mode] / len(rows) for mode in counts
-    ) if rows else 0
-    all_high = len(rows) * per_beat["high"] / len(rows) if rows else 0
+    per_beat = {
+        "max": 96_000_000,
+        "xhigh": 48_000_000,
+        "high": 24_000_000,
+        "medium": 6_000_000,
+        "low": 1_200_000,
+    }
+    estimated_tokens = sum(counts[mode] * per_beat[mode] for mode in counts)
+    all_high = len(rows) * per_beat["high"]
     return {
         "schema": 2,
         "source_status": report.get("status"),
         "total_beats": len(rows),
+        "max_beats": counts["max"],
+        "xhigh_beats": counts["xhigh"],
         "high_beats": counts["high"],
+        "escalated_beats": counts["max"] + counts["xhigh"] + counts["high"],
         "medium_beats": counts["medium"],
         "low_beats": counts["low"],
         "high_fraction": round(len(high) / len(rows), 4) if rows else 0.0,
@@ -107,6 +176,15 @@ def route(report: dict, high_fraction: float = 0.2, low_fraction: float = 0.4) -
         "estimated_context_tokens": round(estimated_tokens),
         "estimated_all_high_tokens": round(all_high),
         "estimated_token_savings": round(max(0.0, all_high - estimated_tokens)),
+        "estimated_token_savings_ratio": round(max(0.0, all_high - estimated_tokens) / all_high, 4) if all_high else 0.0,
+        "routing_policy": {
+            "local_first": True,
+            "high_is_reserved_for": ["critical", "high"],
+            "escalation_mode": escalation_mode,
+            "max_is_reserved_for": ["critical evidence failures"],
+            "issues_never_downgraded": True,
+            "all_clean_projects_get_high": False,
+        },
         "beats": sorted(rows, key=lambda x: x["beat"] or 0),
     }
 
@@ -117,9 +195,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path)
     ap.add_argument("--high-fraction", type=float, default=0.2)
     ap.add_argument("--low-fraction", type=float, default=0.4)
+    ap.add_argument("--escalation-mode", choices=("high", "xhigh", "max"), default="high")
     args = ap.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8-sig"))
-    result = route(report, args.high_fraction, args.low_fraction)
+    result = route(report, args.high_fraction, args.low_fraction, args.escalation_mode)
     text = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.out:
         args.out.write_text(text, encoding="utf-8")

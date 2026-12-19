@@ -643,7 +643,13 @@ pub fn build_sound_design_plan_with_grid(
             !tl.nodes[j].node.is_section_start && tl.nodes[j].node.section_number==n.section_number {j+=1;}
         let span=tl.nodes[j-1].node.end_ms.saturating_sub(n.start_ms);
         let key=mood_to_key(n.mood);
-        if span>=12000 && !has_named_sections && tl.bgm_by_mood.get(&key).is_some_and(|p|!p.trim().is_empty()){
+        // A deliberate incoming-sound edit on a hero beat can mark a short
+        // story turn. A mood tag alone must not churn the music every cut.
+        let marked_turn = n.tier == BeatTier::Hero && n.j_cut_ms > 0
+            && n.j_cut_ms <= n.start_ms && tl.voice_path.trim().is_empty()
+            && !n.important_audio();
+        if (marked_turn || (span >= 12000 && !has_named_sections))
+            && tl.bgm_by_mood.get(&key).is_some_and(|p|!p.trim().is_empty()){
             node_mood_keys[i..j].fill(key);
         }else if i>0 && span<6000 && !n.is_section_start && n.section_number==tl.nodes[i-1].node.section_number{
             let keep=node_mood_keys[i-1].clone();
@@ -838,6 +844,22 @@ mod editorial_tests {
             SolvedNode{node:StoryNode{id:1,end_ms:3000,narration:"Đầu".into(),..Default::default()},chosen_atom_id:Some("a".into()),..Default::default()},
             SolvedNode{node:StoryNode{id:2,start_ms:3000,end_ms:6500,mood:Mood::Tense,narration:"Đến đây bất ngờ".into(),words,..Default::default()},
                 chosen_atom_id:Some("b".into()),..Default::default()}],..Default::default()}
+    }
+    #[test]
+    fn short_mood_change_needs_a_cue_and_must_preserve_dialogue() {
+        let mut tl = script();
+        tl.voice_path.clear();
+        tl.bgm_by_mood.insert("neutral".into(), "a.wav".into());
+        tl.bgm_by_mood.insert("tense".into(), "b.wav".into());
+        tl.nodes[1].node.tier = BeatTier::Hero;
+        let spec: CartridgeSpec = serde_json::from_str(r#"{"name":"test"}"#).unwrap();
+        let music = |t: &SolvedTimeline| build_sound_design_plan(t, &VaultStore::default(), &spec, None)
+            .bgm_segments.last().unwrap().mood_key.clone();
+        assert_eq!(music(&tl), "neutral");
+        tl.nodes[1].node.j_cut_ms = 500;
+        assert_eq!(music(&tl), "tense");
+        tl.nodes[1].node.tier = BeatTier::Quote;
+        assert_eq!(music(&tl), "neutral");
     }
     #[test]
     fn editorial_music_ducks_before_dialogue_and_preserves_mutes(){

@@ -53,6 +53,7 @@ pub(super) fn doctor() -> Result<()> {
         "voice_f5.py",
         "align_voice.py",
         "deep_analyze.py",
+        "media_extractor.py",
     ]
     .into_iter()
     .map(|w| (w, cinecore_ir::workers_dir().join(w).is_file()))
@@ -75,6 +76,25 @@ pub(super) struct Index {
     #[arg(long)]
     catalog: PathBuf,
 }
+
+/// Build the shared local evidence index for video, audio and images.
+#[derive(clap::Args)]
+pub(super) struct MediaIndex {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn media_index(args: MediaIndex) -> Result<()> {
+    finish(
+        worker("media_extractor.py")?
+            .arg(args.input)
+            .arg("--out")
+            .arg(args.out),
+    )
+}
+
 pub(super) fn index(args: Index) -> Result<()> {
     finish(
         worker("studio_research.py")?

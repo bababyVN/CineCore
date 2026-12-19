@@ -12,7 +12,8 @@ pub(super) struct Init {
     project_dir: PathBuf,
     #[arg(long)]
     genre: String,
-    /// Editorial effort mode. Medium is the default ROI setting.
+    /// Editorial effort mode. Medium is the default ROI setting. XHigh and Max
+    /// always keep a final agent/user review gate.
     #[arg(long, default_value = "medium")]
     mode: String,
     /// Approved creative intent. No automatic script rewrite.

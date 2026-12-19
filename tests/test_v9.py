@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from workers import face_verify, source_hunter as hunter, video_read, music_index
+from workers import face_verify, media_extractor, source_hunter as hunter, video_read, music_index
 from workers.source_windows import transcript_window, section
 from workers.watch_critic import review_windows
 from workers.web_extract import extract
@@ -25,6 +25,29 @@ def test_query_keeps_entities_and_accents():
     assert hunter._build_clean_query("", "", "", True, custom, "now") == "recent portrait"
     assert hunter._build_clean_query("", "", "", False, custom) == "red carpet interview"
     assert hunter._build_clean_query("X", "", "", False, ["Đà Nẵng"]) == "Đà Nẵng"
+
+
+def test_media_extractor_reuses_local_evidence_and_keeps_sidecar_labels(tmp_path, monkeypatch):
+    root = tmp_path / "media"
+    root.mkdir()
+    video = root / "scene.mp4"
+    audio = root / "theme.wav"
+    photo = root / "map.png"
+    video.write_bytes(b"video-bytes")
+    audio.write_bytes(b"audio-bytes")
+    photo.write_bytes(b"image-bytes")
+    (root / "scene.media.json").write_text('{"role":"establishing","license":"owned"}', encoding="utf-8")
+    monkeypatch.setattr(media_extractor, "_probe", lambda path, ffprobe="ffprobe": {
+        "duration_ms": 1200, "bit_rate": 1000, "streams": [{"codec_type": "video"}]
+    })
+    out = root / ".cinecore" / "media_index.json"
+    first = media_extractor.extract(root, out)
+    assert len(first["assets"]) == 3
+    scene = next(item for item in first["assets"] if item["path"] == "scene.mp4")
+    assert scene["kind"] == "video" and scene["role"] == "establishing"
+    second = media_extractor.extract(root, out)
+    assert second["reused"] == 3
+    assert all("sha256" in item for item in second["assets"])
 
 
 @pytest.mark.parametrize("ext,raw", [

@@ -25,20 +25,25 @@ class ProductionMode:
     critique_passes: int
     emotional_timing_weight: float
     intentional_lead_lag_ms: int
+    requires_final_review: bool
+    value_of_information_gate: bool
 
 
 POLICIES = {
-    "high": ProductionMode("high", 24_000_000, 40_000_000, 256, 12, 4, 3, 3, 1.25, 1_600),
-    "medium": ProductionMode("medium", 6_000_000, 10_000_000, 96, 6, 2, 2, 2, 1.2, 900),
-    "low": ProductionMode("low", 1_200_000, 2_000_000, 24, 3, 0, 1, 1, 0.9, 300),
+    "max": ProductionMode("max", 96_000_000, 160_000_000, 1_024, 32, 10, 6, 6, 1.45, 2_400, True, True),
+    "xhigh": ProductionMode("xhigh", 48_000_000, 80_000_000, 512, 18, 6, 4, 4, 1.35, 2_000, True, True),
+    "high": ProductionMode("high", 24_000_000, 40_000_000, 256, 12, 4, 3, 3, 1.25, 1_600, False, False),
+    "medium": ProductionMode("medium", 6_000_000, 10_000_000, 96, 6, 2, 2, 2, 1.2, 900, False, False),
+    "low": ProductionMode("low", 1_200_000, 2_000_000, 24, 3, 0, 1, 1, 0.9, 300, False, False),
 }
 
 
 def policy(mode: str) -> ProductionMode:
+    mode = mode.strip().lower().replace("-", "")
     try:
-        return POLICIES[mode.strip().lower()]
+        return POLICIES[mode]
     except KeyError as exc:
-        raise ValueError("mode must be high, medium or low") from exc
+        raise ValueError("mode must be max, xhigh, high, medium or low") from exc
 
 
 def scaled_budget(mode: str, duration_seconds: float, beat_count: int) -> dict[str, int]:
@@ -57,6 +62,8 @@ def scaled_budget(mode: str, duration_seconds: float, beat_count: int) -> dict[s
         "alternative_limit": p.alternatives_per_beat,
         "research_passes": p.research_passes,
         "critique_passes": p.critique_passes,
+        "requires_final_review": p.requires_final_review,
+        "value_of_information_gate": p.value_of_information_gate,
     }
 
 

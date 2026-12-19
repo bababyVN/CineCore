@@ -1371,6 +1371,8 @@ fn assemble(
         };
 
         let mut cursor = 0u64;
+        let mut current_song = String::new();
+        let mut song_origin = 0;
         for bc in &active_plan.bgm_segments {
             let bs = bc.start_ms * MS_TO_US;
             let be = (bc.end_ms * MS_TO_US).min(total_end_us);
@@ -1388,11 +1390,19 @@ fn assemble(
                 cursor = cursor.max(be);
                 continue;
             };
+            // An incoming track starts at its own head. Gain changes on the
+            // same track must continue the phrase. Explicit maps use the
+            // existing project clock for their drops and hard stops.
+            if current_song != aid {
+                current_song.clone_from(&aid);
+                song_origin = if tl.music_structure.as_ref().is_some_and(|m|
+                    m.path.is_empty() || m.path == resolved_bgm_path) { 0 } else { cursor.min(bs) };
+            }
 
             if bs > cursor {
                 let mut g = cursor;
                 while g < bs {
-                    let src_s = g % bdur;
+                    let src_s = (g - song_origin) % bdur;
                     let chunk = (bs - g).min(bdur - src_s);
                     let refs = attach_audio_refs();
                     a2_segs.push(make_audio_segment(
@@ -1408,7 +1418,7 @@ fn assemble(
             }
             let mut cur = bs;
             while cur < be {
-                let src_s = cur % bdur;
+                let src_s = (cur - song_origin) % bdur;
                 let chunk = (be - cur).min(bdur - src_s);
                 let refs = attach_audio_refs();
                 a2_segs.push(make_audio_segment(&aid, cur, chunk, src_s, bc.volume, refs));
@@ -1418,8 +1428,11 @@ fn assemble(
         }
         if cursor < total_end_us {
             if let Some((aid, bdur)) = get_or_add_bgm(&tl.bgm_path) {
+                if current_song != aid {
+                    song_origin = if tl.music_structure.is_some() { 0 } else { cursor };
+                }
                 while cursor < total_end_us {
-                    let src_s = cursor % bdur;
+                    let src_s = (cursor - song_origin) % bdur;
                     let chunk = (total_end_us - cursor).min(bdur - src_s);
                     let refs = attach_audio_refs();
                     a2_segs.push(make_audio_segment(

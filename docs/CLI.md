@@ -574,7 +574,15 @@ Attach Studio to a blueprint or start from SRT, without reading media.
 
 `cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT> [--mode <MODE>]`
 
-`--project-dir` · `--genre` · `--intent` · `--mode high|medium|low` · `--srt` · `--title` · `--voice`
+`--project-dir` · `--genre` · `--intent` · `--mode low|medium|high|xhigh|max` · `--srt` · `--title` · `--voice`
+
+## media-index
+
+`cinecore media-index --input MEDIA_ROOT --out MEDIA_ROOT/.cinecore/media_index.json`
+
+Builds a local, hash-addressed index for video, audio and image assets. It
+records stream facts and optional `*.media.json` labels, reuses unchanged
+files, and sends no media to a model or network service.
 
 ## studio-modes
 

@@ -561,6 +561,9 @@ pub fn plan(
                 row.review.push(reason.clone());
             }
         }
+        // Keep the handoff compact. Multiple independent validators can emit
+        // the same issue, but the agent only needs one actionable occurrence.
+        row.issues.sort();
         row.issues.dedup();
         if !row.issues.is_empty() {
             row.status = Status::Block;
@@ -612,6 +615,10 @@ pub fn plan(
     let status = if !global.is_empty() || !blocked.is_empty() {
         Status::Block
     } else if !review.is_empty() {
+        Status::Review
+    } else if policy.requires_final_review {
+        // Flagship and research modes may produce a clean technical plan, but
+        // they must still stop before release for an agent/user art decision.
         Status::Review
     } else {
         Status::Pass

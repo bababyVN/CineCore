@@ -1321,7 +1321,13 @@ pub fn enrich_story_bible(bible_path: &Path, vault_path: &Path, enrichment_path:
 
     for a in &mut vault.atoms {
         if let Some(meta) = scene_captions.get(&a.scene_id) {
-            if !meta.caption.is_empty() {
+            // Whole-scene annotations are search hints. Preserve a reviewed
+            // shot's action, framing, quality checks and cast on re-enrichment.
+            if a.scene_card.as_ref().is_some_and(|c| c.vlm_verified_clean
+                || (!c.auto_inferred && !c.literal_action.trim().is_empty())) {
+                continue;
+            }
+            if !meta.caption.is_empty() && a.action_caption.trim().is_empty() {
                 a.action_caption = meta.caption.clone();
             }
             for ch in &meta.chars {
@@ -1543,6 +1549,11 @@ mod tests {
         v2.virtual_url = Some("https://www.youtube.com/watch?v=abc".into());
         v2.source_title = "Inside Myanmar Scam Compounds".into();
         v2.transcript = "Passports are confiscated on day one.".into();
+        v2.scene_card = Some(SceneCard {
+            literal_action: "A passport is taken".into(),
+            vlm_verified_clean: true,
+            ..Default::default()
+        });
 
         let mut p1 = mk_atom("web_p1", "web_p1", 0, 0, e_compound.clone(), ShotSize::WS);
         p1.kind = "photo".into();
@@ -1605,7 +1616,12 @@ mod tests {
         let v_after = VaultStore::load(&vpath).unwrap();
         assert_eq!(v_after.atoms[0].characters, vec!["Investigative Reporter".to_string()]);
         assert!(v_after.atoms[2].action_caption.contains("Satellite and border photos"));
-        assert!(!v_after.atoms[0].scene_card.as_ref().unwrap().auto_inferred);
+        let inferred = v_after.atoms[0].scene_card.as_ref().unwrap();
+        assert!(inferred.auto_inferred && !inferred.vlm_verified_clean);
+        assert!(inferred.literal_action.contains("Reporter explains trafficking"));
+        let verified = v_after.atoms[1].scene_card.as_ref().unwrap();
+        assert!(!verified.auto_inferred && verified.vlm_verified_clean);
+        assert_eq!(verified.literal_action, "A passport is taken");
         assert!(dir.join("world_brief.md").is_file());
         let _ = fs::remove_dir_all(&dir);
     }

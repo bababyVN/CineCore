@@ -240,22 +240,34 @@ He screamed in shock after slapping on aftershave.
 4
 00:00:11,500 --> 00:00:15,500
 Today in 2026 Macaulay Culkin still celebrates at his reunion.
+
+5
+00:00:16,000 --> 00:00:19,100
+He screamed “Get out!”
+
+6
+00:00:19,600 --> 00:00:23,100
+Then and now portraits of the cast.
 ",
     )
     .unwrap();
     let spec: CartridgeSpec = toml::from_str("name = \"top15_docu\"\n").unwrap();
     let bp = compile_blueprint_from_srt("Demo", "Title", &tmp, "", "", &spec).unwrap();
     let _ = std::fs::remove_file(&tmp);
-    assert_eq!(bp.nodes.len(), 4);
+    assert_eq!(bp.nodes.len(), 6);
     assert_eq!(bp.nodes[0].start_ms, 0);
     for w in bp.nodes.windows(2) {
         assert_eq!(w[0].end_ms, w[1].start_ms, "0ms gap invariant violated");
     }
     assert!(bp.nodes[1].is_section_start);
     assert_eq!(bp.nodes[1].section_number, Some(1));
-    assert_eq!(bp.nodes[2].tier, BeatTier::Quote);
-    assert_eq!(bp.nodes[3].media_mode, MediaMode::Photo);
-    assert_eq!(bp.nodes[3].tier, BeatTier::Hero);
+    // Reported speech and a calendar year cannot authorize original dialogue or a still.
+    assert_eq!(bp.nodes[2].tier, BeatTier::Broll);
+    assert_eq!(bp.nodes[3].media_mode, MediaMode::Film);
+    assert_eq!(bp.nodes[3].tier, BeatTier::Broll);
+    assert_eq!(bp.nodes[4].tier, BeatTier::Quote);
+    assert_eq!(bp.nodes[5].media_mode, MediaMode::Photo);
+    assert_eq!(bp.nodes[5].tier, BeatTier::Hero);
 }
 
 #[test]
@@ -463,8 +475,24 @@ fn test_export_applies_ken_burns_crop_zoom_and_quote_bgm_ducking() {
     assert_eq!(v1_segs[1]["common_keyframes"].as_array().unwrap().len(), 4);
 
     let a2_segs = tracks[7]["segments"].as_array().unwrap();
-    assert_eq!(a2_segs.len(), 2);
-    assert!(a2_segs[0]["volume"].as_f64().unwrap() < a2_segs[1]["volume"].as_f64().unwrap());
+    // The duck extends past the quote by 220ms. Verify the envelope and A2
+    // coverage, regardless of how many segments CapCut uses to encode it.
+    let mut cursor = 0;
+    let mut recovered = false;
+    for seg in a2_segs {
+        let span = &seg["target_timerange"];
+        let gain = seg["volume"].as_f64().unwrap();
+        assert_eq!(span["start"], cursor);
+        assert_eq!(seg["source_timerange"]["start"], cursor);
+        if cursor < 2_720_000 {
+            assert!(gain <= 0.080001);
+        } else {
+            recovered |= gain > 0.08;
+        }
+        cursor += span["duration"].as_u64().unwrap();
+    }
+    assert_eq!(cursor, 5_000_000);
+    assert!(recovered);
 
     let _ = std::fs::remove_dir_all(&base);
 }

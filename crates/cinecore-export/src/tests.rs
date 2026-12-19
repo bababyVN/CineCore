@@ -613,6 +613,10 @@ fn export_supports_multimood_bgm_and_jcut_preroll() {
         2,
         "Multi-mood BGM should emit 2 distinct audio materials!"
     );
+    let change = a2_segs.iter().find(|s| s["target_timerange"]["start"] == 3_000_000).unwrap();
+    assert_ne!(change["material_id"], a2_segs[0]["material_id"]);
+    assert_eq!(change["source_timerange"]["start"], 0);
+    assert_eq!(change["source_timerange"]["duration"], 3_000_000);
 
     let a3_segs = tracks[8]["segments"].as_array().unwrap();
     assert!(
@@ -956,6 +960,11 @@ fn test_export_curve_speed_and_foley_track() {
         source_id: "v1".into(),
         source_title: "radar cockpit scan".into(),
         audio_tags: vec!["sonar".into()],
+        // Only a measured event inside the actual sub-trim can motivate a cue.
+        audio_spans: vec![cinecore_ir::AudioSpan {
+            start_ms: 500, end_ms: 900, tags: vec!["sonar".into()],
+            rms_db: -22., clipped_fraction: 0.,
+        }],
         uri: vid.to_string_lossy().to_string(),
         kind: "video".into(),
         phase: "then".into(),
@@ -978,6 +987,7 @@ fn test_export_curve_speed_and_foley_track() {
     };
     let mut silent = atom.clone();
     silent.audio_tags.clear();
+    silent.audio_spans.clear();
     assert!(cinecore_audio::match_diegetic_foley(&n1, Some(&silent)).is_none());
     let tl = SolvedTimeline {
         project_name: "CurveFoley".into(),

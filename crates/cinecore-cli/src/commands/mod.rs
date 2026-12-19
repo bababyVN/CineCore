@@ -161,12 +161,14 @@ struct Cli {
 enum Commands {
     /// List the built-in Studio genre policies as JSON.
     StudioGenres,
-    /// List the High, Medium and Low editorial effort policies.
+    /// List the Max, XHigh, High, Medium and Low editorial effort policies.
     StudioModes,
     /// Check installation paths and optional capabilities. No model loads, network or decoders.
     Doctor,
     /// Index local JSONL sources for later offline full-text retrieval.
     StudioIndex(studio_workers::Index),
+    /// Build one local evidence index for video, audio and image assets.
+    MediaIndex(studio_workers::MediaIndex),
     /// Query local catalogs or opt in to public metadata search for reviewed research jobs.
     StudioDiscover(studio_workers::Discover),
     /// Attach Studio to a blueprint or start from SRT, without reading media.
@@ -341,13 +343,14 @@ pub(crate) fn run() -> Result<()> {
     match Cli::parse().cmd {
         Commands::StudioGenres => studio::profiles(),
         Commands::StudioModes => {
-            use cinecore_studio::ProductionMode::{High, Low, Medium};
-            let modes = [High.policy(), Medium.policy(), Low.policy()];
+            use cinecore_studio::ProductionMode::{High, Low, Max, Medium, XHigh};
+            let modes = [Max.policy(), XHigh.policy(), High.policy(), Medium.policy(), Low.policy()];
             println!("{}", serde_json::to_string_pretty(&modes)?);
             Ok(())
         }
         Commands::Doctor => studio_workers::doctor(),
         Commands::StudioIndex(args) => studio_workers::index(args),
+        Commands::MediaIndex(args) => studio_workers::media_index(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),
         Commands::StudioInit(args) => studio::init(args),
         Commands::StudioPlan(args) => studio::plan(args),

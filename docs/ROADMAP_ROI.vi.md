@@ -8,6 +8,8 @@ Mục tiêu là tăng chất lượng cảm nhận được trên mỗi token v�
 - Tách High, Medium và Low thành chính sách có thể ghi vào `studio.json`.
 - Medium ưu tiên cảm xúc sau khi đã khóa đúng nội dung.
 - Bộ `workers/adaptive_routing.py` tìm beat khó để nâng lên High, đưa beat sạch xuống Low và giữ ca còn lại ở Medium thay vì chạy High cho cả video. Report ghi cả ước tính token và phần tiết kiệm theo kế hoạch.
+- `workers/media_extractor.py` tạo một chỉ mục local chung cho video, audio và ảnh, có hash, stream facts và sidecar nhãn. CLI gọi bằng `cinecore media-index`. File không đổi được tái sử dụng.
+- Có thêm XHigh và Max. XHigh dành cho flagship. Max là ngân sách hữu hạn cho beat critical có giá trị thông tin cao và luôn cần duyệt cuối.
 
 ## Thứ tự đầu tư tiếp theo
 
@@ -70,6 +72,9 @@ python workers/adaptive_routing.py report.json --high-fraction 0.15 --low-fracti
 ```
 
 `adaptive-routing.json` là hàng đợi cho agent. Nó không tự duyệt quyền và không tự đổi cảnh.
+Có thể chọn `--escalation-mode xhigh` cho phim flagship. `--escalation-mode max`
+chỉ đưa beat critical lên Max, còn beat khó thông thường lên XHigh. Nếu không
+chọn, hệ thống dùng High để giữ chi phí ổn định.
 
 ## Cổng phát hành
 

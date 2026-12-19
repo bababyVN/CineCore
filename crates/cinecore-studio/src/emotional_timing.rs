@@ -68,6 +68,8 @@ pub fn apply(tl: &mut SolvedTimeline, vault: &VaultStore, policy: ModePolicy) ->
     }
 
     let max_hold = match policy.mode {
+        crate::ProductionMode::Max => policy.intentional_lead_lag_ms,
+        crate::ProductionMode::XHigh => policy.intentional_lead_lag_ms,
         crate::ProductionMode::High => policy.intentional_lead_lag_ms,
         crate::ProductionMode::Medium => policy.intentional_lead_lag_ms.min(900),
         crate::ProductionMode::Low => policy.intentional_lead_lag_ms.min(300),

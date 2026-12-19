@@ -99,7 +99,7 @@ From the CineCore root, use the platform binary (`target/release/cinecore` or `.
    `cinecore plan-blueprint --project-name "PROJECT" --video-title "TITLE" --srt "PATH\\subtitles.srt" --voice "PATH\\narration.wav" --cartridge "cartridges\\<closest-policy>.toml" --out "PROJECT\\blueprint.json"`
    If only script/voice exists, finish local ASR first and record why.
 2. Attach Studio:
-   `cinecore studio-init --project-dir "PROJECT" --genre "<genre>" --mode <low|medium|high> --intent "<approved intent>" --srt "PATH\\subtitles.srt" --title "TITLE" --voice "PATH\\narration.wav"`
+   `cinecore studio-init --project-dir "PROJECT" --genre "<genre>" --mode <low|medium|high|xhigh|max> --intent "<approved intent>" --srt "PATH\\subtitles.srt" --title "TITLE" --voice "PATH\\narration.wav"`
 3. Index local JSONL sources when available:
    `cinecore studio-index --input "PATH\\sources.jsonl" --catalog "PROJECT\\catalog.json"`
 4. Create a research plan and discover only approved queries:

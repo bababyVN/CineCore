@@ -33,6 +33,12 @@ pub fn profiles() -> BTreeMap<String, GenreProfile> {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ProductionMode {
+    /// Flagship mode. Spend more context only after local evidence has been
+    /// indexed and keep a human/agent release gate.
+    XHigh,
+    /// Research mode. Bounded maximum effort for genuinely unresolved beats.
+    /// It is intentionally finite and always requires final review.
+    Max,
     High,
     #[default]
     Medium,
@@ -47,8 +53,10 @@ impl std::str::FromStr for ProductionMode {
             "high" => Ok(Self::High),
             "medium" | "med" => Ok(Self::Medium),
             "low" => Ok(Self::Low),
+            "xhigh" | "x-high" => Ok(Self::XHigh),
+            "max" => Ok(Self::Max),
             other => Err(format!(
-                "unknown production mode {other}; use high, medium or low"
+                "unknown production mode {other}; use max, xhigh, high, medium or low"
             )),
         }
     }
@@ -66,11 +74,43 @@ pub struct ModePolicy {
     pub critique_passes: u8,
     pub emotional_timing_weight: f64,
     pub intentional_lead_lag_ms: u64,
+    /// XHigh and Max must stop for a final agent/user decision.
+    pub requires_final_review: bool,
+    /// Max is reserved for beats where another pass has measurable value.
+    pub value_of_information_gate: bool,
 }
 
 impl ProductionMode {
     pub const fn policy(self) -> ModePolicy {
         match self {
+            Self::Max => ModePolicy {
+                mode: Self::Max,
+                target_context_tokens_30m: 96_000_000,
+                soft_context_limit_tokens_30m: 160_000_000,
+                max_web_queries: 1_024,
+                candidates_per_beat: 32,
+                alternatives_per_beat: 10,
+                research_passes: 6,
+                critique_passes: 6,
+                emotional_timing_weight: 1.45,
+                intentional_lead_lag_ms: 2_400,
+                requires_final_review: true,
+                value_of_information_gate: true,
+            },
+            Self::XHigh => ModePolicy {
+                mode: Self::XHigh,
+                target_context_tokens_30m: 48_000_000,
+                soft_context_limit_tokens_30m: 80_000_000,
+                max_web_queries: 512,
+                candidates_per_beat: 18,
+                alternatives_per_beat: 6,
+                research_passes: 4,
+                critique_passes: 4,
+                emotional_timing_weight: 1.35,
+                intentional_lead_lag_ms: 2_000,
+                requires_final_review: true,
+                value_of_information_gate: true,
+            },
             // Maximum research breadth and alternate editorial readings.
             Self::High => ModePolicy {
                 mode: Self::High,
@@ -83,6 +123,8 @@ impl ProductionMode {
                 critique_passes: 3,
                 emotional_timing_weight: 1.25,
                 intentional_lead_lag_ms: 1_600,
+                requires_final_review: false,
+                value_of_information_gate: false,
             },
             // Best quality per remote token for a skilled individual.
             Self::Medium => ModePolicy {
@@ -96,6 +138,8 @@ impl ProductionMode {
                 critique_passes: 2,
                 emotional_timing_weight: 1.2,
                 intentional_lead_lag_ms: 900,
+                requires_final_review: false,
+                value_of_information_gate: false,
             },
             // Batch mode. Grounding and voice clock stay mandatory while
             // breadth, alternates and critique are deliberately bounded.
@@ -110,6 +154,8 @@ impl ProductionMode {
                 critique_passes: 1,
                 emotional_timing_weight: 0.9,
                 intentional_lead_lag_ms: 300,
+                requires_final_review: false,
+                value_of_information_gate: false,
             },
         }
     }

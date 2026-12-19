@@ -1,0 +1,151 @@
+"""Build one deterministic local index for video, audio and image sources.
+
+The extractor is intentionally metadata-first. It does not send media to a
+model or a remote service. Hashes, stream facts and optional sidecar labels
+give the agent a small evidence table to reason over before it spends context
+on a candidate. Decoders are only invoked for files whose fingerprint changed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+VIDEO = {".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts"}
+AUDIO = {".wav", ".flac", ".m4a", ".mp3", ".ogg", ".aac", ".opus"}
+IMAGE = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
+SKIP_PARTS = {".git", ".cinecore", "stems", "__pycache__"}
+
+
+def kind(path: Path) -> str | None:
+    suffix = path.suffix.casefold()
+    if suffix in VIDEO:
+        return "video"
+    if suffix in AUDIO:
+        return "audio"
+    if suffix in IMAGE:
+        return "image"
+    return None
+
+
+def sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(chunk_size):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _probe(path: Path, ffprobe: str = "ffprobe") -> dict[str, Any]:
+    command = [
+        ffprobe, "-v", "error", "-show_entries",
+        "format=duration,bit_rate:stream=codec_type,codec_name,width,height,channels,sample_rate,avg_frame_rate",
+        "-of", "json", str(path),
+    ]
+    try:
+        raw = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30).stdout
+        value = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise ValueError(f"ffprobe failed for {path.name}: {exc}") from exc
+    streams = value.get("streams", [])
+    return {
+        "duration_ms": round(float(value.get("format", {}).get("duration", 0) or 0) * 1000),
+        "bit_rate": int(float(value.get("format", {}).get("bit_rate", 0) or 0)),
+        "streams": streams,
+    }
+
+
+def _sidecar(path: Path) -> dict[str, Any]:
+    sidecar = path.with_suffix(".media.json")
+    if not sidecar.is_file():
+        return {}
+    try:
+        value = json.loads(sidecar.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid sidecar {sidecar}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise TypeError(f"sidecar must be an object: {sidecar}")
+    return value
+
+
+def _write(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+        stream.write("\n")
+        temporary = Path(stream.name)
+    temporary.replace(path)
+
+
+def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, Any]:
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("media root must be a directory")
+    output = output.resolve()
+    old = json.loads(output.read_text(encoding="utf-8-sig")) if output.is_file() else {}
+    cache = {item.get("path"): item for item in old.get("assets", []) if isinstance(item, dict)}
+    assets: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    reused = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or any(part in SKIP_PARTS for part in path.relative_to(root).parts):
+            continue
+        media_kind = kind(path)
+        if media_kind is None or path.resolve() == output:
+            continue
+        relative = path.relative_to(root).as_posix()
+        try:
+            stat = path.stat()
+            sidecar_path = path.with_suffix(".media.json")
+            sidecar_stat = sidecar_path.stat() if sidecar_path.is_file() else None
+            fingerprint = [
+                stat.st_size,
+                stat.st_mtime_ns,
+                sidecar_stat.st_size if sidecar_stat else 0,
+                sidecar_stat.st_mtime_ns if sidecar_stat else 0,
+            ]
+            previous = cache.get(relative)
+            if previous and previous.get("fingerprint") == fingerprint and previous.get("sha256"):
+                item = previous
+                reused += 1
+            else:
+                item = {
+                    "path": relative,
+                    "kind": media_kind,
+                    "fingerprint": fingerprint,
+                    "sha256": sha256(path),
+                    "bytes": stat.st_size,
+                }
+                if media_kind != "image":
+                    item["probe"] = _probe(path, ffprobe)
+                item.update(_sidecar(path))
+            item["path"] = relative
+            item["kind"] = media_kind
+            assets.append(item)
+        except (OSError, TypeError, ValueError) as exc:
+            errors.append({"path": relative, "reason": str(exc)})
+    assets.sort(key=lambda item: item["path"])
+    result = {"schema": 1, "root": str(root), "assets": assets, "errors": errors, "reused": reused}
+    _write(output, result)
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Create a local CineCore video/audio/image evidence index")
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--ffprobe", default="ffprobe")
+    args = parser.parse_args()
+    output = args.out or args.root / ".cinecore" / "media_index.json"
+    result = extract(args.root, output, ffprobe=args.ffprobe)
+    print(json.dumps({"index": str(output.resolve()), "assets": len(result["assets"]), "reused": result["reused"], "errors": len(result["errors"])}, ensure_ascii=False))
+    return 1 if result["errors"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

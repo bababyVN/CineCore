@@ -1,6 +1,14 @@
-# Ba mode sản xuất CineCore
+# Năm mode sản xuất CineCore
 
 Mode là giới hạn nỗ lực của agent. Nó không giảm các cổng an toàn cốt lõi. Mọi mode vẫn phải giữ clock lời, bằng chứng cảnh, provenance, quyền nguồn và chặn export khi còn beat chưa được giải quyết.
+
+## Max
+
+Dùng cho nghiên cứu chưa giải quyết hoặc thử nghiệm một lần khi mỗi beat khó có giá trị thông tin rõ ràng. Mục tiêu tham khảo cho video 30 phút là 96 triệu token, giới hạn mềm 160 triệu, với 32 ứng viên mỗi beat và sáu vòng nghiên cứu/phản biện. Đây là ngân sách hữu hạn, không phải token vô hạn. Max luôn cần agent hoặc người dùng duyệt cuối.
+
+## XHigh
+
+Dùng cho phim flagship sau khi đã quét và lập chỉ mục cục bộ. Mục tiêu tham khảo là 48 triệu token, giới hạn mềm 80 triệu, với 18 ứng viên mỗi beat và bốn vòng nghiên cứu/phản biện. XHigh chỉ chi thêm context cho beat khó qua định tuyến thích ứng và luôn giữ cổng duyệt cuối.
 
 ## High
 
@@ -24,7 +32,8 @@ Sau khi chọn cảnh, CineCore chạy pass timing cục bộ. Pass chỉ dùng 
 
 Không nên đưa toàn bộ video hoặc audio thô vào model từ xa. Local ASR, shot scan, embedding, audio features và kiểm tra frame làm trước. Model từ xa chỉ nhận brief, transcript, bảng cảnh và contact sheet cần thiết.
 
-- High dùng model frontier mạnh nhất cho vai trò đạo diễn và phản biện. Có thể dùng Gemini cho nghiên cứu ngữ cảnh dài, Claude cho cấu trúc và sắc thái kịch bản, hoặc ChatGPT nếu agent cần tích hợp công cụ và hồ sơ dự án. Không cần gọi cả ba ở mọi beat.
+- XHigh dùng model frontier mạnh nhất cho beat khó sau khi local đã lọc. Max chỉ gọi thêm model hoặc vòng nghiên cứu khi báo cáo cho thấy giá trị thông tin dự kiến cao. Có thể dùng Gemini cho nghiên cứu ngữ cảnh dài, Claude cho cấu trúc và sắc thái kịch bản, hoặc ChatGPT nếu agent cần tích hợp công cụ và hồ sơ dự án. Không cần gọi cả ba ở mọi beat.
+- High dùng model frontier mạnh nhất cho vai trò đạo diễn và phản biện. Không cần gọi cả ba ở mọi beat.
 - Medium dùng một model frontier cân bằng làm đạo diễn chính. Chọn một nhà cung cấp duy nhất cho mỗi dự án để tránh lặp context. Với CineCore hiện tại, ưu tiên model có long-context và đọc ảnh tĩnh tốt. Gemini hoặc Claude phù hợp cho brief nghiên cứu và sắc thái. ChatGPT phù hợp khi cần điều phối agent, schema và tool calls.
 - Low dùng model local hoặc model rẻ cho phân loại và xếp hạng. Chỉ nâng một beat khó lên Medium hoặc High khi local confidence thấp.
 

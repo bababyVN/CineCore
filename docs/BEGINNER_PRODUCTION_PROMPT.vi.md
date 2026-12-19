@@ -99,7 +99,7 @@ Từ root CineCore, dùng binary phù hợp với hệ điều hành (`target/re
    `cinecore plan-blueprint --project-name "PROJECT" --video-title "TITLE" --srt "PATH\\subtitles.srt" --voice "PATH\\narration.wav" --cartridge "cartridges\\<closest-policy>.toml" --out "PROJECT\\blueprint.json"`
    Nếu chỉ có script/voice, hoàn tất ASR cục bộ trước rồi ghi lý do.
 2. Gắn Studio:
-   `cinecore studio-init --project-dir "PROJECT" --genre "<genre>" --mode <low|medium|high> --intent "<approved intent>" --srt "PATH\\subtitles.srt" --title "TITLE" --voice "PATH\\narration.wav"`
+   `cinecore studio-init --project-dir "PROJECT" --genre "<genre>" --mode <low|medium|high|xhigh|max> --intent "<approved intent>" --srt "PATH\\subtitles.srt" --title "TITLE" --voice "PATH\\narration.wav"`
 3. Lập chỉ mục JSONL local nếu có:
    `cinecore studio-index --input "PATH\\sources.jsonl" --catalog "PROJECT\\catalog.json"`
 4. Tạo research plan và chỉ chạy discovery từ những query đã duyệt:
