@@ -60,6 +60,17 @@ def _probe(path: Path, ffprobe: str = "ffprobe") -> dict[str, Any]:
     }
 
 
+def _image_probe(path: Path) -> dict[str, Any]:
+    """Read image dimensions locally so low-resolution stills can be rejected."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return {"width": image.width, "height": image.height, "mode": image.mode}
+    except (ImportError, OSError, ValueError) as exc:
+        raise ValueError(f"image probe failed for {path.name}: {exc}") from exc
+
+
 def _sidecar(path: Path) -> dict[str, Any]:
     sidecar = path.with_suffix(".media.json")
     if not sidecar.is_file():
@@ -121,8 +132,7 @@ def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, 
                     "sha256": sha256(path),
                     "bytes": stat.st_size,
                 }
-                if media_kind != "image":
-                    item["probe"] = _probe(path, ffprobe)
+                item["probe"] = _image_probe(path) if media_kind == "image" else _probe(path, ffprobe)
                 item.update(_sidecar(path))
             item["path"] = relative
             item["kind"] = media_kind
