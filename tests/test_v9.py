@@ -46,6 +46,9 @@ def test_media_extractor_reuses_local_evidence_and_keeps_sidecar_labels(tmp_path
     scene = next(item for item in first["assets"] if item["path"] == "scene.mp4")
     assert scene["kind"] == "video" and scene["role"] == "establishing"
     assert next(item for item in first["assets"] if item["path"] == "map.png")["probe"]["width"] == 1280
+    assert first["inventory"]["counts"] == {"video": 1, "image": 1, "audio": 1}
+    assert first["inventory"]["video_seconds"] == 1.2
+    assert first["inventory"]["video_ratio_by_asset_count"] == 0.5
     second = media_extractor.extract(root, out)
     assert second["reused"] == 3
     assert all("sha256" in item for item in second["assets"])

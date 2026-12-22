@@ -1,0 +1,6 @@
+interface:
+  display_name: "CineCore Studio"
+  short_description: "Operate CineCore without reading its code"
+  default_prompt: "Use $cinecore-studio to plan and source a grounded, video-first project from my local script and media."
+policy:
+  allow_implicit_invocation: true

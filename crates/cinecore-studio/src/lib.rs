@@ -1,6 +1,7 @@
 //! Local Studio decisions. No decoders, web searches, uploads or model inference here.
 //! A saved report is explanatory only. Export always recomputes from the project.
 mod emotional_timing;
+mod footage;
 mod model;
 mod project;
 mod research;
@@ -13,9 +14,10 @@ use cinecore_ir::{
     SolvedTimeline, StoryNode, StudioBinding, VaultStore,
 };
 pub use emotional_timing::{TimingAdjustment, TimingReport};
+pub use footage::MediaMixReport;
 pub use model::*;
 pub use project::*;
-pub use research::{hunt_queries, inspect_claims, ClaimReview, Query};
+pub use research::{hunt_queries, inspect_claims, ClaimReview, Query, SearchWindow};
 pub use selection::{Approach, Candidate};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -35,6 +37,8 @@ pub enum Status {
 pub struct StudioDecision {
     pub beat: usize,
     pub chapter: Option<u32>,
+    pub chapter_title: String,
+    pub chapter_index: usize,
     pub start_ms: u64,
     pub end_ms: u64,
     pub genre: String,
@@ -78,16 +82,49 @@ pub struct StudioReport {
     pub edits: Vec<EditDecision>,
     pub score: Score,
     pub timing: TimingReport,
+    pub media_mix: MediaMixReport,
     pub discovery: Vec<Query>,
+    pub search_window: SearchWindow,
     pub credits: BTreeMap<String, String>,
     pub questions: Vec<String>,
 }
+
 impl StudioReport {
     pub fn summary(&self) -> Value {
+        let video_jobs: BTreeSet<_> = self.discovery.iter()
+            .filter(|q| q.kind == "video").map(|q| q.beat).collect();
+        let window = &self.search_window;
+        let chapters = self.decisions.last().map_or(0, |d| d.chapter_index);
         json!({"project_id":self.project_id,"status":self.status,"revision":self.revision,
             "mode":self.mode,"mode_policy":self.mode_policy,
             "total":self.decisions.len(),"global_issues":self.global_issues.iter().take(5).collect::<Vec<_>>(),
             "blocked":self.blocked.len(),"review":self.review.len(),"queries":self.discovery.len(),
+            "media_mix":self.media_mix,
+            "video_queries":self.discovery.iter().filter(|q| q.kind == "video").count(),
+            "beats_with_video_queries":video_jobs.len(),
+            "chapter_count":chapters,
+            "query_offset":window.offset,
+            "next_query_offset":window.next_offset,
+            "query_limit":window.max_queries,
+            "total_query_jobs":window.total_jobs,
+            "total_video_jobs":window.total_video_jobs,
+            "searchable_video_beats":window.searchable_video_beats.len(),
+            "constrained_beats":window.constrained_beats.len(),
+            "research_rounds":self.mode_policy.research_passes,
+            "critique_rounds":self.mode_policy.critique_passes,
+            "web_requests_executed_by_planner":0,
+            "searches_executed_by_planner":0,
+            "next":if window.max_queries == 0 && window.total_jobs > 0 {
+                "Search is disabled by max_queries. Preserve that limit, use authorized local material or ask the agent to review the budget."
+            } else if !video_jobs.is_empty() {
+                "Review chapter-plan.json and video-queries.json. Run studio-discover --sweep on reviewed queries. Check pending requests and next_query_offset before claiming coverage. Acquire and inspect actual clips."
+            } else if window.next_offset.is_some() {
+                "Review research.json and continue the same revision with studio-plan --query-offset using next_query_offset."
+            } else if self.status == Status::Pass {
+                "Check solved.json and verify local assets before Studio export."
+            } else {
+                "Read queue.json and global_issues. Preserve locks. Do not render a substitute."
+            },
             "timing":{"adjusted":self.timing.adjusted_beats.len(),
                 "emotional_holds":self.timing.emotional_holds,
                 "reaction_tails":self.timing.reaction_tails,
@@ -225,7 +262,13 @@ fn recommendation(row: &StudioDecision) -> String {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(" ");
-    let s = if all.contains("claim")
+    let s = if all.contains("find_footage_to_replace_static_picture") {
+        "Search for matching footage. Revisit an explicit photo or graphic lock with the agent before changing it."
+    } else if all.contains("review_still_after_video_search") {
+        "Search for footage. If none fits, document the query, rejection and exact still in still_review."
+    } else if all.contains("confirm_footage_in_trim") {
+        "Inspect the exact trim. Set picture on its witness or homogeneous source only after checking its content."
+    } else if all.contains("claim")
         || all.contains("citation")
         || all.contains("source_value")
         || all.contains("sources_needed")
@@ -247,7 +290,7 @@ fn recommendation(row: &StudioDecision) -> String {
     } else if !row.pending.is_empty() {
         "Inspect the candidate's actual trim and source, then resolve the listed issues."
     } else if row.status == Status::Block {
-        "Find an observed matching range. Use a sourced graphic only if the brief allows it."
+        "Find and inspect matching footage. Check video-queries.json, local files, source rights and trim observations."
     } else if row.status == Status::Review {
         "Resolve the editorial concern with the agent before final export."
     } else {
@@ -262,6 +305,16 @@ pub fn plan(
     v: &VaultStore,
     style: &CartridgeSpec,
 ) -> Result<Plan> {
+    plan_at(b, bp, v, style, 0)
+}
+
+pub fn plan_at(
+    b: &StudioBrief,
+    bp: &DirectorBlueprint,
+    v: &VaultStore,
+    style: &CartridgeSpec,
+    query_offset: usize,
+) -> Result<Plan> {
     ensure!(
         bp.project_name == b.project_name && !bp.project_name.trim().is_empty(),
         "Brief belongs to another project"
@@ -272,7 +325,11 @@ pub fn plan(
             .all(|n| n.end_ms <= 14_400_000 && n.start_ms <= 14_400_000 && n.j_cut_ms <= 2500),
         "Unsupported edit or pre-roll duration"
     );
-    let genres = b.resolve(&bp.nodes)?;
+    // Older projects can store an authored marker only on a heading. Fill
+    // chapter membership on a planning copy without rewriting the blueprint.
+    let mut nodes = bp.nodes.clone();
+    cinecore_ir::chapters::assign_chapters(&mut nodes, &[]);
+    let genres = b.resolve(&nodes)?;
     let graph = inspect_claims(b);
     let index = selection::Index::build(b, v)?;
     let mut global = project_issues(b, bp);
@@ -289,7 +346,6 @@ pub fn plan(
         breather_blocks: bp.breather_blocks.clone(),
         ..Default::default()
     };
-    let mut nodes = bp.nodes.clone();
     let mut pools = vec![];
     let mut checks = vec![];
     let mut prior = 0;
@@ -408,7 +464,11 @@ pub fn plan(
     let mut decisions = vec![];
     let mut credits = BTreeMap::new();
     let mut virtual_cards = vec![];
+    let mut chapter_index = 0;
     for (i, n) in nodes.iter().enumerate() {
+        if i == 0 || n.is_section_start || n.section_number != nodes[i - 1].section_number {
+            chapter_index += 1;
+        }
         let (genre, p) = &genres[i];
         let c = b.beats.iter().find(|c| c.beat == n.id);
         let pool = &pools[i];
@@ -495,6 +555,8 @@ pub fn plan(
         decisions.push(StudioDecision {
             beat: n.id,
             chapter: n.section_number,
+            chapter_title: n.section_title.clone(),
+            chapter_index,
             start_ms: n.start_ms,
             end_ms: n.end_ms,
             genre: genre.clone(),
@@ -535,6 +597,7 @@ pub fn plan(
     let timing = emotional_timing::apply(&mut tl, view, policy);
     let editorial = EditorialPlan::selected(&tl, view, b.voice.as_ref().map(|v| v.duration_ms));
     global.extend(editorial.blocking_issues.clone());
+    let media_mix = footage::assess(b, &mut decisions, &mut global);
     let mut blocked = vec![];
     let mut review = vec![];
     for (i, (row, beat)) in decisions.iter_mut().zip(&editorial.beats).enumerate() {
@@ -611,7 +674,16 @@ pub fn plan(
     }
     global.sort();
     global.dedup();
-    let discovery = research::discovery(b, bp, &blocked.iter().copied().collect::<BTreeSet<_>>());
+    let mut missing: BTreeSet<_> = blocked.iter().copied().collect();
+    for row in &decisions {
+        if row.review.iter().any(|r| matches!(r.as_str(),
+            "review_still_after_video_search" | "find_footage_to_replace_static_picture"))
+        {
+            missing.insert(row.beat);
+        }
+    }
+    let (discovery, search_window) =
+        research::discovery(b, &nodes, bp.premixed, &decisions, &missing, query_offset)?;
     let status = if !global.is_empty() || !blocked.is_empty() {
         Status::Block
     } else if !review.is_empty() {
@@ -640,7 +712,7 @@ pub fn plan(
     });
     let report=StudioReport{schema:1,project_id:b.project_id.clone(),intent:b.intent.clone(),mode:b.mode,mode_policy:policy,status,revision,
         scope:"Metadata plan only. Requires local materialization and editorial viewing for quality assessment.",
-        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,discovery,credits,
+        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,media_mix,discovery,search_window,credits,
         questions:vec!["What will the intended viewer understand from these pictures alone?".into(),
             "Where does the intended emotional turn land, and is there enough time to register it?".into(),
             "Which next question keeps the viewer watching? Use only local user/agent feedback.".into()]};

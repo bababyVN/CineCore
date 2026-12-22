@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 KINDS = ("video", "article", "music", "sfx", "graphic", "photo")
 PROVIDERS = {
-    "video": ("commons", "archive"),
+    "video": ("commons", "archive", "nasa"),
     "photo": ("commons", "openverse"),
     "graphic": ("commons", "openverse"),
     "article": ("wikipedia", "crossref", "europepmc"),
@@ -233,6 +233,10 @@ def local_search(con, kind, query, limit):
 
 def endpoint(provider, kind, query, limit, lang):
     """Only fixed public metadata API origins. No redirects, cookies, keys, proxies or paid tiers."""
+    if provider == "nasa" and kind == "video":
+        return "images-api.nasa.gov", "/search", {
+            "q": query, "media_type": "video", "page_size": limit,
+        }
     if provider == "archive":
         media = "movies" if kind == "video" else "audio"
         term = " ".join(re.findall(r"[\w-]+", query, flags=re.UNICODE))
@@ -344,8 +348,13 @@ def get_json(host, route, params):
         if len(raw) > MAX_BYTES:
             raise ValueError("Provider response too large")
         data = json.loads(raw)
-        if not isinstance(data, dict) or "error" in data:
-            raise ValueError("Provider rejected metadata request")
+        if not isinstance(data, dict):
+            raise ValueError("Invalid metadata response")
+        if "error" in data:
+            code = data["error"].get("code", "") if isinstance(data["error"], dict) else ""
+            if not re.fullmatch("[a-z0-9_-]{1,80}", str(code)):
+                code = "unknown"
+            raise ValueError(f"Provider rejected metadata request ({code})")
         return data
     finally:
         conn.close()
@@ -364,6 +373,19 @@ def parse_rows(provider, kind, data):
                     "publisher": a.get("creator"),
                     "date": a.get("date"),
                     "license_hint": a.get("licenseurl"),
+                }
+    elif provider == "nasa":
+        for item in data["collection"]["items"]:
+            a = (item.get("data") or [{}])[0]
+            if a.get("media_type") == "video" and a.get("nasa_id"):
+                yield {
+                    "url": "https://images.nasa.gov/details/" + quote(a["nasa_id"], safe=""),
+                    "title": a.get("title"),
+                    "description": a.get("description"),
+                    "tags": a.get("keywords"),
+                    "publisher": a.get("center") or "NASA",
+                    "date": a.get("date_created"),
+                    "license_hint": "Check NASA media usage guidelines and any third-party credits.",
                 }
     elif provider in {"commons", "wikipedia"}:
         for a in data.get("query", {}).get("pages", []):
@@ -496,120 +518,267 @@ def ranked(rows, job, limit):
     return chosen
 
 
-def discover(
-    jobs,
-    *,
-    catalog=None,
-    online=False,
-    language="vi",
-    max_requests=12,
-    limit=8,
-    offset=0,
-    batch=32,
-    fetch=get_json,
-    pause=time.sleep,
-):
-    if not isinstance(jobs, list) or len(jobs) > 4096 or not 0 <= offset <= len(jobs):
-        raise ValueError("Expected a bounded JSON list and a valid offset")
-    if not (
-        1 <= batch <= 256
-        and 1 <= limit <= 40
-        and 0 <= max_requests <= 300
-        and re.fullmatch("[a-z]{2,3}", language)
-    ):
-        raise ValueError("Invalid batch, result, request or language setting")
-    if not online and not catalog:
-        raise ValueError(
-            "Choose a local catalog or explicitly enable web metadata requests"
-        )
-    subset = jobs[offset : offset + batch]
+def video_queue(results):
+    """One row per original landing page, retaining all matched beats."""
+    unique = {}
+    for row in results:
+        if row["kind"] != "video":
+            continue
+        for hit in row["candidates"]:
+            entry = unique.setdefault(hit["id"], {
+                "id": hit["id"], "origin": hit["url"], "title": hit["title"],
+                "provider": hit["provider"], "publisher": hit["publisher"],
+                "license_hint": hit["license_hint"], "beats": [],
+                "rights": {"status": "unknown", "basis": "", "reviewer": "", "attribution": ""},
+            })
+            if row["beat"] not in entry["beats"]:
+                entry["beats"].append(row["beat"])
+    return list(unique.values())
+
+
+def search_providers(kind, query):
+    if kind != "video":
+        return PROVIDERS[kind]
+    # NASA is domain-specific. Do not send unrelated terms to a third API.
+    if re.search(r"\b(nasa|apollo|space|earth|moon|mars|satellite|artemis|astronaut|shuttle|orbit|rocket|iss|hubble|vũ trụ|tên lửa|mặt trăng|trái đất)\b", query, re.I):
+        return ("nasa", "commons", "archive")
+    return ("commons", "archive")
+
+
+def chapter_coverage(rows):
+    chapters = {}
+    for row in rows:
+        label = row["chapter_index"], row["chapter"]
+        group = chapters.setdefault(label, [])
+        group.append(row)
+    stats = []
+    for (index, label), group in chapters.items():
+        candidates = [hit for row in group for hit in row["candidates"]]
+        beats = {row["beat"] for row in group}
+        covered = {row["beat"] for row in group if row["candidates"]}
+        stats.append({
+            "chapter_index": index, "chapter": label,
+            "jobs": len(group), "beats": len(beats),
+            "jobs_with_web_response": sum(bool(r["providers_succeeded"]) for r in group),
+            "beats_with_candidates": len(covered),
+            "beats_without_candidates": sorted(beats - covered),
+            "unique_candidates": len({hit["url"] for hit in candidates}),
+            "publisher_labels": len({(h["original_publisher"] or h["publisher"]).casefold()
+                                     for h in candidates}),
+        })
+    return sorted(stats, key=lambda r: r["chapter_index"] or 0)
+
+
+def _key(job):
+    return job["kind"], " ".join(job["text"].split())
+
+
+def _validated_groups(jobs, offset):
     groups = {}
-    for i, job in enumerate(subset):
+    for i, job in enumerate(jobs, offset):
         if (
             not isinstance(job, dict)
             or job.get("kind") not in KINDS
-            or type(job.get("beat")) is not int
-            or job["beat"] < 0
+            or type(job.get("beat")) is not int or job["beat"] < 0
             or not isinstance(job.get("text"), str)
             or not 0 < len(job["text"].strip()) <= 500
             or not isinstance(job.get("entities", []), list)
             or any(not isinstance(e, str) for e in job.get("entities", []))
+            or any(job.get(k) is not None and (type(job[k]) is not int or job[k] < 0)
+                   for k in ("chapter", "chapter_index"))
         ):
-            raise ValueError(f"Invalid job at index {offset + i}")
-        key = (job["kind"], " ".join(job["text"].split()))
-        groups.setdefault(key, [])
-    errors, disabled = [], set()
+            raise ValueError(f"Invalid job at index {i}")
+        groups.setdefault(_key(job), []).append(i)
+    return groups
+
+
+def _web_pairs(groups, sweep):
+    """One provider per unique phrase before any second pass, across batches."""
+    options = {}
+    video = 0
+    for key in groups:
+        providers = search_providers(*key)
+        if sweep and key[0] == "video" and len(providers) == 2:
+            if video % 2:
+                providers = providers[::-1]
+            video += 1
+        options[key] = providers
+    return [(key, providers[depth]) for depth in range(max(map(len, options.values()), default=0))
+            for key, providers in options.items() if depth < len(providers)]
+
+
+def _read_cache(resume, signature, allowed):
+    if resume is None:
+        return {}
+    if (not isinstance(resume, dict) or resume.get("search_signature") != signature
+            or resume.get("sweep") is not True or resume.get("mode") != "online"
+            or not isinstance(resume.get("web_cache"), list)):
+        raise ValueError("Resume requires the same reviewed sweep, language and result limit")
+    cached = {}
+    for record in resume["web_cache"]:
+        if not isinstance(record, dict) or not isinstance(record.get("provider"), str):
+            raise ValueError("Invalid resume record")
+        job = record.get("job")
+        label = (job, record["provider"])
+        hits = record.get("rows")
+        if (type(job) is not int or label not in allowed or label in cached
+                or not isinstance(hits, list) or len(hits) > 20):
+            raise ValueError("Unexpected provider, job or cached result count")
+        # Restore only validated metadata. Never trust embedded links as
+        # endpoints, provider lists, approval flags or query text.
+        cached[label] = [normalize({**row, "kind": allowed[label]}, label[1])
+                         for row in hits if isinstance(row, dict)]
+    return cached
+
+
+def discover(
+    jobs, *, catalog=None, online=False, language="vi", max_requests=None,
+    limit=8, offset=0, batch=32, sweep=False, resume=None,
+    fetch=get_json, pause=time.sleep,
+):
+    """Search one page or an entire reviewed list with a single request cap."""
+    if not isinstance(jobs, list) or len(jobs) > 4096 or not 0 <= offset <= len(jobs):
+        raise ValueError("Expected a bounded JSON list and a valid offset")
+    if (sweep and offset) or (resume is not None and not (sweep and online)):
+        raise ValueError("Use --sweep without offset. Resume requires --sweep --online")
+    if max_requests is None:
+        max_requests = 300 if sweep else 12
+    if not (1 <= batch <= 256 and 1 <= limit <= 40 and 0 <= max_requests <= 300
+            and re.fullmatch("[a-z]{2,3}", language)):
+        raise ValueError("Invalid batch, result, request or language setting")
+    if not online and not catalog:
+        raise ValueError("Choose a local catalog or explicitly enable web metadata requests")
+    subset = jobs if sweep else jobs[offset:offset + batch]
+    groups = _validated_groups(subset, offset)
+    signature = hashlib.sha256(json.dumps(
+        [jobs, language, limit], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()).hexdigest()
+    pairs = _web_pairs(groups, sweep) if online else []
+    labels = {(groups[k][0], provider): k[0] for k, provider in pairs}
+    cache = _read_cache(resume, signature, labels)
+    reused = len(cache)
+    available = defaultdict(list)
+    succeeded = defaultdict(list)
+    usage, deferred, failed = defaultdict(list), defaultdict(list), defaultdict(list)
+    errors, disabled, pending = [], set(), []
+    for key, provider in pairs:
+        label = (groups[key][0], provider)
+        if label in cache:
+            succeeded[key].append(provider)
+            available[key].extend(cache[label])
+    attempts = Counter()
+    count = 0
+    for key, provider in pairs:
+        label = (groups[key][0], provider)
+        if label in cache:
+            continue
+        kind, query = key
+        if provider in disabled or count >= max_requests:
+            deferred[key].append(provider)
+            reason = "provider_paused" if provider in disabled else "request_limit"
+        else:
+            if count:
+                pause(1.1)
+            count += 1
+            usage[key].append(provider)
+            attempts[provider] += 1
+            try:
+                payload = fetch(*endpoint(provider, kind, query, min(limit * 2, 20), language))
+                found = []
+                for item in parse_rows(provider, kind, payload):
+                    try:
+                        found.append(normalize({"kind": kind, **item}, provider))
+                    except ValueError:
+                        continue
+                    if len(found) >= min(limit * 2, 20):
+                        break
+                cache[label] = found
+                available[key].extend(found)
+                succeeded[key].append(provider)
+                continue
+            except (KeyError, TypeError, AttributeError, ValueError, OSError,
+                    RuntimeError, http.client.HTTPException) as exc:
+                reason = "failed"
+                errors.append({"job": label[0], "provider": provider, "reason": str(exc)[:140]})
+                failed[key].append(provider)
+                disabled.add(provider)
+        pending.append({"job": label[0], "provider": provider, "reason": reason})
+
+    results = []
+    def rank_batches(con=None):
+        # Query SQLite once per unique term. Release each local result pool
+        # after its matches, including duplicates from other input batches.
+        keys = list(groups)
+        for start in range(0, len(keys), batch):
+            for key in keys[start:start + batch]:
+                rows = available[key]
+                if con is not None:
+                    rows = rows + local_search(con, *key, limit)
+                for index in groups[key]:
+                    job = jobs[index]
+                    results.append({
+                        "job": index, "beat": job["beat"], "kind": job["kind"],
+                        "chapter": job.get("chapter"), "chapter_index": job.get("chapter_index"),
+                        "text": job["text"], "scope": job.get("scope", ""),
+                        "phase": job.get("phase", ""),
+                        "providers_queried": usage[key], "providers_deferred": deferred[key],
+                        "providers_failed": failed[key], "providers_succeeded": succeeded[key],
+                        "candidates": ranked(rows, job, limit),
+                    })
     if catalog:
-        db_uri = Path(catalog).resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(db_uri, uri=True)) as con:
+        uri = Path(catalog).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as con:
             con.execute("PRAGMA query_only=ON")
             if con.execute("PRAGMA application_id").fetchone()[0] != APP_ID:
                 raise ValueError("Not a CineCore discovery catalog")
-            for (kind, query), rows in groups.items():
-                rows.extend(local_search(con, kind, query, limit))
-    count = 0
-    deferred = 0
-    if online:
-        # Fairness across beats before a second provider gets the same job.
-        for depth in range(max(map(len, PROVIDERS.values()))):
-            for (kind, query), rows in groups.items():
-                if depth >= len(PROVIDERS[kind]):
-                    continue
-                provider = PROVIDERS[kind][depth]
-                if count >= max_requests or provider in disabled:
-                    deferred += 1
-                    continue
-                if count:
-                    pause(1.1)
-                count += 1
-                try:
-                    payload = fetch(
-                        *endpoint(provider, kind, query, min(limit * 2, 20), language)
-                    )
-                    for item in parse_rows(provider, kind, payload):
-                        try:
-                            rows.append(normalize({"kind": kind, **item}, provider))
-                        except ValueError:
-                            continue
-                except (
-                    KeyError,
-                    TypeError,
-                    AttributeError,
-                    ValueError,
-                    OSError,
-                    RuntimeError,
-                    http.client.HTTPException,
-                ) as exc:
-                    errors.append({"provider": provider, "reason": str(exc)[:140]})
-                    disabled.add(provider)
-    results = []
-    unique = set()
-    for i, job in enumerate(subset):
-        rows = groups[(job["kind"], " ".join(job["text"].split()))]
-        picks = ranked(rows, job, limit)
-        unique.update(p["url"] for p in picks)
-        results.append(
-            {
-                "job": offset + i,
-                "beat": job["beat"],
-                "kind": job["kind"],
-                "text": job["text"],
-                "scope": job.get("scope", ""),
-                "phase": job.get("phase", ""),
-                "candidates": picks,
-            }
-        )
+            rank_batches(con)
+    else:
+        rank_batches()
+    results.sort(key=lambda r: r["job"])
     end = offset + len(subset)
+    queue = video_queue(results)
+    video_jobs = [r for r in results if r["kind"] == "video"]
+    missing = sorted({r["beat"] for r in video_jobs} - {b for q in queue for b in q["beats"]})
+    unqueried = [r["job"] for r in video_jobs if not r["providers_queried"] and not r["providers_succeeded"]]
+    if pending:
+        next_step = ("Check provider errors and remaining budget. Resume this reviewed sweep with --resume and a fresh --out."
+                     if sweep else "Some requests are pending. Use --sweep on reviewed jobs before claiming coverage.")
+    elif end < len(jobs):
+        next_step = "Only one batch was read. Continue at next_offset or use --sweep."
+    elif not online:
+        next_step = "Local catalog only. Review matches or authorize a separate search of public terms."
+    elif missing:
+        next_step = "Some beats lack leads. Refine terms, entities, date, event and native-language aliases."
+    else:
+        next_step = "Review video_queue. Use studio-acquire for individually cleared picks or an authorized local folder."
     return {
-        "schema": 1,
-        "jobs": len(results),
-        "requests": count,
-        "deferred_requests": deferred,
-        "next_offset": end if end < len(jobs) else None,
-        "unique_urls": len(unique),
-        "provider_errors": errors,
-        "results": results,
-        "auto_approved": 0,
+        "mode": "online" if online else "catalog_only",
+        "schema": 1, "sweep": sweep, "jobs": len(results),
+        "batches": (len(results) + batch - 1) // batch,
+        "distinct_queries": len(groups), "catalog_lookups": len(groups) if catalog else 0,
+        "requests": count, "requests_by_provider": dict(attempts),
+        "request_limit": max_requests if online else 0,
+        "successful_requests": len(cache) - reused, "reused_requests": reused,
+        "planned_provider_queries": len(pairs),
+        "pending_requests": len(pending),
+        "deferred_requests": len(pending) - len(errors),
+        "pending": pending, "next_offset": end if end < len(jobs) else None,
+        "search_signature": signature,
+        "web_cache": [{"job": k[0], "provider": k[1], "rows": rows}
+                      for k, rows in cache.items()] if sweep else [],
+        "unique_urls": len({hit["url"] for r in results for hit in r["candidates"]}),
+        "provider_errors": errors, "results": results,
+        "video": {
+            "jobs": len(video_jobs), "unique_candidates": len(queue),
+            "publisher_labels": len({(hit["original_publisher"] or hit["publisher"]).casefold()
+                                     for r in video_jobs for hit in r["candidates"]}),
+            "materialized": 0, "beats_without_candidates": missing,
+            "jobs_without_web_request": unqueried,
+            "jobs_without_web_response": [r["job"] for r in video_jobs if not r["providers_succeeded"]],
+            "chapters": chapter_coverage(video_jobs),
+            "next": next_step,
+        },
+        "video_queue": queue, "auto_approved": 0,
         "scope": "Untrusted discovery metadata. Verify original documents, event, time window and rights.",
     }
 
@@ -626,10 +795,12 @@ def main():
     search.add_argument("--catalog", type=Path)
     search.add_argument("--online", action="store_true")
     search.add_argument("--language", default="vi")
-    search.add_argument("--max-requests", type=int, default=12)
+    search.add_argument("--max-requests", type=int, help="Total attempts per call. Default 12, or 300 for an explicit sweep.")
     search.add_argument("--offset", type=int, default=0)
     search.add_argument("--batch", type=int, default=32)
     search.add_argument("--limit", type=int, default=8)
+    search.add_argument("--sweep", action="store_true", help="Process all reviewed jobs in bounded batches")
+    search.add_argument("--resume", type=Path, help="Previous online sweep for these exact jobs")
     a = parser.parse_args()
     if a.cmd == "index":
         summary = create_catalog(a.input, a.catalog)
@@ -637,21 +808,28 @@ def main():
         if a.out.exists():
             raise ValueError("Use a new discovery path")
         raw = a.plan.read_text(encoding="utf-8-sig")
+        jobs = json.loads(raw)
         data = discover(
-            json.loads(raw),
-            catalog=a.catalog,
-            online=a.online,
-            language=a.language,
-            max_requests=a.max_requests,
-            offset=a.offset,
-            limit=a.limit,
-            batch=a.batch,
+            jobs, catalog=a.catalog, online=a.online, language=a.language,
+            max_requests=a.max_requests, limit=a.limit, batch=a.batch,
+            offset=a.offset, sweep=a.sweep,
+            resume=json.loads(a.resume.read_text(encoding="utf-8-sig")) if a.resume else None,
         )
         data["plan_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
         a.out.parent.mkdir(parents=True, exist_ok=True)
         with a.out.open("x", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        summary = {k: v for k, v in data.items() if k != "results"}
+        summary = {k: v for k, v in data.items() if k not in {"results", "video_queue", "pending", "web_cache"}}
+        summary["video"] = dict(data["video"])
+        for field in ("jobs_without_web_request", "jobs_without_web_response", "beats_without_candidates", "chapters"):
+            values = summary["video"][field]
+            summary["video"][field + "_count"] = len(values)
+            if len(values) > 12 or field == "chapters":
+                summary["video"][field] = values[:12]
+                if field == "chapters":
+                    summary["video"][field] = [{**c, "beats_without_candidates": len(c["beats_without_candidates"])}
+                                               for c in values[:12]]
+        summary["details"] = "Full lists and candidate metadata are in out. Summary lists are limited to 12."
         summary["out"] = str(a.out)
     print(json.dumps(summary, ensure_ascii=False))
 

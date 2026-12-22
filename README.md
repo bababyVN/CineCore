@@ -135,6 +135,21 @@ cargo build --locked --release --bin cinecore
 target/release/cinecore doctor
 ```
 
+For a fresh AI agent, install the standalone Studio operator skill. It bundles
+the 0.9.1 executable and tells the agent to work only in a movie project
+folder. The agent does not need to read this repository or modify CineCore
+code.
+
+```bash
+target/release/cinecore install-skill --client codex
+target/release/cinecore install-skill --client antigravity
+target/release/cinecore studio-guide
+```
+
+The skill is read-only. It refuses project paths inside the engine or its own
+installation. `studio-mcp` is a standalone stdio MCP server bundled into the
+skill. It exposes only Studio tools and never changes the host agent config.
+
 Build a reusable local evidence index before asking an agent to choose media:
 
 ```bash
@@ -146,7 +161,19 @@ target/release/cinecore media-index \
 The index covers video, audio and images, stores hashes and stream facts, and
 reuses unchanged files. Media stays local during this stage.
 
-Create and check the metadata-first example:
+### Ready-to-paste HIGH setup prompt
+
+Use [`docs/HIGH_INTRO_INSTALL_PROMPT.vi.md`](docs/HIGH_INTRO_INSTALL_PROMPT.vi.md) to install the standalone operator skill and create a video-first HIGH project.
+
+### From a script to real footage
+
+Give your agent the [English production prompt](docs/BEGINNER_PRODUCTION_PROMPT.md) or [prompt tiếng Việt](docs/BEGINNER_PRODUCTION_PROMPT.vi.md). Studio plans the queries. The agent runs approved searches, registers actual clips, and checks the exact windows before editing.
+
+- **Find.** Review `video-queries.json` and run `studio-discover` with a local catalog or authorized `--online` searches. Check `requests` and `video_queue`. A matching URL is only a lead.
+- **Acquire.** Run `studio-acquire` on a local folder or on individually cleared picks. Attach successful batches in `studio.json` and inspect the trims. [See the workflow and JSON fields](docs/FOOTAGE.md).
+- **Verify.** `media_mix` reports footage, stills, graphics and unresolved **duration**. Studio blocks export below the agreed footage target, 80% by default. A declared still or title card inside an MP4 contributes zero footage.
+
+Run the metadata example with a fresh output directory. This fixture has two video shots and one four-second chart. Its explicit 55% threshold is specific to the example.
 
 ```bash
 target/release/cinecore studio-plan \
@@ -168,7 +195,7 @@ CineCore includes an MCP server for agents that can run local processes.
 command: node
 args:    mcp/cinecore-mcp.mjs
 env:     CINECORE_HOME=<checkout>
-         CINECORE_MCP_MODE=plan
+         CINECORE_MCP_MODE=studio
 ```
 
 The default plan profile removes `OPENAI_API_KEY` and `GEMINI_API_KEY` from child processes. Cloud AI is opt-in through an explicit environment setting. `plan` exposes planning and checks. `all` adds the legacy tools and export stages.

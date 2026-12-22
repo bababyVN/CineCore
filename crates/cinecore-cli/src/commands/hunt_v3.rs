@@ -31,9 +31,11 @@ pub(super) struct Options {
     manifest: Option<PathBuf>,
     #[arg(long, default_value = "hunted_media")]
     media_dir: PathBuf,
-    #[arg(long, default_value_t = 3)]
+    /// Still-image fallback per query. Use zero to require moving footage.
+    #[arg(long, default_value_t = 0)]
     max_photos: usize,
-    #[arg(long, default_value_t = 1)]
+    /// Moving-footage budget per query.
+    #[arg(long, default_value_t = 3)]
     max_videos: usize,
     #[arg(long, default_value_t = 500)]
     min_short_side: u32,

@@ -15,6 +15,7 @@ pub struct Candidate {
     pub source_out_us: u64,
     pub offset_ms: u64,
     pub kind: String,
+    pub picture: Option<Picture>,
     pub provenance: String,
     pub evidence: String,
     pub confidence: f64,
@@ -338,6 +339,29 @@ impl<'a> Index<'a> {
                     issues.push("contrast_requires_motivation".into());
                 }
                 let source = self.brief.sources.get(&a.source_id);
+                // An MP4 container can hold a rendered slideshow. A reviewed
+                // trim can narrow a source declaration, never promote a known
+                // graphic or a photo into footage.
+                let declared = source.and_then(|s| s.picture);
+                let picture = if a.is_photo() {
+                    Some(Picture::Photo)
+                } else if matches!(declared, Some(Picture::Photo | Picture::Graphic)) {
+                    declared
+                } else {
+                    witness.and_then(|w| w.picture).or(declared)
+                };
+                if picture == Some(Picture::Graphic) {
+                    // Graphics require the separate cited-graphic checks.
+                    out.reject("use_cited_graphic_contract");
+                    continue;
+                }
+                if !a.is_photo() && picture == Some(Picture::Photo) {
+                    out.reject("still_video_is_not_footage");
+                    continue;
+                }
+                if picture.is_none() && self.brief.footage.min_video_percent > 0 {
+                    issues.push("confirm_footage_in_trim".into());
+                }
                 let provenance = source.map(|s| s.origin.clone()).unwrap_or_default();
                 if source.is_some_and(|s| s.rights.status == RightsStatus::Denied) {
                     out.reject("rights_denied");
@@ -443,6 +467,7 @@ impl<'a> Index<'a> {
                     source_out_us: hi,
                     offset_ms: saved_ms,
                     kind: a.kind.clone(),
+                    picture,
                     provenance,
                     evidence: evidence.into(),
                     confidence,
@@ -473,6 +498,20 @@ impl<'a> Index<'a> {
                     .then_with(|| x.atom.cmp(&y.atom))
                     .then_with(|| x.offset_ms.cmp(&y.offset_ms))
             });
+        }
+        // Do not let a highly ranked still displace moving footage for the
+        // same beat. A still is a fallback only when no suitable video is in
+        // the ready pool. This is the enforcement point for video-first
+        // production, rather than a cosmetic score preference.
+        if self.brief.footage.min_video_percent > 0
+            && out.ready.iter().any(|row| row.picture == Some(Picture::Footage))
+        {
+            let before = out.ready.len();
+            out.ready.retain(|row| row.kind == "video");
+            let removed = before.saturating_sub(out.ready.len());
+            if removed > 0 {
+                out.rejected.insert("eligible_video_preferred".into(), removed);
+            }
         }
         // Keep alternatives from many sources even if one clip has hundreds
         // of near-identical offsets. A lock already restricts the input atom.

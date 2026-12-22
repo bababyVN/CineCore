@@ -105,6 +105,8 @@ mod ingest_urls;
 mod init;
 mod inspect_clip;
 mod inventory;
+mod operator;
+mod skill;
 mod list_plugins;
 mod master_program;
 mod materialize_solved;
@@ -163,6 +165,14 @@ enum Commands {
     StudioGenres,
     /// List the Max, XHigh, High, Medium and Low editorial effort policies.
     StudioModes,
+    /// Print the machine-readable first-run Studio handoff for an AI agent.
+    StudioGuide(operator::Guide),
+    /// Expose only Studio tools over an optional local MCP stdio session.
+    StudioMcp(skill::Mcp),
+    /// Start or resume a movie project without exposing CineCore internals.
+    StudioStart(operator::Start),
+    /// Install a standalone CineCore Studio operator skill for another agent host.
+    InstallSkill(skill::Install),
     /// Check installation paths and optional capabilities. No model loads, network or decoders.
     Doctor,
     /// Index local JSONL sources for later offline full-text retrieval.
@@ -173,6 +183,8 @@ enum Commands {
     StudioRoute(studio_workers::Route),
     /// Query local catalogs or opt in to public metadata search for reviewed research jobs.
     StudioDiscover(studio_workers::Discover),
+    /// Register local video files or fetch individually reviewed discovery picks into a fresh batch.
+    StudioAcquire(studio_workers::Acquire),
     /// Attach Studio to a blueprint or start from SRT, without reading media.
     StudioInit(studio::Init),
     /// Choose witnessed shots and licensed cues, then write a local agent folder. Metadata only.
@@ -342,7 +354,7 @@ enum Commands {
 }
 
 pub(crate) fn run() -> Result<()> {
-    match Cli::parse().cmd {
+    match skill::parse()?.cmd {
         Commands::StudioGenres => studio::profiles(),
         Commands::StudioModes => {
             use cinecore_studio::ProductionMode::{High, Low, Max, Medium, XHigh};
@@ -350,11 +362,16 @@ pub(crate) fn run() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&modes)?);
             Ok(())
         }
+        Commands::StudioGuide(args) => operator::guide(args),
+        Commands::StudioMcp(args) => skill::mcp(args),
+        Commands::StudioStart(args) => operator::start(args),
+        Commands::InstallSkill(args) => skill::install(args),
         Commands::Doctor => studio_workers::doctor(),
         Commands::StudioIndex(args) => studio_workers::index(args),
         Commands::MediaIndex(args) => studio_workers::media_index(args),
         Commands::StudioRoute(args) => studio_workers::route(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),
+        Commands::StudioAcquire(args) => studio_workers::acquire(args),
         Commands::StudioInit(args) => studio::init(args),
         Commands::StudioPlan(args) => studio::plan(args),
         Commands::StudioCheck(args) => studio::check(args),

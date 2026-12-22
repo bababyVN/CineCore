@@ -447,6 +447,16 @@ pub fn compile_blueprint_from_srt(
         }
     }
 
+    // Keep the authored recording gaps as a boundary hint before the picture
+    // clock is normalized. They are never copied into the final timeline.
+    let original_gaps: Vec<u64> = raw_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, (start, _, _))| {
+            if i == 0 { 0 } else { start.saturating_sub(raw_nodes[i - 1].1) }
+        })
+        .collect();
+
     // Force contiguous 0ms-gap timeline starting at 0
     if let Some(first) = raw_nodes.first_mut() {
         first.0 = 0;
@@ -583,6 +593,10 @@ pub fn compile_blueprint_from_srt(
 
     let language = detect_script_language_hint(&all_narration);
 
+    // Give a long-form project a stable chapter map for research and handoff.
+    // Authored headings win. Inferred boundaries are metadata only.
+    crate::chapters::assign_chapters(&mut nodes, &original_gaps);
+
     Ok(DirectorBlueprint {
         project_name: project_name.to_string(),
         video_title: video_title.to_string(),
@@ -678,5 +692,25 @@ Hôm nay trong năm 2026 nhiều khu phức hợp vẫn bị phong tỏa.
         assert_eq!(bp_ja.language, "ja");
         assert_eq!(bp_ja.nodes[0].section_number, Some(1));
         assert_eq!(bp_ja.nodes[1].tier, BeatTier::Quote);
+    }
+
+    #[test]
+    fn long_plain_srt_gets_inferred_chapter_anchors() {
+        let path = std::env::temp_dir().join(format!("cinecore_chapters_{}.srt", std::process::id()));
+        let mut raw = String::new();
+        for i in 0..24 {
+            raw.push_str(&format!(
+                "{}\n00:{:02}:00,000 --> 00:{:02}:59,000\nA meaningful narration beat number {}.\n\n",
+                i + 1, i, i, i + 1
+            ));
+        }
+        fs::write(&path, raw).unwrap();
+        let spec: CartridgeSpec = toml::from_str("name = \"docu\"\n").unwrap();
+        let bp = compile_blueprint_from_srt("project", "title", &path, "voice", "", &spec).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(bp.nodes.iter().all(|n| n.section_number.is_some()));
+        assert_eq!(bp.nodes.first().unwrap().section_number, Some(1));
+        assert!(bp.nodes.iter().any(|n| n.section_number == Some(2)));
+        assert!(bp.nodes.iter().skip(1).all(|n| !n.is_section_start));
     }
 }

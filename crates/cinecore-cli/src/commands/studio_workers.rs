@@ -3,47 +3,67 @@ use super::*;
 use anyhow::{ensure, Context};
 use serde_json::json;
 
-pub(super) fn worker(name: &str) -> Result<Command> {
-    let script = cinecore_ir::workers_dir().join(name);
-    ensure!(
-        script.is_file(),
-        "Missing {}. Set CINECORE_HOME to your CineCore installation.",
-        script.display()
-    );
+use std::io::Write;
+use std::process::Stdio;
+
+// Studio is distributable as one executable. The Python interpreter runs
+// only embedded, build-time modules, never a worker from a movie folder.
+// -I ignores PYTHONPATH, user site and cwd. No temporary source is extracted.
+const RESEARCH: &str = include_str!("../../../../workers/studio_research.py");
+const EXTRACTOR: &str = include_str!("../../../../workers/media_extractor.py");
+const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
+const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
+
+fn worker() -> Command {
     let mut cmd = Command::new(python_gpu_exe());
-    cmd.arg(script)
-        .env("PYTHONUTF8", "1")
+    cmd.args(["-I", "-B", "-X", "utf8", "-"])
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .env("HF_HUB_DISABLE_TELEMETRY", "1")
         .env("CINECORE_ALLOW_CLOUD_AI", "0")
         .env_remove("GEMINI_API_KEY")
         .env_remove("OPENAI_API_KEY");
-    Ok(cmd)
+    cmd
 }
 
-fn finish(cmd: &mut Command) -> Result<()> {
-    let status = cmd.status().context(
-        "Could not start the Studio worker. Check CINECORE_PYTHON and installation paths.",
+fn finish(cmd: &mut Command, source: &'static str, with_imports: bool) -> Result<()> {
+    let mut child = cmd.stdin(Stdio::piped()).spawn().context(
+        "Studio metadata needs Python 3.10+. Install it or set CINECORE_PYTHON to the interpreter.",
     )?;
+    let mut write = || -> Result<()> {
+        let mut input = child.stdin.take().context("Missing worker input")?;
+        if with_imports {
+            writeln!(input, "import types, sys")?;
+            for (name, module) in [
+                ("studio_research", RESEARCH),
+                ("media_extractor", EXTRACTOR),
+            ] {
+                writeln!(
+                    input,
+                    "m = sys.modules['{name}'] = types.ModuleType('{name}')"
+                )?;
+                writeln!(
+                    input,
+                    "exec(compile({}, '{name}', 'exec'), m.__dict__)",
+                    serde_json::to_string(module)?
+                )?;
+            }
+            // The acquisition module has a future import, so compile it in
+            // its own unit after loading its two packaged dependencies.
+            writeln!(
+                input,
+                "exec(compile({}, 'studio_acquire', 'exec'))",
+                serde_json::to_string(source)?
+            )?;
+        } else {
+            input.write_all(source.as_bytes())?;
+        }
+        Ok(())
+    };
+    let sent = write();
+    let status = child.wait()?;
+    sent.context("Could not start the embedded Studio worker. Check the Python interpreter.")?;
     ensure!(status.success(), "Studio worker exited with {status}");
-    Ok(())
-}
-
-fn finish_json(cmd: &mut Command) -> Result<()> {
-    let output = cmd.output().context(
-        "Could not start the Studio worker. Check CINECORE_PYTHON and installation paths.",
-    )?;
-    ensure!(
-        output.status.success(),
-        "Studio worker exited with {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.trim().is_empty() {
-        print!("{stdout}");
-    }
     Ok(())
 }
 
@@ -58,13 +78,14 @@ pub(super) fn doctor() -> Result<()> {
     let py = python_gpu_exe();
     let has_py = py.is_file() || find(&py.to_string_lossy()).is_some();
     let node = find("node");
-    let has_mcp = root.join("mcp/cinecore-mcp.mjs").is_file() && node.is_some();
+    let has_mcp = node.is_some();
     let tools = ["ffmpeg", "ffprobe", "yt-dlp", "ollama", "node", "cargo"]
         .into_iter()
         .map(|t| (t, find(t)))
         .collect::<std::collections::BTreeMap<_, _>>();
     let components = [
         "studio_research.py",
+        "studio_acquire.py",
         "voice_omni.py",
         "model_policy.py",
         "voice_f5.py",
@@ -73,13 +94,27 @@ pub(super) fn doctor() -> Result<()> {
         "media_extractor.py",
     ]
     .into_iter()
-    .map(|w| (w, cinecore_ir::workers_dir().join(w).is_file()))
+    .map(|w| {
+        (
+            w,
+            matches!(
+                w,
+                "studio_acquire.py" | "studio_research.py" | "media_extractor.py"
+            ) || cinecore_ir::workers_dir().join(w).is_file(),
+        )
+    })
     .collect::<std::collections::BTreeMap<_, _>>();
     println!(
         "{}",
         json!({"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,
         "architecture":std::env::consts::ARCH,"home":root,"cli":std::env::current_exe()?,
-        "metadata":true,"mcp_files_and_node":has_mcp,"python":py,"python_found":has_py,"workers":components,
+        "metadata":true,"mcp_files_and_node":has_mcp,
+        "studio":{"embedded_workers":true,"source_checkout_required":false,
+             "guide":"studio-guide","start":"studio-start","mcp":"studio-mcp",
+             "installed_skill":super::skill::installed_root().is_some(),
+             "search":{"sweep":true,"resume":true,"online_by_default":false},
+             "can_plan_without_python":true,"chapter_map":true},
+        "python":py,"python_found":has_py,"workers":components,
         "tools":tools,"studio_cloud_ai":false,"inference_checked":false,
         "note":"File discovery only. Python package, GPU, codec, rights and media quality checks are separate."})
     );
@@ -105,10 +140,9 @@ pub(super) struct MediaIndex {
 
 pub(super) fn media_index(args: MediaIndex) -> Result<()> {
     finish(
-        worker("media_extractor.py")?
-            .arg(args.input)
-            .arg("--out")
-            .arg(args.out),
+        worker().arg(args.input).arg("--out").arg(args.out),
+        EXTRACTOR,
+        false,
     )
 }
 
@@ -128,9 +162,8 @@ pub(super) struct Route {
 }
 
 pub(super) fn route(args: Route) -> Result<()> {
-    let mut cmd = worker("adaptive_routing.py")?;
-    cmd
-        .arg(&args.report)
+    let mut cmd = worker();
+    cmd.arg(&args.report)
         .arg("--escalation-mode")
         .arg(&args.escalation_mode)
         .arg("--high-fraction")
@@ -140,17 +173,19 @@ pub(super) fn route(args: Route) -> Result<()> {
     if let Some(out) = args.out {
         cmd.arg("--out").arg(out);
     }
-    finish_json(&mut cmd)
+    finish(&mut cmd, ROUTING, false)
 }
 
 pub(super) fn index(args: Index) -> Result<()> {
     finish(
-        worker("studio_research.py")?
+        worker()
             .arg("index")
             .arg("--input")
             .arg(args.input)
             .arg("--catalog")
             .arg(args.catalog),
+        RESEARCH,
+        false,
     )
 }
 
@@ -168,17 +203,24 @@ pub(super) struct Discover {
     online: bool,
     #[arg(long, default_value = "vi")]
     language: String,
-    #[arg(long, default_value_t = 12)]
-    max_requests: u32,
+    /// Hard limit on web attempts per call. Defaults to 12, or 300 for an explicit sweep.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=300))]
+    max_requests: Option<u32>,
     #[arg(long, default_value_t = 0)]
     offset: u32,
     #[arg(long, default_value_t = 32)]
     batch: u32,
     #[arg(long, default_value_t = 8)]
     limit: u32,
+    /// Continue through every reviewed query in bounded batches.
+    #[arg(long)]
+    sweep: bool,
+    /// Reuse successful requests from an earlier online sweep of the same reviewed list.
+    #[arg(long, requires_all = ["sweep", "online"])]
+    resume: Option<PathBuf>,
 }
 pub(super) fn discover(args: Discover) -> Result<()> {
-    let mut cmd = worker("studio_research.py")?;
+    let mut cmd = worker();
     cmd.arg("search")
         .arg("--plan")
         .arg(args.plan)
@@ -186,19 +228,73 @@ pub(super) fn discover(args: Discover) -> Result<()> {
         .arg(args.out)
         .arg("--language")
         .arg(args.language)
-        .arg("--max-requests")
-        .arg(args.max_requests.to_string())
         .arg("--offset")
         .arg(args.offset.to_string())
         .arg("--batch")
         .arg(args.batch.to_string())
         .arg("--limit")
         .arg(args.limit.to_string());
+    if let Some(cap) = args.max_requests {
+        cmd.arg("--max-requests").arg(cap.to_string());
+    }
+    if args.sweep {
+        ensure!(args.offset == 0, "Use --sweep without --offset");
+        cmd.arg("--sweep");
+    }
+    if let Some(previous) = args.resume {
+        cmd.arg("--resume").arg(previous);
+    }
     if let Some(path) = args.catalog {
         cmd.arg("--catalog").arg(path);
     }
     if args.online {
         cmd.arg("--online");
     }
-    finish(&mut cmd)
+    finish(&mut cmd, RESEARCH, false)
+}
+
+#[derive(clap::Args)]
+pub(super) struct Acquire {
+    /// Authorized video folder. Files are registered in place. Never combined with web access.
+    #[arg(long, required_unless_present = "online", conflicts_with_all = ["online", "discovery", "picks"])]
+    local_dir: Option<PathBuf>,
+    /// Output from studio-discover containing video_queue.
+    #[arg(long, requires = "online")]
+    discovery: Option<PathBuf>,
+    /// JSON array of individually cleared picks with id, origin and reviewed rights.
+    #[arg(long, requires = "online")]
+    picks: Option<PathBuf>,
+    /// Allow HTTPS to supported provider endpoints for the approved picks only.
+    #[arg(long, requires_all = ["discovery", "picks"])]
+    online: bool,
+    /// New batch directory under the project. Never replaces an existing directory.
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Maximum transfer per web asset in MiB.
+    #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u32).range(1..=2048))]
+    max_file_mib: u32,
+    /// Maximum total web transfer for this batch, including failed partial downloads.
+    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u32).range(1..=8192))]
+    max_total_mib: u32,
+}
+
+pub(super) fn acquire(args: Acquire) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--out-dir")
+        .arg(args.out_dir)
+        .arg("--max-file-mib")
+        .arg(args.max_file_mib.to_string())
+        .arg("--max-total-mib")
+        .arg(args.max_total_mib.to_string());
+    if let Some(path) = args.local_dir {
+        cmd.arg("--local-dir").arg(path);
+    }
+    if let (Some(plan), Some(picks)) = (args.discovery, args.picks) {
+        cmd.arg("--online")
+            .arg("--discovery")
+            .arg(plan)
+            .arg("--picks")
+            .arg(picks);
+    }
+    finish(&mut cmd, ACQUIRE, true)
 }

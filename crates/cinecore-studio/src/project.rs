@@ -38,7 +38,7 @@ pub struct Project {
 impl Project {
     pub fn open(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
-        let brief: StudioBrief = read(&root.join("studio.json"))?;
+        let mut brief: StudioBrief = read(&root.join("studio.json"))?;
         let blueprint = DirectorBlueprint::load(&root.join("blueprint.json"))?;
         let primary = root.join("vault/vault.json");
         let flat = root.join("vault.json");
@@ -46,13 +46,54 @@ impl Project {
             !primary.exists() || !flat.exists(),
             "Ambiguous source vault. Keep the current vault in vault/vault.json or vault.json."
         );
-        let vault = if primary.exists() {
+        let mut vault = if primary.exists() {
             VaultStore::load(&primary)?
         } else if flat.exists() {
             VaultStore::load(&flat)?
         } else {
             VaultStore::default()
         };
+        // Only read the explicitly attached batch JSON. Keep the existing
+        // project vault untouched and leave all source bytes to Release.
+        for folder in &brief.footage_batches {
+            let relative = Path::new(folder);
+            ensure!(
+                !folder.trim().is_empty() && relative.components().all(|part| {
+                    matches!(part, std::path::Component::Normal(_))
+                }),
+                "Use a project-relative footage batch directory: {folder}"
+            );
+            let file = |name: &str| -> Result<PathBuf> {
+                let path = root.join(relative).join(name).canonicalize()
+                    .with_context(|| format!("Missing {folder}/{name}"))?;
+                ensure!(path.starts_with(&root), "Footage batch outside project: {folder}");
+                Ok(path)
+            };
+            let bindings: BTreeMap<String, Source> = read(&file("bindings.json")?)?;
+            let batch = VaultStore::load(&file("vault.json")?)?;
+            ensure!(!batch.atoms.is_empty(), "No registered videos in {folder}. Inspect receipt.json");
+            // Planning must never resolve, open, copy or require the media files.
+            // As with the main vault, Release checks the actual URI and hash.
+            for atom in &batch.atoms {
+                ensure!(
+                    atom.kind == "video" && bindings.get(&atom.source_id).is_some_and(|s| {
+                        s.uri == atom.uri && s.sha256.len() == 64
+                            && s.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                            && atom.source_id == format!("clip_{}", &s.sha256[..24])
+                    }),
+                    "Unbound video in {folder}: {}", atom.atom_id
+                );
+            }
+            for (id, source) in bindings {
+                ensure!(
+                    !brief.sources.contains_key(&id),
+                    "Duplicate source {id} in {folder}. Attach each source once and edit its rights in bindings.json."
+                );
+                brief.sources.insert(id, source);
+            }
+            vault.atoms.extend(batch.atoms);
+            vault.video_digests.extend(batch.video_digests);
+        }
         let style = if root.join("style.toml").exists() {
             CartridgeSpec::load(&root.join("style.toml"))?
         } else {
@@ -70,6 +111,9 @@ impl Project {
     }
     pub fn plan(&self) -> Result<Plan> {
         plan(&self.brief, &self.blueprint, &self.vault, &self.style)
+    }
+    pub fn plan_at(&self, query_offset: usize) -> Result<Plan> {
+        plan_at(&self.brief, &self.blueprint, &self.vault, &self.style, query_offset)
     }
     pub fn check(&self, saved: Option<&Path>) -> Result<Plan> {
         let mut fresh = self.plan()?;
@@ -125,6 +169,13 @@ impl Project {
             &hunt_queries(&report.discovery),
         )?;
         write_new(&folder.join("research.json"), &report.discovery)?;
+        write_new(
+            &folder.join("video-queries.json"),
+            &report.discovery.iter().filter(|q| q.kind == "video").collect::<Vec<_>>(),
+        )?;
+        let (chapter_plan, source_budget) = research_handoff(report);
+        write_new(&folder.join("chapter-plan.json"), &chapter_plan)?;
+        write_new(&folder.join("source-budget.json"), &source_budget)?;
         write_new(&folder.join("sound.json"), &report.score)?;
         write_new(&folder.join("credits.json"), &report.credits)?;
         write_new(
@@ -135,8 +186,14 @@ impl Project {
                 .filter_map(|d| d.graphic.as_ref())
                 .collect::<Vec<_>>(),
         )?;
+        let video_jobs: BTreeSet<_> = report.discovery.iter()
+            .filter(|q| q.kind == "video").map(|q| q.beat).collect();
         write_new(&folder.join("queue.json"),&report.decisions.iter().filter(|d|d.status!=Status::Pass)
-            .map(|d|json!({"beat":d.beat,"status":d.status,"issues":d.issues,"review":d.review,"next":d.next_step})).collect::<Vec<_>>())?;
+            .map(|d|json!({"beat":d.beat,"chapter_index":d.chapter_index,"chapter":d.chapter,
+                "status":d.status,"issues":d.issues,"review":d.review,
+                "video_query_planned":video_jobs.contains(&d.beat),
+                "search_constrained":report.search_window.constrained_beats.contains(&d.beat),
+                "next":d.next_step})).collect::<Vec<_>>())?;
         for row in &report.decisions {
             write_new(&folder.join(format!("beats/{}.json", row.beat)), row)?;
         }
@@ -148,6 +205,92 @@ impl Project {
         f.write_all(include_bytes!("start.md"))?;
         Ok(folder)
     }
+}
+
+/// Use contiguous spans in narration order. The same authored number can
+/// occur twice and a preamble can exist before the first numbered chapter.
+fn research_handoff(report: &StudioReport) -> (Value, Value) {
+    let window = &report.search_window;
+    let mut by_beat = BTreeMap::new();
+    let mut terms = BTreeSet::new();
+    let mut planned = 0usize;
+    for q in report.discovery.iter().filter(|q| q.kind == "video") {
+        *by_beat.entry(q.beat).or_insert(0usize) += 1;
+        terms.insert(q.text.as_str());
+        planned += 1;
+    }
+    let mut chapters = vec![];
+    let mut budgets = vec![];
+    for group in report.decisions.chunk_by(|a, b| a.chapter_index == b.chapter_index) {
+        let first = &group[0];
+        let end = group.last().unwrap().end_ms;
+        let named = !first.chapter_title.trim().is_empty();
+        let title = if named {
+            first.chapter_title.clone()
+        } else {
+            group.iter().map(|d| d.narration.trim()).find(|s| !s.is_empty())
+                .unwrap_or_default().chars().take(80).collect()
+        };
+        let mut video_ms = 0;
+        let mut origins = BTreeSet::new();
+        let mut missing = vec![];
+        let mut constrained = vec![];
+        let mut on_page = vec![];
+        let mut outside = vec![];
+        let mut jobs = 0;
+        for row in group {
+            if let Some(c) = row.selected.as_ref().filter(|c| c.picture == Some(Picture::Footage)) {
+                origins.insert(&c.provenance);
+                video_ms += row.end_ms.saturating_sub(row.start_ms);
+            }
+            if row.status != Status::Pass {
+                missing.push(row.beat);
+            }
+            if window.constrained_beats.contains(&row.beat) {
+                constrained.push(row.beat);
+            }
+            if let Some(count) = by_beat.get(&row.beat) {
+                jobs += count;
+                on_page.push(row.beat);
+            } else if window.searchable_video_beats.contains(&row.beat) {
+                outside.push(row.beat);
+            }
+        }
+        chapters.push(json!({
+            "chapter_index":first.chapter_index, "chapter":first.chapter,
+            "title":title, "title_source":if named { "heading" } else { "opening_excerpt" },
+            "start_ms":first.start_ms, "end_ms":end, "duration_ms":end.saturating_sub(first.start_ms),
+            "first_beat":first.beat, "last_beat":group.last().unwrap().beat,
+            "beats":group.iter().map(|row|row.beat).collect::<Vec<_>>(),
+            "selected_video_ms":video_ms, "distinct_selected_video_origins":origins.len(),
+            "video_query_count":jobs, "video_query_beats":on_page,
+            "searchable_beats_outside_page":outside, "constrained_beats":constrained,
+            "missing_beats":missing,
+        }));
+        budgets.push(json!({
+            "chapter_index":first.chapter_index,"chapter":first.chapter,
+            "searchable_video_beats":outside.len()+on_page.len(),
+            "beats_on_page":on_page.len(),"video_queries_on_page":jobs,
+            "constrained_beats":constrained.len(),
+        }));
+    }
+    let map = json!({
+        "schema":1, "revision":report.revision, "chapters":chapters,
+        "note":"Use chapter_index for sequence order. Opening excerpts are local prompts, never automatic titles or permission to switch genre."
+    });
+    let budget = json!({
+        "schema":1, "revision":report.revision, "mode":report.mode,
+        "max_query_jobs":window.max_queries, "mode_ceiling":report.mode_policy.max_web_queries,
+        "query_offset":window.offset, "next_query_offset":window.next_offset,
+        "total_jobs":window.total_jobs, "total_query_jobs":window.total_jobs, "total_video_jobs":window.total_video_jobs,
+        "planned_jobs":report.discovery.len(), "planned_video_queries":planned,
+        "distinct_video_terms":terms.len(), "chapters":budgets,
+        "default_batch_size":32, "video_batches":planned.div_ceil(32),
+        "research_passes":report.mode_policy.research_passes,
+        "metadata_requests_executed":0, "clips_acquired_by_planner":0,
+        "next":"Review terms locally. Use studio-discover --sweep for the reviewed list, inspect its pending work and resume as needed. Use studio-plan --query-offset only for the next page of this same revision."
+    });
+    (map, budget)
 }
 
 /// Only obtainable by rebuilding the plan and comparing the actual serialized edit.

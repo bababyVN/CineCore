@@ -103,8 +103,8 @@ pub(super) fn run(args: Options) -> Result<()> {
             &idx,
             &manifest_path,
             &project_dir.join("hunted_media"),
-            2,
-            1,
+            0,
+            3,
             500,
         )?;
         mf = SourceManifest::load(&manifest_path)?;

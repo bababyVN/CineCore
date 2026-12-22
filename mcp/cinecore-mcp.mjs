@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { legacyEnabled, studioDispatch, studioTools } from "./studio.mjs";
+import { legacyEnabled, studioDispatch, studioInstructions, studioTools } from "./studio.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -16,7 +16,7 @@ function resolveCinecoreBin() {
   const configured = process.env.CINECORE_BIN?.trim();
   if (configured) return configured;
   const name = isWindows ? "cinecore.exe" : "cinecore";
-  for (const dir of ["bin", "target/release", "target/debug"]) {
+  for (const dir of ["target/release", "bin", "target/debug"]) {
     const binary = path.join(REPO_ROOT, dir, name);
     if (fs.existsSync(binary)) return binary;
   }
@@ -26,8 +26,11 @@ function resolveCinecoreBin() {
 function resolvePythonBin() {
   const configured = process.env.CINECORE_PYTHON?.trim();
   if (configured) return configured;
-  const venv = path.join(REPO_ROOT, ".venv", isWindows ? "Scripts/python.exe" : "bin/python");
-  return fs.existsSync(venv) ? venv : (isWindows ? "python" : "python3");
+  for (const dir of [".studio-venv", ".venv"]) {
+    const venv = path.join(REPO_ROOT, dir, isWindows ? "Scripts/python.exe" : "bin/python");
+    if (fs.existsSync(venv)) return venv;
+  }
+  return isWindows ? "python" : "python3";
 }
 
 // Keep the agent server local by default. No account meter is available.
@@ -124,9 +127,9 @@ const TOOLS = [
         search_plan: { type: "string" },
         query_offset: { type: "integer", minimum: 0 },
         max_queries: { type: "integer", minimum: 1, default: 12 },
-        max_videos: { type: "integer", default: 2 },
-        max_photos: { type: "integer", default: 2 },
-        materialize: { type: "boolean", description: "Download selected candidates. Defaults to false with search_plan and true with blueprint." },
+        max_videos: { type: "integer", default: 3 },
+        max_photos: { type: "integer", default: 0 },
+        materialize: { type: "boolean", description: "Fetch media only with explicit authorization. Defaults to false." },
       },
       required: ["out_index"],
       oneOf: [{required:["blueprint","manifest"]},{required:["search_plan"]}],
@@ -374,7 +377,7 @@ const TOOLS = [
         auto_bgm: { type: "boolean", default: false },
         media_dir: { type: "string" },
         style_dna: { type: "string" },
-        auto_hunt: { type: "boolean", default: false },
+        auto_hunt: { type: "boolean", default: false, description: "Send blueprint queries online and fetch candidates only with permission." },
         seed_faces: { type: "boolean", default: false },
         backend: { type: "string", enum: ["auto", "local", "ollama", "gemini", "openai"], default: "auto" },
         aspect: { type: "string", enum: ["16:9", "9:16"], default: "16:9" },
@@ -482,15 +485,15 @@ async function handleToolCall(name, args) {
     if (name === "cinecore_hunt") {
       if (Boolean(args.blueprint) === Boolean(args.search_plan) || !args.out_index)
         throw new Error("Supply out_index and exactly one of blueprint or search_plan.");
-      const download = args.materialize ?? !args.search_plan;
+      const download = args.materialize === true;
       if (download && !args.manifest) throw new Error("Downloads require a manifest path.");
       const cliArgs = [
         "hunt-v3",
         ...(args.search_plan ? ["--search-plan", String(args.search_plan), "--query-offset", String(args.query_offset ?? 0)] : ["--blueprint", String(args.blueprint)]),
         "--max-queries", String(args.max_queries ?? 12),
         "--out-index", String(args.out_index),
-        "--max-videos", String(args.max_videos ?? 2),
-        "--max-photos", String(args.max_photos ?? 2),
+        "--max-videos", String(args.max_videos ?? 3),
+        "--max-photos", String(args.max_photos ?? 0),
       ];
       if (args.media_dir) cliArgs.push("--media-dir", String(args.media_dir));
       if (download) cliArgs.push("--materialize","--manifest",String(args.manifest));
@@ -748,7 +751,7 @@ async function handleToolCall(name, args) {
       if (args.auto_bgm) cliArgs.push("--auto-bgm");
       if (args.media_dir) cliArgs.push("--media-dir", String(args.media_dir));
       if (args.style_dna) cliArgs.push("--style-dna", String(args.style_dna));
-      if (args.auto_hunt) cliArgs.push("--auto-hunt");
+      if (args.auto_hunt === true) cliArgs.push("--auto-hunt");
       if (args.seed_faces) cliArgs.push("--seed-faces");
       if (args.arrange_bgm_stems) cliArgs.push("--arrange-bgm-stems");
       cliArgs.push("--export-xml", String(args.export_xml !== false));
@@ -813,6 +816,7 @@ rl.on("line", async (line) => {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
           serverInfo: { name: "cinecore-mcp", version: "0.9.1" },
+          instructions: studioInstructions,
         },
       });
     } else if (method === "ping") {

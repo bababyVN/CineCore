@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-VIDEO = {".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts"}
+VIDEO = {".mkv", ".mp4", ".mov", ".webm", ".avi", ".m4v", ".ts", ".ogv", ".mpg", ".mpeg"}
 AUDIO = {".wav", ".flac", ".m4a", ".mp3", ".ogg", ".aac", ".opus"}
 IMAGE = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
 SKIP_PARTS = {".git", ".cinecore", "stems", "__pycache__"}
@@ -44,8 +44,8 @@ def sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
 
 def _probe(path: Path, ffprobe: str = "ffprobe") -> dict[str, Any]:
     command = [
-        ffprobe, "-v", "error", "-show_entries",
-        "format=duration,bit_rate:stream=codec_type,codec_name,width,height,channels,sample_rate,avg_frame_rate",
+        ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
+        "format=duration,bit_rate:stream=codec_type,codec_name,width,height,channels,sample_rate,avg_frame_rate,nb_frames:stream_disposition=attached_pic",
         "-of", "json", str(path),
     ]
     try:
@@ -59,6 +59,15 @@ def _probe(path: Path, ffprobe: str = "ffprobe") -> dict[str, Any]:
         "bit_rate": int(float(value.get("format", {}).get("bit_rate", 0) or 0)),
         "streams": streams,
     }
+
+
+def video_stream(probe):
+    """Require a timed stream. Cover art, single frames and audio-only MP4s are not clips."""
+    if probe.get("duration_ms", 0) <= 0:
+        return None
+    return next((s for s in probe.get("streams", []) if s.get("codec_type") == "video"
+                 and not s.get("disposition", {}).get("attached_pic")
+                 and str(s.get("nb_frames")) not in {"0", "1"}), None)
 
 
 def _image_probe(path: Path) -> dict[str, Any]:
@@ -104,6 +113,9 @@ def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, 
         raise ValueError("media root must be a directory")
     output = output.resolve()
     old = json.loads(output.read_text(encoding="utf-8-sig")) if output.is_file() else {}
+    # A matching filename/mtime from a different media folder is not a cache hit.
+    if old.get("root") != str(root) or old.get("probe_version") != 2:
+        old = {}
     cache = {item.get("path"): item for item in old.get("assets", []) if isinstance(item, dict)}
     assets: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
@@ -141,11 +153,29 @@ def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, 
                 item.update(_sidecar(path))
             item["path"] = relative
             item["kind"] = media_kind
+            if media_kind == "video" and video_stream(item["probe"]) is None:
+                raise ValueError("No usable timed video stream")
             assets.append(item)
         except (OSError, TypeError, ValueError) as exc:
             errors.append({"path": relative, "reason": str(exc)})
     assets.sort(key=lambda item: item["path"])
-    result = {"schema": 1, "root": str(root), "assets": assets, "errors": errors, "reused": reused}
+    counts = {k: sum(a["kind"] == k for a in assets) for k in ("video", "image", "audio")}
+    clips = {a["sha256"]: a["probe"] for a in assets if a["kind"] == "video"}
+    sizes = [min(st.get("width", 0), st.get("height", 0))
+             for st in map(video_stream, clips.values())]
+    result = {
+        "schema": 1, "root": str(root), "probe_version": 2,
+        "assets": assets, "errors": errors, "reused": reused,
+        "inventory": {
+            "counts": counts,
+            "unique_videos": len(clips),
+            "video_seconds": sum(probe["duration_ms"] for probe in clips.values()) / 1000,
+            "video_low_resolution": sum(0 < size < 540 for size in sizes),
+            "video_unknown_resolution": sizes.count(0),
+            "video_ratio_by_asset_count": round(counts["video"] / max(1, counts["video"] + counts["image"]), 4),
+            "needs_video_search": not clips,
+        },
+    }
     _write(output, result)
     return result
 
@@ -158,7 +188,7 @@ def main() -> int:
     args = parser.parse_args()
     output = args.out or args.root / ".cinecore" / "media_index.json"
     result = extract(args.root, output, ffprobe=args.ffprobe)
-    print(json.dumps({"index": str(output.resolve()), "assets": len(result["assets"]), "reused": result["reused"], "errors": len(result["errors"])}, ensure_ascii=False))
+    print(json.dumps({"index": str(output.resolve()), "assets": len(result["assets"]), "reused": result["reused"], "errors": len(result["errors"]), "inventory": result["inventory"]}, ensure_ascii=False))
     return 1 if result["errors"] else 0
 
 

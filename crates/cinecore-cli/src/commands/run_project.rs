@@ -66,9 +66,11 @@ pub(super) fn run(args: Options) -> Result<()> {
             "--media-dir".into(),
             media_dir.to_string_lossy().to_string(),
             "--photos".into(),
-            "6".into(),
+            // Video-first by default. Photos remain a deliberate fallback when
+            // the hunter cannot produce a grounded moving source.
+            "1".into(),
             "--videos".into(),
-            "3".into(),
+            "8".into(),
         ];
         if let Some(ld) = local_dir {
             args.push("--local-dir".into());

@@ -1,4 +1,4 @@
-"""Install a portable CineCore checkout without changing global machine settings."""
+"""Install a portable CineCore checkout. Global skill installation is explicit."""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +21,10 @@ def main() -> int:
     ap.add_argument("--build",action="store_true")
     ap.add_argument("--python-venv",action="store_true")
     ap.add_argument("--install-base",action="store_true")
+    ap.add_argument("--mcp-mode", choices=("plan", "studio", "all"),
+                    help="Generated MCP profile. New installs use studio. Existing profiles are preserved if omitted.")
+    ap.add_argument("--install-skill", choices=("codex", "antigravity", "claude"),
+                    help="Install the standalone Studio skill for one host after the binary is built.")
     ap.add_argument("--out",type=Path)
     args=ap.parse_args(); root=args.root.resolve()
     if not (root/"Cargo.toml").is_file() or not (root/"mcp/cinecore-mcp.mjs").is_file():
@@ -36,6 +40,14 @@ def main() -> int:
         run(root,[cargo,"build","--locked","--release","--bin","cinecore"])
         built=root/("target/release/cinecore.exe" if os.name=="nt" else "target/release/cinecore")
         if not built.is_file(): raise SystemExit(f"Build completed but binary is missing: {built}")
+    binary=root/("target/release/cinecore.exe" if os.name=="nt" else "target/release/cinecore")
+    skill_paths=[]
+    if args.install_skill:
+        if not binary.is_file():
+            raise SystemExit("Build the binary first with --build, or use the portable skill package.")
+        result=subprocess.run([str(binary), "install-skill", "--client", args.install_skill],
+                              cwd=root, check=True, capture_output=True, encoding="utf-8")
+        skill_paths.append(json.loads(result.stdout)["skill"])
     bind=root/"bin"; bind.mkdir(exist_ok=True)
     if os.name=="nt":
         (bind/"cinecore.cmd").write_text('@echo off\r\nset "CINECORE_HOME=%~dp0.."\r\n"%CINECORE_HOME%\\target\\release\\cinecore.exe" %*\r\n',encoding="utf-8")
@@ -43,10 +55,22 @@ def main() -> int:
         w=bind/"cinecore"
         w.write_text('#!/usr/bin/env sh\nROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\nexport CINECORE_HOME="$ROOT"\nexec "$ROOT/target/release/cinecore" "$@"\n',encoding="utf-8")
         w.chmod(0o755)
-    cfg={"mcpServers":{"cinecore":{"command":"node","args":[str(root/"mcp/cinecore-mcp.mjs")],"env":{"CINECORE_HOME":str(root),"CINECORE_MCP_MODE":"plan"}}}}
-    config=root/"cinecore-mcp.json"; config.write_text(json.dumps(cfg,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    config=root/"cinecore-mcp.json"
+    cfg=json.loads(config.read_text(encoding="utf-8-sig")) if config.exists() else {}
+    server=cfg.setdefault("mcpServers", {}).setdefault("cinecore", {
+        "command":"node", "args":[str(root/"mcp/cinecore-mcp.mjs")]})
+    env=server.setdefault("env", {})
+    env.setdefault("CINECORE_HOME", str(root))
+    mode=args.mcp_mode or env.get("CINECORE_MCP_MODE", "studio")
+    if mode not in ("plan", "studio", "all"):
+        raise SystemExit("Invalid MCP profile. Choose --mcp-mode plan, studio or all.")
+    env["CINECORE_MCP_MODE"]=mode
+    config.write_text(json.dumps(cfg,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     files=[root/"Cargo.lock",root/"mcp/cinecore-mcp.mjs",root/"mcp/studio.mjs"]
-    report={"schema":1,"root":str(root),"os":platform.system(),"arch":platform.machine(),"metadata_only_default":True,"built":str(built) if built else None,"rust_available":bool(cargo),"node":tool("node"),"python":sys.executable,"mcp_config":str(config),"files_sha256":{str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},"next":"cinecore doctor","network_or_models":"opt-in only"}
-    out=(args.out or root/"install-report.json").resolve(); out.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    report={"schema":1,"root":str(root),"os":platform.system(),"arch":platform.machine(),"metadata_only_default":True,"built":str(built) if built else None,"rust_available":bool(cargo),"node":tool("node"),"python":sys.executable,"mcp_config":str(config),"operator_skill":skill_paths,"files_sha256":{str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},"next":"cinecore studio-guide","network_or_models":"opt-in only"}
+    report.update(mcp_profile=mode, metadata_only_default=mode=="plan", web_requires_opt_in=True)
+    out=(args.out or root/"install-report.json").resolve()
+    out.parent.mkdir(parents=True,exist_ok=True)
+    out.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(report,ensure_ascii=False)); return 0
 if __name__=="__main__": raise SystemExit(main())

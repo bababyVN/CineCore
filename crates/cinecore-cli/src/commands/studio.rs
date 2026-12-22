@@ -9,35 +9,41 @@ use std::fs;
 pub(super) struct Init {
     /// Folder with blueprint.json. Or supply --srt for a new project.
     #[arg(long)]
-    project_dir: PathBuf,
+    pub(super) project_dir: PathBuf,
     #[arg(long)]
-    genre: String,
+    pub(super) genre: String,
     /// Editorial effort mode. Medium is the default ROI setting. XHigh and Max
     /// always keep a final agent/user review gate.
     #[arg(long, default_value = "medium")]
-    mode: String,
+    pub(super) mode: String,
+    /// Required footage share of the full picture clock. Use 0 only for an agreed static style.
+    #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub(super) min_video_percent: u8,
     /// Approved creative intent. No automatic script rewrite.
     #[arg(long)]
-    intent: String,
+    pub(super) intent: String,
     #[arg(long)]
-    srt: Option<PathBuf>,
+    pub(super) srt: Option<PathBuf>,
     #[arg(long)]
-    title: Option<String>,
+    pub(super) title: Option<String>,
     /// Relative to project-dir. Only records a reference.
     #[arg(long)]
-    voice: Option<String>,
+    pub(super) voice: Option<String>,
 }
 
 #[derive(clap::Args)]
 pub(super) struct Plan {
     #[arg(long)]
-    project_dir: PathBuf,
+    pub(super) project_dir: PathBuf,
     /// Fresh output directory. Defaults to a new revision under studio-plans.
     #[arg(long)]
-    out_dir: Option<PathBuf>,
+    pub(super) out_dir: Option<PathBuf>,
+    /// Continue the unchanged research schedule at next_query_offset. Does not change the edit.
+    #[arg(long, default_value_t = 0)]
+    pub(super) query_offset: usize,
     /// Exit nonzero after preserving the handoff if any beat still needs work.
     #[arg(long)]
-    strict: bool,
+    pub(super) strict: bool,
 }
 #[derive(clap::Args)]
 pub(super) struct Check {
@@ -76,6 +82,11 @@ pub(super) fn profiles() -> Result<()> {
 }
 
 pub(super) fn init(args: Init) -> Result<()> {
+    println!("{}", initialize(args)?);
+    Ok(())
+}
+
+pub(super) fn initialize(args: Init) -> Result<serde_json::Value> {
     let root = &args.project_dir;
     ensure!(
         !args.intent.trim().is_empty(),
@@ -85,6 +96,7 @@ pub(super) fn init(args: Init) -> Result<()> {
         cinecore_studio::profiles().contains_key(&args.genre),
         "Unknown starter genre. Use studio-genres or add a custom profile after initialization."
     );
+    let mode: ProductionMode = args.mode.parse().map_err(anyhow::Error::msg)?;
     let path = root.join("blueprint.json");
     let studio = root.join("studio.json");
     ensure!(!studio.exists(), "Existing studio.json preserved");
@@ -118,25 +130,32 @@ pub(super) fn init(args: Init) -> Result<()> {
         DirectorBlueprint::load(&path)?
     };
     let id = uuid::Uuid::new_v4().to_string();
-    let mode: ProductionMode = args.mode.parse().map_err(anyhow::Error::msg)?;
     let mut b = StudioBrief::new(&bp, id.clone(), args.genre);
     b.mode = mode;
+    b.footage.min_video_percent = args.min_video_percent;
     b.max_queries = mode.policy().max_web_queries;
     b.intent = args.intent;
     write_new(&studio, &b)?;
-    println!(
-        "{}",
-        json!({"project_id":id,"studio":studio,"beats":b.beats.len(),"next":"studio-plan"})
-    );
-    Ok(())
+    Ok(
+        json!({"project_id":id,"studio":studio,"beats":b.beats.len(),
+        "footage":b.footage,"next":"studio-plan"}),
+    )
 }
 
 pub(super) fn plan(args: Plan) -> Result<()> {
     let project = Project::open(&args.project_dir)?;
-    let result = project.plan()?;
+    let result = project.plan_at(args.query_offset)?;
     let folder = project.write_plan(&result, args.out_dir.as_deref())?;
     let mut summary = result.report.summary();
     summary["folder"] = json!(folder.to_string_lossy().trim_start_matches(r"\\?\"));
+    summary["read_first"] = json!(["summary.json", "chapter-plan.json", "source-budget.json"]);
+    summary["next_guide_topic"] = json!(if result.report.status == Status::Pass {
+        "delivery"
+    } else if result.report.search_window.total_video_jobs > 0 {
+        "search"
+    } else {
+        "evidence"
+    });
     println!("{summary}");
     ensure!(
         !args.strict || result.report.status == Status::Pass,

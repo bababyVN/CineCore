@@ -8,9 +8,9 @@ pub(super) struct Options {
     manifest: PathBuf,
     #[arg(long, default_value = "hunted_media")]
     media_dir: PathBuf,
-    #[arg(long, default_value_t = 3)]
+    #[arg(long, default_value_t = 0)]
     max_photos_per_query: usize,
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = 3)]
     max_videos_per_query: usize,
     #[arg(long, default_value_t = 500)]
     min_short_side: u32,

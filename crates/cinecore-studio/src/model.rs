@@ -241,6 +241,10 @@ impl Rights {
 pub struct Source {
     pub origin: String,
     pub uri: String,
+    /// What is shown, independent of the file extension. For mixed sources
+    /// leave this unset and classify each observed trim on its witness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     #[serde(default)]
     pub rights: Rights,
     /// Required for release. Never read source bytes during planning.
@@ -334,6 +338,8 @@ pub struct EvidenceContract {
     #[serde(default)]
     pub allow_cited_card: bool,
     pub graphic: Option<Graphic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_review: Option<StillReview>,
     #[serde(default)]
     pub required_performance: String,
     #[serde(default)]
@@ -367,6 +373,26 @@ pub struct Stop {
     pub y: f64,
 }
 
+/// A still exception is bound to a shot, its meaning and a reviewed query.
+/// It never waives the source, observation, rights or overall duration gate.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillReview {
+    pub atom: String,
+    pub proposition: String,
+    pub query: String,
+    pub reason: String,
+    pub by: Reviewer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Picture {
+    Footage,
+    Photo,
+    Graphic,
+}
+
 /// An assertion about the exact visible range, in original source time (not clip time).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -378,6 +404,8 @@ pub struct Witness {
     pub start_ms: u64,
     pub end_ms: u64,
     pub method: ObservationMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     pub confidence: f64,
     #[serde(default)]
     pub claims: Vec<String>,
@@ -490,6 +518,9 @@ pub struct StudioBrief {
     pub beats: Vec<EvidenceContract>,
     pub claims: BTreeMap<String, Claim>,
     pub sources: BTreeMap<String, Source>,
+    /// Project-relative directories explicitly selected from studio-acquire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footage_batches: Vec<String>,
     pub observations: Vec<Witness>,
     pub feedback: Vec<Feedback>,
     pub voice: Option<VoiceProfile>,
@@ -500,6 +531,22 @@ pub struct StudioBrief {
     pub no_graphics: bool,
     pub no_photos: bool,
     pub max_queries: usize,
+    /// Share of the complete picture clock, including graphics and gaps.
+    #[serde(default)]
+    pub footage: FootagePolicy,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FootagePolicy {
+    /// Zero is reserved for intentionally still/graphic-led projects.
+    pub min_video_percent: u8,
+}
+
+impl Default for FootagePolicy {
+    fn default() -> Self {
+        Self { min_video_percent: 80 }
+    }
 }
 
 impl StudioBrief {
@@ -526,6 +573,7 @@ impl StudioBrief {
                 silence: false,
                 allow_cited_card: false,
                 graphic: None,
+                still_review: None,
                 required_performance: String::new(),
                 motivation: String::new(),
                 on_screen_text: false,
@@ -555,6 +603,10 @@ impl StudioBrief {
         ensure!(
             !nodes.is_empty() && self.max_queries <= self.mode.policy().max_web_queries,
             "Empty script or excessive query budget"
+        );
+        ensure!(
+            self.footage.min_video_percent <= 100,
+            "footage.min_video_percent must be between 0 and 100"
         );
         let mut all = profiles();
         for (key, p) in &self.profiles {

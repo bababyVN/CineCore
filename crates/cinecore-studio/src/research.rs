@@ -1,7 +1,7 @@
 //! Factual evidence is independent of the picture and of rights to reproduce an excerpt.
 use crate::model::*;
 use cinecore_hunter::{smart_seek::Selection, EntityQuery};
-use cinecore_ir::{DirectorBlueprint, StoryNode};
+use cinecore_ir::StoryNode;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -384,6 +384,9 @@ pub(crate) fn graphic(brief: &StudioBrief, c: &EvidenceContract, n: &StoryNode) 
 #[derive(Debug, Clone, Serialize)]
 pub struct Query {
     pub beat: usize,
+    /// Original chapter label and unique position in narration order.
+    pub chapter: Option<u32>,
+    pub chapter_index: usize,
     pub kind: &'static str,
     pub text: String,
     pub entities: Vec<String>,
@@ -392,14 +395,128 @@ pub struct Query {
     pub selection: Selection,
 }
 
-pub fn discovery(
+/// A window changes the research handoff only, never the edit or its revision.
+#[derive(Debug, Serialize)]
+pub struct SearchWindow {
+    pub offset: usize,
+    pub max_queries: usize,
+    pub total_jobs: usize,
+    pub total_video_jobs: usize,
+    pub next_offset: Option<usize>,
+    pub searchable_video_beats: BTreeSet<usize>,
+    pub constrained_beats: BTreeSet<usize>,
+}
+
+/// Visit endpoints first, then bisect the remaining timeline. A short prefix
+/// represents the whole film. Subsequent pages never repeat an earlier index.
+fn spread(len: usize) -> Vec<usize> {
+    let mut order = Vec::with_capacity(len);
+    if len > 0 {
+        order.push(0);
+    }
+    if len > 1 {
+        order.push(len - 1);
+        let mut intervals = std::collections::VecDeque::from([(0, len - 1)]);
+        while let Some((a, b)) = intervals.pop_front() {
+            if b > a + 1 {
+                let mid = a + (b - a) / 2;
+                order.push(mid);
+                intervals.push_back((a, mid));
+                intervals.push_back((mid, b));
+            }
+        }
+    }
+    order
+}
+
+fn chapter_order(chapters: BTreeMap<usize, Vec<usize>>) -> Vec<usize> {
+    let mut batches: Vec<_> = chapters.into_values().collect();
+    if batches.len() > 1 {
+        batches.last_mut().unwrap().reverse();
+    }
+    let mut pending: std::collections::VecDeque<_> = spread(batches.len())
+        .into_iter()
+        .map(|i| {
+            let beats = &batches[i];
+            spread(beats.len()).into_iter().map(|j| beats[j])
+        })
+        .collect();
+    let mut order = vec![];
+    while let Some(mut chapter) = pending.pop_front() {
+        if let Some(i) = chapter.next() {
+            order.push(i);
+            pending.push_back(chapter);
+        }
+    }
+    order
+}
+
+/// Narrow the first search phrase when the only input is a long sentence.
+/// Preserve the full proposition locally. An agent must still review public
+/// terms, supply missing names/aliases and check the event in the actual trim.
+fn terms(cue: &str) -> String {
+    let mut seen = BTreeSet::new();
+    cue.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '’'))
+        .filter(|word| {
+            let lower = word.to_lowercase();
+            !word.is_empty()
+                && !matches!(
+                    lower.as_str(),
+                    "và" | "là"
+                        | "đã"
+                        | "của"
+                        | "những"
+                        | "chúng"
+                        | "tôi"
+                        | "ta"
+                        | "này"
+                        | "được"
+                        | "một"
+                        | "các"
+                        | "đó"
+                        | "đang"
+                        | "với"
+                        | "vì"
+                        | "the"
+                        | "is"
+                        | "are"
+                        | "an"
+                        | "a"
+                        | "and"
+                        | "with"
+                        | "of"
+                        | "that"
+                        | "this"
+                        | "we"
+                        | "i"
+                        | "to"
+                        | "was"
+                        | "were"
+                        | "you"
+                )
+                && seen.insert(lower)
+        })
+        .take(9)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn discovery(
     brief: &StudioBrief,
-    bp: &DirectorBlueprint,
+    nodes: &[StoryNode],
+    premixed: bool,
+    decisions: &[crate::StudioDecision],
     missing: &BTreeSet<usize>,
-) -> Vec<Query> {
+    offset: usize,
+) -> anyhow::Result<(Vec<Query>, SearchWindow)> {
     let mut groups = vec![];
-    for n in &bp.nodes {
-        let c = brief.beats.iter().find(|b| b.beat == n.id);
+    let mut videos = BTreeMap::<usize, Vec<usize>>::new();
+    let mut other = BTreeMap::<usize, Vec<usize>>::new();
+    let mut searchable_video_beats = BTreeSet::new();
+    let mut constrained_beats = BTreeSet::new();
+    let contracts: BTreeMap<_, _> = brief.beats.iter().map(|c| (c.beat, c)).collect();
+    for (n, decision) in nodes.iter().zip(decisions) {
+        let c = contracts.get(&n.id).copied();
         let facts: Vec<_> = c
             .into_iter()
             .flat_map(|v| v.claims.iter())
@@ -417,12 +534,20 @@ pub fn discovery(
         let mut rows = vec![];
         let mut seen = BTreeSet::new();
         let mut add = |kind, text: String| {
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text: String = text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(500)
+                .collect();
             if text.is_empty() || !seen.insert((kind, text.to_lowercase())) {
                 return;
             }
             rows.push(Query {
                 beat: n.id,
+                chapter: n.section_number,
+                chapter_index: decision.chapter_index,
                 kind,
                 text,
                 entities: entities.clone(),
@@ -456,11 +581,21 @@ pub fn discovery(
                         );
                     }
                 }
-                add("video", format!("{context} {cue}"));
+                let keywords = terms(&cue);
+                if !keywords.is_empty() {
+                    add("video", format!("{context} {keywords}"));
+                }
                 if let Some(line) = n.requested_line() {
                     add("video", format!("{context} \"{line}\""));
                 }
-                add("video", format!("{context} {cue} archive footage"));
+                if !cue.trim().is_empty() {
+                    add("video", format!("{context} {cue}"));
+                }
+                if !context.is_empty() && !keywords.is_empty() {
+                    add("video", format!("{context} archive footage"));
+                }
+            } else {
+                constrained_beats.insert(n.id);
             }
             for fact in facts {
                 add("article", format!("{context} {}", fact.text));
@@ -469,7 +604,7 @@ pub fn discovery(
                 add("article", c.sentence.clone());
             }
         }
-        if let Some(c) = c.filter(|v| !v.silence && !bp.premixed) {
+        if let Some(c) = c.filter(|v| !v.silence && !premixed) {
             if !brief.no_music {
                 for s in &c.music_moods {
                     add("music", format!("{s} instrumental"));
@@ -481,22 +616,69 @@ pub fn discovery(
                 }
             }
         }
+        if rows.first().is_some_and(|q| q.kind == "video") {
+            searchable_video_beats.insert(n.id);
+            videos
+                .entry(decision.chapter_index)
+                .or_default()
+                .push(groups.len());
+        } else if !rows.is_empty() {
+            other
+                .entry(decision.chapter_index)
+                .or_default()
+                .push(groups.len());
+        }
         groups.push(rows);
     }
-    // Fair pagination. A hard opening beat cannot consume the whole discovery budget.
+    // First cover each chapter and the entire timeline, then alternate
+    // additional angles, documents and sound jobs. Pages slice a single
+    // deterministic schedule, independent of the configured page size.
+    let total_jobs: usize = groups.iter().map(Vec::len).sum();
+    let total_video_jobs = groups
+        .iter()
+        .flatten()
+        .filter(|q| q.kind == "video")
+        .count();
+    anyhow::ensure!(
+        offset <= total_jobs,
+        "Query offset exceeds the current schedule. Replan from offset 0."
+    );
+    let mut order = chapter_order(videos);
+    order.extend(chapter_order(other));
+    let mut pending: std::collections::VecDeque<_> = order
+        .into_iter()
+        .map(|i| std::mem::take(&mut groups[i]).into_iter())
+        .collect();
     let mut out = vec![];
-    for depth in 0..groups.iter().map(Vec::len).max().unwrap_or_default() {
-        for rows in &groups {
-            if out.len() >= brief.max_queries {
-                return out;
+    let mut cursor = 0;
+    while out.len() < brief.max_queries {
+        let Some(mut rows) = pending.pop_front() else {
+            break;
+        };
+        if let Some(query) = rows.next() {
+            if cursor >= offset {
+                out.push(query);
             }
-            if let Some(q) = rows.get(depth) {
-                out.push(q.clone())
+            cursor += 1;
+            if rows.len() > 0 {
+                pending.push_back(rows);
             }
         }
     }
-    out
+    let end = offset + out.len();
+    let next_offset = (end < total_jobs && end > offset).then_some(end);
+    let window = SearchWindow {
+        offset,
+        max_queries: brief.max_queries,
+        total_jobs,
+        total_video_jobs,
+        next_offset,
+        searchable_video_beats,
+        constrained_beats,
+    };
+    Ok((out, window))
 }
+
 pub fn hunt_queries(jobs: &[Query]) -> Vec<EntityQuery> {
     jobs.iter()
         .filter(|q| q.kind == "video")

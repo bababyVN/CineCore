@@ -73,6 +73,12 @@ THỰC HIỆN
    target/release/cinecore doctor
    target/release/cinecore studio-genres
    target/release/cinecore studio-modes
+   target/release/cinecore studio-acquire --help
+
+   Cài skill cho agent mà không cấp quyền đọc source CineCore:
+
+   target/release/cinecore install-skill --client codex
+   target/release/cinecore install-skill --client antigravity
 
    Trên Windows dùng target\\release\\cinecore.exe.
 
@@ -96,16 +102,16 @@ THỰC HIỆN
 
 8. Chạy smoke check metadata.
 
-   Tạo thư mục .local/first-check rồi chạy:
+   Dùng đường dẫn mới .local/first-check. Không tạo sẵn. Nếu đã có, dùng tên mới trong cả hai lệnh.
 
    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/first-check
    target/release/cinecore studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 
-   Kết quả mong đợi là status PASS. Nếu REVIEW hoặc BLOCK, đọc summary.json và report.json, giải thích beat nào bị chặn, không tự sửa nội dung ví dụ.
+   Ví dụ có 5,2 giây cảnh quay và 4 giây đồ họa, đặt riêng ngưỡng 55%. Dự án mới mặc định 80%. Kết quả ví dụ mong đợi là PASS. Nếu REVIEW hoặc BLOCK, đọc summary.json và report.json, giải thích beat nào bị chặn, không tự sửa nội dung ví dụ.
 
 9. Kiểm tra MCP.
 
-   Chạy node --check mcp/cinecore-mcp.mjs. Ghi cấu hình dùng command node, args mcp/cinecore-mcp.mjs, CINECORE_HOME là root checkout và CINECORE_MCP_MODE=plan. Không đưa secret vào file cấu hình.
+   Chạy node --check mcp/cinecore-mcp.mjs. Dùng CINECORE_MCP_MODE=studio cho agent production, vì profile plan chỉ lập kế hoạch offline. CINECORE_MCP_MODE=all chỉ dùng khi cần tool legacy. Đọc cinecore-mcp.json và kiểm tra profile thực bằng cinecore_doctor sau khi kết nối. Với profile plan hiện có, giữ nguyên nếu chưa được phép chuyển. Khi đã chốt dùng production, chạy python tools/install.py --mcp-mode studio và nạp lại cấu hình trong agent. Không đưa secret vào file cấu hình.
 
 10. Tạo báo cáo.
 
@@ -132,3 +138,5 @@ Không nói rằng CineCore đã cài mọi model trên Internet, hiểu toàn b
 Người mới có thể đưa cho agent thư mục chứa `script.txt`, `narration.wav` hoặc `voice.wav`, và `subtitles.srt`. Prompt sản xuất nên đọc metadata trước, chọn Medium làm mặc định, rồi chỉ hỏi khi thiếu ý định sáng tạo, quyền nguồn, giọng đọc hoặc phạm vi tìm kiếm.
 
 Phần cài đặt không tự dùng reference voice. Reference audio phải có quyền sử dụng và transcript chính xác.
+
+[Dùng prompt sản xuất](BEGINNER_PRODUCTION_PROMPT.vi.md) để chuyển từ kế hoạch sang tìm, nhập và xác minh cảnh quay. Cài đặt không chạy tìm kiếm hay tải nguồn video.

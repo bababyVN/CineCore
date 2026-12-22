@@ -55,6 +55,21 @@ def test_incremental_index_and_passages(tmp_path):
     assert research.discover(jobs, catalog=db, batch=2)["next_offset"] == 2
 
 
+def test_sweep_visits_all_reviewed_batches_and_reports_missing(tmp_path):
+    db = tmp_path / "catalog.sqlite"
+    research.create_catalog(FIXTURE / "catalog.jsonl", db)
+    jobs = [
+        {"beat": i, "kind": "video", "text": text, "chapter": i // 2, "chapter_index": i // 2}
+        for i, text in enumerate(["chìa chạm bàn", "ngoại ô Tokyo", "không có tư liệu", "chìa chạm bàn", "ngoại ô Tokyo"])
+    ]
+    result = research.discover(jobs, sweep=True, catalog=db, batch=2, max_requests=0, pause=lambda _: None)
+    assert result["sweep"] and result["jobs"] == len(jobs)
+    assert result["batches"] == 3 and result["requests"] == 0
+    assert result["video"]["jobs"] == len(jobs)
+    assert result["video"]["chapters"]
+    assert result["auto_approved"] == 0
+
+
 def test_fair_request_limit_and_no_automatic_rights():
     def responses(host, route, params):
         calls.append((host, route))

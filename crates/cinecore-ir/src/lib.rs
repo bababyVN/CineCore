@@ -11,6 +11,7 @@ pub use dialogue::*;
 pub mod editorial;
 pub use editorial::*;
 pub mod pacing;
+pub mod chapters;
 mod rhythm;
 mod reading;
 mod continuity;
@@ -1205,9 +1206,14 @@ pub fn workers_dir() -> std::path::PathBuf {
 }
 
 pub fn default_python() -> std::path::PathBuf {
-    let local = install_root().join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
-    if local.is_file() { local.to_path_buf() }
-    else { std::path::PathBuf::from(if cfg!(windows) { "python" } else { "python3" }) }
+    let root = install_root();
+    for env in [".studio-venv", ".venv"] {
+        let local = root.join(env).join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+        if local.is_file() {
+            return local;
+        }
+    }
+    std::path::PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
 }
 
 pub fn cache_root() -> std::path::PathBuf {

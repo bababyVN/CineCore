@@ -57,6 +57,11 @@ def run(binary):
         assert a["status"] == "PASS" and a["total"] == 3
         first = Path(a["folder"])
         assert (first / "START.md").exists() and read(first / "queue.json") == []
+        chapter_plan = read(first / "chapter-plan.json")
+        source_budget = read(first / "source-budget.json")
+        assert chapter_plan["chapters"] and source_budget["total_query_jobs"] >= source_budget["planned_jobs"]
+        guide = cli("studio-guide")
+        assert guide["planning_is_offline"] and guide["video_is_primary"]
         routed = folder / "adaptive-routing.json"
         route_result = cli(
             "studio-route", "--report", first / "report.json", "--out", routed,

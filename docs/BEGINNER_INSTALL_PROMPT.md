@@ -53,6 +53,12 @@ INSTALL
    target/release/cinecore doctor
    target/release/cinecore studio-genres
    target/release/cinecore studio-modes
+   target/release/cinecore studio-acquire --help
+
+   Install the operator skill without giving the agent a reason to read CineCore source:
+
+   target/release/cinecore install-skill --client codex
+   target/release/cinecore install-skill --client antigravity
 
    On Windows use target\\release\\cinecore.exe.
 
@@ -70,14 +76,14 @@ INSTALL
    - For Whisper or vision models, inspect the local cache first. If a download is needed, report model name, size, license, checksum and required disk space, then ask for confirmation. Never replace a local model with a cloud alias.
    - For Ollama, run ollama list only when enabled. Do not pull a guessed model name. Recommend a model using the detected VRAM and ask before downloading.
 
-8. Run the metadata smoke check:
+8. Use a new output folder for the metadata smoke check. Do not create it first. Change both paths on a rerun.
 
    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/first-check
    target/release/cinecore studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 
-   Expect PASS. If the result is REVIEW or BLOCK, read summary.json and report.json, explain the blocked beat and do not silently rewrite the example.
+   Expect PASS. This fixture has 5.2 seconds of footage and a 4-second chart, with its own 55% target. New projects default to 80%. If the result is REVIEW or BLOCK, read summary.json and report.json, explain the blocked beat and do not silently rewrite the example.
 
-9. Check the MCP entry point with node --check mcp/cinecore-mcp.mjs. Report the command node, args mcp/cinecore-mcp.mjs, CINECORE_HOME and CINECORE_MCP_MODE=plan. Keep secrets out of the config.
+9. Check the MCP entry point with node --check mcp/cinecore-mcp.mjs. Use CINECORE_MCP_MODE=studio for a production agent because plan is offline-only. Use all only when legacy tools are needed. Check cinecore-mcp.json and confirm the connected profile using cinecore_doctor. Preserve existing plan profiles unless a switch is authorized. For a production config, use python tools/install.py --mcp-mode studio and reload the agent's configuration. Keep secrets out of the config.
 
 10. Write .local/install-report.json with OS, architecture, tool versions, venv path, binary path, doctor status, plan/check status, SFX status and installed or skipped model resources. Never record secret environment variables.
 
@@ -87,3 +93,5 @@ HONESTY
 
 Do not claim that CineCore installed every model on the Internet, understands every video or guarantees a masterpiece. Installation proves that the environment is ready. Output quality still depends on the script, grounded sources, rights, local models, GPU, sound and final review.
 ```
+
+[Use the production prompt](BEGINNER_PRODUCTION_PROMPT.md) for search, acquisition and trim verification. Installation itself never searches for or downloads footage.

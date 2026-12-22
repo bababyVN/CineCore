@@ -10,9 +10,12 @@ pub(super) struct Options {
     media_dir: PathBuf,
     #[arg(long)]
     local_dir: Option<PathBuf>,
-    #[arg(long, default_value_t = 6)]
+    /// Maximum fallback stills per topic. Keep this low so a failed video hunt
+    /// is visible instead of silently becoming a slideshow.
+    #[arg(long, default_value_t = 1)]
     photos: usize,
-    #[arg(long, default_value_t = 2)]
+    /// Moving-source budget per topic. Video is the primary source class.
+    #[arg(long, default_value_t = 8)]
     videos: usize,
     #[arg(long)]
     cookies: Option<PathBuf>,

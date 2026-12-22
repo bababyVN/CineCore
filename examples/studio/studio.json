@@ -48,6 +48,7 @@
     }
   ],
   "max_queries": 20,
+  "footage": {"min_video_percent": 55},
   "voice": {
     "source": {
       "uri": "media/narration.wav",
@@ -64,6 +65,7 @@
     "story": {
       "uri": "media/story.mp4",
       "origin": "Fixture story.mp4",
+      "picture": "footage",
       "rights": {
         "status": "owned",
         "basis": "Metadata-only example",

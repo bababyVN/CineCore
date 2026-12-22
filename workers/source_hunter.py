@@ -1079,51 +1079,16 @@ def mode_hunt_gaps(
     used_yt_urls: set[str] = set()
     added: list[dict] = []
 
-    for prev_sc, node in weak_nodes:
+    for _, node in weak_nodes:
         cue = visual_request(node)
         is_photo = node.get("media_mode") == "photo"
         era = node.get("required_phase") or ""
         queries = node.get("search_queries", [])
         q = _build_clean_query(topic, cue, node.get("narration", ""), False, queries, era)
 
-        # 1. Hunt clean photos via Wikimedia/Wikipedia/Openverse + optional TMDB/Pexels -> SigLIP2 pre-filter
-        if is_photo or no_video or prev_sc < 0.055:
-            photo_query = select_query(queries, True, era)
-            photo_q = _build_clean_query(topic, cue, node.get("narration", ""), True, queries, era)
-            raw_cands = gather_photo_candidates(photo_q, limit=10)
-            picks = prefilter.rank_candidates(photo_q, raw_cands, existing_phashes, top_k=1, query=photo_query)
-            for sc, cand, _ in picks:
-                ext = ".png" if cand["hd_url"].lower().endswith(".png") else ".jpg"
-                sid = _safe_id("hunt_ph", cand["hd_url"])
-                if sid in existing_ids:
-                    continue
-                dest = (photos_dir / f"{sid}{ext}").resolve()
-                try:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(cand.pop("_verified_bytes"))
-                    if str(dest) in existing_paths:
-                        continue
-                    tags = [w for w in words(photo_q.casefold())][:8]
-                    if node.get("required_scope") and node["required_scope"] not in tags:
-                        tags.insert(0, node["required_scope"])
-                    entry = {
-                        "id": sid,
-                        "title": cand["title"][:80],
-                        "context_text": cand.get("context_text", ""),
-                        "source_url": cand["hd_url"],
-                        "page_url": cand.get("page_url", ""),
-                        "path": str(dest),
-                        "phase": era or photo_query.get("era") or ("now" if is_photo else "then"),
-                        "tags": tags,
-                    }
-                    mf["sources"].append(entry)
-                    existing_paths.add(str(dest))
-                    existing_ids.add(sid)
-                    added.append({"node_id": node["id"], "channel": cand["source"], "pre_siglip": round(sc, 3), **entry})
-                except Exception:
-                    continue
-
-        # 2. Zero-Download Stream Inspection video hunting
+        # Video-first gap refill. A still is attempted only after the moving-source
+        # hunt returned no usable clip for this beat.
+        clips = []
         if not no_video and not is_photo:
             clips = hunt_ytdlp_clip(
                 q,
@@ -1146,6 +1111,47 @@ def mode_hunt_gaps(
                     existing_ids.add(cl["id"])
                     added.append({"node_id": node["id"], "channel": "stream_sniper", "telemetry": telem, **cl})
 
+
+        # Never fill an action/film requirement or a successful video search with a still.
+        if (clips or node.get("media_mode") in ("film", "interview")
+                or node.get("tier") == "quote" or (node.get("direction") or {}).get("sync")):
+            continue
+        fallback_reason = "explicit_photo_beat" if is_photo else ("video_disabled" if no_video else "video_hunt_empty")
+        photo_query = select_query(queries, True, era)
+        photo_q = _build_clean_query(topic, cue, node.get("narration", ""), True, queries, era)
+        raw_cands = gather_photo_candidates(photo_q, limit=10)
+        picks = prefilter.rank_candidates(photo_q, raw_cands, existing_phashes, top_k=1, query=photo_query)
+        for sc, cand, _ in picks:
+            ext = ".png" if cand["hd_url"].lower().endswith(".png") else ".jpg"
+            sid = _safe_id("hunt_ph", cand["hd_url"])
+            if sid in existing_ids:
+                continue
+            dest = (photos_dir / f"{sid}{ext}").resolve()
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(cand.pop("_verified_bytes"))
+                if str(dest) in existing_paths:
+                    continue
+                tags = [w for w in words(photo_q.casefold())][:8]
+                tags.append("photo_fallback" if not is_photo else "photo_requested")
+                if node.get("required_scope") and node["required_scope"] not in tags:
+                    tags.insert(0, node["required_scope"])
+                entry = {
+                    "id": sid,
+                    "title": cand["title"][:80],
+                    "context_text": cand.get("context_text", ""),
+                    "source_url": cand["hd_url"],
+                    "page_url": cand.get("page_url", ""),
+                    "path": str(dest),
+                    "phase": era or photo_query.get("era") or ("now" if is_photo else "then"),
+                    "tags": tags,
+                }
+                mf["sources"].append(entry)
+                existing_paths.add(str(dest))
+                existing_ids.add(sid)
+                added.append({"node_id": node["id"], "channel": cand["source"], "pre_siglip": round(sc, 3), "fallback_reason": fallback_reason, **entry})
+            except Exception:
+                continue
     _save_manifest(manifest_path, mf)
     return {"weak_found": len(weak_nodes), "added_sources": added}
 
@@ -1176,7 +1182,37 @@ def mode_hunt_topic(
 
     prefilter = SigLIPPreFilter() if (photos_limit > 0 or (not no_video and videos_limit > 0)) else None
 
-    if photos_limit > 0 and prefilter is not None:
+    video_count = 0
+    if not no_video and videos_limit > 0:
+        used = {entry.get("source_url", "") for entry in mf["sources"]}
+        angles = ("", "archival footage", "on location", "newsreel", "documentary footage",
+                  "interview", "behind the scenes", "original footage")
+        for q_suffix in angles[:videos_limit]:
+            clips = hunt_ytdlp_clip(
+                f"{topic} {q_suffix}".strip(),
+                media_dir / "videos",
+                cookies_file=cookies_file,
+                used_urls=used,
+                cue_text=topic,
+                prefilter=prefilter,
+                cookies_browser=cookies_browser,
+            )
+            for cl in clips:
+                if video_count >= videos_limit:
+                    break
+                telem = cl.pop("stream_telemetry", {})
+                if cl["id"] not in existing_ids and cl["path"] not in existing_paths:
+                    video_count += 1
+                    mf["sources"].append(cl)
+                    existing_paths.add(cl["path"])
+                    existing_ids.add(cl["id"])
+                    added.append({"channel": "stream_sniper", "telemetry": telem, **cl})
+            if video_count >= videos_limit:
+                break
+
+    has_video = any(Path(entry["path"]).suffix.lower() in VIDEO_EXT and Path(entry["path"]).is_file()
+                    for entry in mf["sources"])
+    if photos_limit > 0 and prefilter is not None and (no_video or videos_limit == 0 or not (video_count or has_video)):
         cands = gather_photo_candidates(topic, limit=photos_limit * 2)
         picks = prefilter.rank_candidates(topic, cands, [], top_k=photos_limit)
         for sc, cand, _ in picks:
@@ -1196,7 +1232,7 @@ def mode_hunt_topic(
                     "page_url": cand.get("page_url", ""),
                     "path": str(dest),
                     "phase": "now",
-                    "tags": [w for w in words(topic.casefold())][:8],
+                    "tags": words(topic.casefold())[:8] + ["photo_fallback"],
                 }
                 mf["sources"].append(entry)
                 existing_paths.add(str(dest))
@@ -1204,26 +1240,6 @@ def mode_hunt_topic(
                 added.append({"channel": cand["source"], "pre_siglip": round(sc, 3), **entry})
             except Exception:
                 continue
-
-    if not no_video and videos_limit > 0:
-        used: set[str] = set()
-        for q_suffix in ("behind the scenes", "iconic scenes", "documentary clip")[:videos_limit]:
-            clips = hunt_ytdlp_clip(
-                f"{topic} {q_suffix}",
-                media_dir / "videos",
-                cookies_file=cookies_file,
-                used_urls=used,
-                cue_text=topic,
-                prefilter=prefilter,
-                cookies_browser=cookies_browser,
-            )
-            for cl in clips:
-                telem = cl.pop("stream_telemetry", {})
-                if cl["id"] not in existing_ids and cl["path"] not in existing_paths:
-                    mf["sources"].append(cl)
-                    existing_paths.add(cl["path"])
-                    existing_ids.add(cl["id"])
-                    added.append({"channel": "stream_sniper", "telemetry": telem, **cl})
 
     _save_manifest(manifest_path, mf)
     return {"added_sources": added}
@@ -1357,8 +1373,10 @@ def main() -> None:
     ap.add_argument("--out-dir", default="bgm_vault")
     ap.add_argument("--siglip-threshold", type=float, default=0.085)
     ap.add_argument("--max-beats", type=int, default=6)
-    ap.add_argument("--photos", type=int, default=6)
-    ap.add_argument("--videos", type=int, default=2)
+    # Keep stills a fallback. A source hunt that silently returns mostly
+    # photos is harder for an agent to diagnose than an explicit gap.
+    ap.add_argument("--photos", type=int, default=1)
+    ap.add_argument("--videos", type=int, default=8)
     ap.add_argument("--urls", default="")
     ap.add_argument("--cue", default="")
     ap.add_argument("--scope", default="")

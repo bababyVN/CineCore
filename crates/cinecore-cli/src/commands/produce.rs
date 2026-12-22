@@ -34,7 +34,7 @@ pub(super) struct Options {
     media_dir: Option<PathBuf>,
     #[arg(long)]
     style_dna: Option<PathBuf>,
-    /// Auto-hunt missing sources from zero-key web providers
+    /// Send blueprint queries online and download candidate footage. Off for local projects.
     #[arg(long)]
     auto_hunt: bool,
     /// Auto-seed clean reference portraits into reference_faces/ before hunting/ingesting
@@ -235,9 +235,9 @@ pub(super) fn run(args: Options) -> Result<()> {
                 "--media-dir".into(),
                 h_media.to_string_lossy().to_string(),
                 "--max-videos".into(),
-                "2".into(),
+                "3".into(),
                 "--max-photos".into(),
-                "2".into(),
+                "0".into(),
             ],
         )?;
     }
@@ -253,7 +253,7 @@ pub(super) fn run(args: Options) -> Result<()> {
         run_step(&exe, "5/7 vault-ingest", &vi)?;
     }
 
-    anyhow::ensure!(vault_json.is_file(), "No footage. Supply --media-dir, sources.json or an indexed vault.");
+    anyhow::ensure!(vault_json.is_file(), "No footage. Supply --media-dir, sources.json or a vault. With permission to search online use --auto-hunt. For reviewed queries use studio-init and studio-plan in a Studio project.");
     let eff_rerank = resolve_auto_rerank(&args.rerank);
     let mut cut_args = vec![
         "cut".into(),

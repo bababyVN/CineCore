@@ -41,6 +41,23 @@ fn anchored_edit_uses_source_origin_and_word_clock() {
         plan(&b, &bp, &v, &style).unwrap().report.revision
     );
 }
+
+#[test]
+fn footage_target_blocks_a_static_source_instead_of_hiding_it() {
+    let (mut b, bp, v, style) = inputs();
+    b.footage.min_video_percent = 80;
+    b.sources.get_mut("story").unwrap().picture = Some(Picture::Photo);
+    // The fixture remains a video container, but the reviewed declaration says
+    // the selected material is a still. The planner must trust the declaration.
+    let report = plan(&b, &bp, &v, &style).unwrap().report;
+    assert!(report
+        .global_issues
+        .iter()
+        .any(|x| x.starts_with("footage_below_target")));
+    assert_eq!(report.media_mix.video_ms, 0);
+    assert!(report.media_mix.video_shortfall_ms > 0);
+    assert_eq!(report.status, Status::Block);
+}
 #[test]
 fn rights_hold_survives_lock_and_other_chapters_continue() {
     let (mut b, mut bp, v, s) = inputs();
@@ -488,4 +505,108 @@ fn exact_timed_sighting_can_ground_a_plain_visual_request() {
     assert_eq!(ok.report.status, Status::Pass);
     v.atoms[2].observations[0].label = "Lan".into();
     assert!(plan(&b, &bp, &v, &s).unwrap().report.blocked.contains(&6));
+}
+
+#[test]
+fn footage_default_counts_milliseconds_including_cards_and_gaps() {
+    let (mut b, bp, v, s) = inputs();
+    // The example deliberately opts into a 4 second chart. Drop the
+    // override to emulate an existing project with no footage policy.
+    let mut raw = serde_json::to_value(&b).unwrap();
+    raw.as_object_mut().unwrap().remove("footage");
+    b = serde_json::from_value(raw).unwrap();
+    assert_eq!(b.footage.min_video_percent, 80);
+    let r = plan(&b, &bp, &v, &s).unwrap().report;
+    assert_eq!(r.status, Status::Block);
+    let m = &r.media_mix;
+    assert_eq!((m.timeline_ms, m.video_ms, m.graphic_ms), (9200, 5200, 4000));
+    assert_eq!((m.selected_video_beats, m.distinct_video_origins), (2, 1));
+    assert_eq!(m.video_shortfall_ms, 2160);
+    assert!(r.review.contains(&81));
+    assert!(!r.discovery.iter().any(|q| q.kind == "video" && q.beat == 81));
+    assert_eq!(r.summary()["searches_executed_by_planner"], 0);
+    b.no_graphics = true;
+    let r = plan(&b, &bp, &v, &s).unwrap().report;
+    assert_eq!((r.media_mix.unresolved_ms, r.media_mix.video_shortfall_ms), (4000, 2160));
+    b.footage.min_video_percent = 101;
+    assert!(plan(&b, &bp, &v, &s).is_err());
+}
+
+#[test]
+fn unclassified_mp4_is_pending_until_a_source_or_its_exact_trim_is_observed() {
+    let (mut b, bp, v, s) = inputs();
+    b.sources.get_mut("story").unwrap().picture = None;
+    let r = plan(&b, &bp, &v, &s).unwrap().report;
+    assert_eq!(r.media_mix.video_ms, 0);
+    assert!(r.decisions[0].pending.iter().any(|c|
+        c.issues.iter().any(|x| x == "confirm_footage_in_trim")));
+    assert_eq!(r.status, Status::Block);
+    b.observations[0].picture = Some(Picture::Footage);
+    b.observations[0].cause_confirmed = true;
+    b.sources.get_mut("story").unwrap().picture = Some(Picture::Graphic);
+    let r = plan(&b, &bp, &v, &s).unwrap().report;
+    assert_eq!(r.media_mix.video_ms, 0);
+    assert_eq!(r.status, Status::Block);
+    assert!(r.decisions[1].rejected.contains_key("use_cited_graphic_contract"));
+}
+
+#[test]
+fn video_search_budget_reaches_the_end_and_respects_pins() {
+    let (mut b, mut bp, _, s) = inputs();
+    b.beats[2].graphic = None;
+    b.max_queries = 2;
+    let empty = VaultStore::default();
+    let r = plan(&b, &bp, &empty, &s).unwrap().report;
+    assert_eq!(r.discovery.iter().map(|q| (q.beat, q.kind)).collect::<Vec<_>>(),
+               vec![(14, "video"), (81, "video")]);
+    bp.nodes[0].pinned_atom_id = Some("locked".into());
+    let r = plan(&b, &bp, &empty, &s).unwrap().report;
+    assert_eq!(r.discovery.iter().map(|q| q.beat).collect::<Vec<_>>(), [6, 81]);
+    b.max_queries = 0;
+    assert!(plan(&b, &bp, &empty, &s).unwrap().report.discovery.is_empty());
+}
+
+#[test]
+fn footage_wins_over_preferred_still_and_still_exceptions_expire() {
+    let (mut b, bp, mut v, s) = inputs();
+    // Replace the explicit chart with a grounded picture of the scale.
+    b.beats[2].graphic = None;
+    b.beats[2].queries = vec!["scale measurement archive".into()];
+    let mut source = b.sources["story"].clone();
+    source.picture = None;
+    source.origin = "Fictional photograph".into();
+    source.uri = "photo.jpg".into();
+    b.sources.insert("photo".into(), source);
+    for (id, kind, uri) in [("photo", "photo", "photo.jpg"), ("story", "video", "media/story.mp4")] {
+        let atom = format!("scale-{id}");
+        v.atoms.push(serde_json::from_value(json!({
+            "atom_id":atom, "source_id":id, "source_title":"scale", "uri":uri,
+            "kind":kind, "phase":"now", "end_ms":6000, "width":1920, "height":1080,
+        })).unwrap());
+        b.observations.push(serde_json::from_value(json!({
+            "beat":81,"atom":atom,"source":id,"proposition":b.beats[2].proposition,
+            "start_ms":0,"end_ms":6000,"method":"editor","confidence":1.0,
+            "claims":["weight"],"note":"Scale and sample visible"
+        })).unwrap());
+    }
+    b.feedback.push(Feedback {
+        project_id: b.project_id.clone(), beat: 81, sentence: b.beats[2].sentence.clone(),
+        atom: "scale-photo".into(), by: Reviewer::User, decision: Decision::Prefer,
+        reason: "A high scoring photograph".into(),
+    });
+    let r = plan(&b, &bp, &v, &s).unwrap().report;
+    assert_eq!(r.decisions[2].selected.as_ref().unwrap().atom, "scale-story");
+    assert!(r.decisions[2].rejected.contains_key("eligible_video_preferred"));
+    v.atoms.pop();
+    let r = plan(&b, &bp, &v, &s).unwrap().report;
+    assert_eq!(r.media_mix.photo_ms, 4000);
+    assert_eq!(r.media_mix.still_reviews_needed, 1);
+    assert!(r.discovery.iter().any(|q| q.kind == "video" && q.beat == 81));
+    b.beats[2].still_review = Some(StillReview {
+        atom: "scale-photo".into(), proposition: b.beats[2].proposition.clone(),
+        query: b.beats[2].queries[0].clone(), reason: "No matching angle".into(), by: Reviewer::Agent,
+    });
+    assert_eq!(plan(&b, &bp, &v, &s).unwrap().report.media_mix.still_reviews_needed, 0);
+    b.beats[2].queries.clear();
+    assert_eq!(plan(&b, &bp, &v, &s).unwrap().report.media_mix.still_reviews_needed, 1);
 }

@@ -791,11 +791,9 @@ pub fn materialize_index(
     let mut seen_hashes: HashSet<String> = HashSet::new();
     for s in &mf.sources {
         let p = Path::new(&s.path);
-        if p.is_file() {
+        if p.metadata().is_ok_and(|m| m.is_file() && m.len() <= 2_500_000) {
             if let Ok(bytes) = fs::read(p) {
-                if bytes.len() <= 2_500_000 {
-                    seen_hashes.insert(net::fnv1a_bytes_hex(&bytes));
-                }
+                seen_hashes.insert(net::fnv1a_bytes_hex(&bytes));
             }
         }
     }
@@ -926,7 +924,7 @@ pub fn materialize_index(
                     continue;
                 }
             }
-            if verify_downloaded_media(&dest, "video", min_short_side.min(360)).is_err() {
+            if verify_downloaded_media(&dest, "video", min_short_side).is_err() {
                 let _ = fs::remove_file(&dest);
                 report.rejected_quality += 1;
                 continue;

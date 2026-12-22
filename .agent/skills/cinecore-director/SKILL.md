@@ -12,8 +12,8 @@ Agent chốt ý đồ. CineCore kiểm tra bằng chứng và thực thi timelin
 1. Chốt genre, audience, intent, câu thoại, chapter và mốc đổi phong cách.
 2. Ghi SHOW, ACTION, CAUSE, performance, claim binding và query vào Studio brief.
 3. Chạy studio-plan. Đọc summary.json và queue.json trước, rồi beats/<id>.json cần xử lý.
-4. Dùng studio-index với JSONL local. Chỉ bật studio-discover --online sau khi duyệt query.
-5. Xác nhận source time, trim, publisher, rights và SHA-256. Candidate chưa xác minh không được coi là cảnh thật.
+4. Dùng studio-index với JSONL local. Chỉ bật studio-discover --online sau khi duyệt query. Với dự án dài, dùng studio-discover --sweep --max-requests 96 để đi hết query theo batch, rồi đọc pending và thống kê chapter. Dùng studio-acquire cho clip thật, không dùng landing page làm đường dẫn media.
+5. Đọc receipt.json và bindings.json. Thêm batch tương đối vào footage_batches, xác nhận source time, trim, publisher, rights và SHA-256. Candidate chưa xác minh không được coi là cảnh thật.
 6. Chỉ khi toàn bộ beat PASS, nguồn local có digest và người dùng cho phép production mới gọi studio-export.
 
 ## Quy tắc biên tập
