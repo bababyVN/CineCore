@@ -115,3 +115,5 @@ Older briefs missing `footage` inherit the 80% default. Recheck previously expor
 ## Video hunter comparison pool
 
 The federated video hunter keeps multiple successful clips per reviewed query. A query is never considered complete because its first download succeeded. Each clip is decoded, sampled and checked for a usable picture before it enters the acquisition manifest. Sources below a 540-pixel short side are rejected by the hunter, and the Studio selection gate applies the cartridge's stricter editorial minimum afterward. This preserves a real comparison pool for the director and prevents a broad search from collapsing into one low-quality clip.
+
+The Studio planner also enforces a comparison floor. A non-locked video beat needs three distinct observed video origins, while a Hero or hook beat in XHigh/Max needs five. Reusing offsets from one URL never satisfies this requirement.

@@ -384,6 +384,36 @@ pub fn plan_at(
                 && n.validate_direction().is_ok()
             {
                 pool = index.candidates(n, c, p, style);
+                // A professional cut needs a real comparison set. A single
+                // matching URL can be a lucky first result, a duplicate or a
+                // technically usable but artistically poor shot. Keep the
+                // beat blocked until the director has at least three distinct
+                // video origins, and five for a story anchor in flagship or
+                // exhaustive modes. Pinned and quoted beats are explicit
+                // locks and are reviewed by their own contracts.
+                let locked = n.pinned_atom_id.is_some() || n.tier == BeatTier::Quote;
+                if !locked && b.footage.min_video_percent > 0 {
+                    let origins: BTreeSet<_> = pool
+                        .ready
+                        .iter()
+                        .filter(|row| row.kind == "video")
+                        .map(|row| row.source.as_str())
+                        .collect();
+                    let anchor = n.tier == BeatTier::Hero || n.is_hook;
+                    let required = if anchor
+                        && matches!(b.mode, ProductionMode::XHigh | ProductionMode::Max)
+                    {
+                        5
+                    } else {
+                        3
+                    };
+                    if origins.len() < required {
+                        errs.push(format!(
+                            "insufficient_distinct_video_comparison_candidates:have_{}_need_{}",
+                            origins.len(), required
+                        ));
+                    }
+                }
             }
         } else {
             errs.push("missing_beat_contract".into());
