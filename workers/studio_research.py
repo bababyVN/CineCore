@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import hashlib
 import html
 import http.client
@@ -569,6 +570,63 @@ def chapter_coverage(rows):
     return sorted(stats, key=lambda r: r["chapter_index"] or 0)
 
 
+def _expand_video_jobs(jobs, candidate_target, limit):
+    """Create reviewed search angles when a large source pool is requested.
+
+    This expands search coverage, not evidence. Every generated row retains the
+    original beat and entities, while the angle is explicit in its query text.
+    """
+    if not candidate_target:
+        return jobs
+    video_jobs = [j for j in jobs if isinstance(j, dict) and j.get("kind") == "video"]
+    if not video_jobs:
+        return jobs
+    providers = 2
+    # Public metadata endpoints return many duplicates across adjacent queries.
+    # Budget against a conservative five new landing pages per provider call,
+    # while keeping the review list itself small.
+    expected_distinct_per_call = max(1, min(5, limit))
+    variants = max(2, min(32, math.ceil(
+        candidate_target / max(1, len(video_jobs) * providers * expected_distinct_per_call)
+    )))
+    angles = [
+        "archive footage", "newsreel", "interview", "performance", "film scene",
+        "behind the scenes", "television appearance", "public event", "press footage",
+        "full clip", "original footage", "period footage", "rehearsal", "documentary",
+        "close up", "wide shot", "reaction", "action", "location", "photograph in motion",
+        "native archive", "historical footage", "festival footage", "broadcast excerpt",
+        "public domain film", "museum archive", "library archive", "news footage",
+        "stage performance", "sports footage", "portrait interview", "biographical clip",
+    ]
+    modifiers = [
+        "original", "full", "raw", "unedited", "high quality", "HD", "archival",
+        "public archive", "news archive", "television archive", "film archive",
+        "documentary source", "historical record", "licensed footage", "open license",
+    ]
+    angle_variants = []
+    seen_angles = set()
+    for angle in angles:
+        for suffix in ("", *modifiers):
+            value = f"{angle} {suffix}".strip()
+            if value not in seen_angles:
+                seen_angles.add(value)
+                angle_variants.append(value)
+    out=[]
+    for source_index, job in enumerate(jobs):
+        if job.get("kind") != "video":
+            row = dict(job)
+            row["_source_job_index"] = source_index
+            out.append(row); continue
+        for angle in angle_variants[:variants]:
+            row=dict(job)
+            row["text"] = f"{job.get('text','')} {angle}".strip()
+            row["search_angle"] = angle
+            # Keep the original beat identity. The expanded search row is an
+            # implementation detail and must never become a new timeline beat.
+            row["_source_job_index"] = source_index
+            out.append(row)
+    return out
+
 def _key(job):
     return job["kind"], " ".join(job["text"].split())
 
@@ -634,6 +692,7 @@ def _read_cache(resume, signature, allowed):
 def discover(
     jobs, *, catalog=None, online=False, language="vi", max_requests=None,
     limit=8, offset=0, batch=32, sweep=False, resume=None,
+    candidate_target=None, duration_minutes=None,
     fetch=get_json, pause=time.sleep,
 ):
     """Search one page or an entire reviewed list with a single request cap."""
@@ -641,17 +700,32 @@ def discover(
         raise ValueError("Expected a bounded JSON list and a valid offset")
     if (sweep and offset) or (resume is not None and not (sweep and online)):
         raise ValueError("Use --sweep without offset. Resume requires --sweep --online")
+    if duration_minutes is not None:
+        if not math.isfinite(duration_minutes) or duration_minutes <= 0:
+            raise ValueError("duration_minutes must be positive")
+        candidate_target = max(candidate_target or 0, max(500, math.ceil(duration_minutes * 500)))
+    if candidate_target is not None and not 1 <= candidate_target <= 100_000:
+        raise ValueError("candidate_target must be between 1 and 100000")
     if max_requests is None:
-        max_requests = 300 if sweep else 12
-    if not (1 <= batch <= 256 and 1 <= limit <= 40 and 0 <= max_requests <= 300
+        # Metadata breadth is separate from agent context. Give the provider
+        # sweep headroom for duplicate URLs and cross-provider overlap.
+        # Discovery requests are cheap metadata calls, but providers overlap.
+        # Five distinct URLs per successful call is a deliberately conservative
+        # planning value. The hard cap still prevents an unbounded sweep.
+        max_requests = max(12, math.ceil(candidate_target / 5 * 1.35)) if candidate_target else (300 if sweep else 12)
+    if not (1 <= batch <= 256 and 1 <= limit <= 40 and 0 <= max_requests <= 5000
             and re.fullmatch("[a-z]{2,3}", language)):
         raise ValueError("Invalid batch, result, request or language setting")
     if not online and not catalog:
         raise ValueError("Choose a local catalog or explicitly enable web metadata requests")
-    subset = jobs if sweep else jobs[offset:offset + batch]
-    groups = _validated_groups(subset, offset)
+    base_subset = jobs if sweep else jobs[offset:offset + batch]
+    search_jobs = _expand_video_jobs(base_subset, candidate_target, limit)
+    # Validate the expanded rows, but preserve the original beat index for
+    # output and for next_offset accounting.
+    groups = _validated_groups(search_jobs, 0)
     signature = hashlib.sha256(json.dumps(
-        [jobs, language, limit], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        [jobs, language, limit, candidate_target, duration_minutes],
+        ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode()).hexdigest()
     pairs = _web_pairs(groups, sweep) if online else []
     labels = {(groups[k][0], provider): k[0] for k, provider in pairs}
@@ -704,7 +778,11 @@ def discover(
                 disabled.add(provider)
         pending.append({"job": label[0], "provider": provider, "reason": reason})
 
-    results = []
+    # Expanded search angles are discovery implementation details. Merge them
+    # back into one result per original beat before handing the report to an
+    # agent, while retaining a separate full discovery pool for breadth gates.
+    results_by_job = {}
+    discovery_pool = defaultdict(dict)
     def rank_batches(con=None):
         # Query SQLite once per unique term. Release each local result pool
         # after its matches, including duplicates from other input batches.
@@ -714,17 +792,36 @@ def discover(
                 rows = available[key]
                 if con is not None:
                     rows = rows + local_search(con, *key, limit)
+                for row in rows:
+                    if row.get("kind") == "video":
+                        discovery_pool["video"][row["url"]] = row
                 for index in groups[key]:
-                    job = jobs[index]
-                    results.append({
-                        "job": index, "beat": job["beat"], "kind": job["kind"],
-                        "chapter": job.get("chapter"), "chapter_index": job.get("chapter_index"),
-                        "text": job["text"], "scope": job.get("scope", ""),
-                        "phase": job.get("phase", ""),
-                        "providers_queried": usage[key], "providers_deferred": deferred[key],
-                        "providers_failed": failed[key], "providers_succeeded": succeeded[key],
-                        "candidates": ranked(rows, job, limit),
+                    job = search_jobs[index]
+                    source_job_index = job.get("_source_job_index", index)
+                    global_job = source_job_index if sweep else offset + source_job_index
+                    original = jobs[global_job]
+                    item = results_by_job.setdefault(global_job, {
+                        "job": global_job, "beat": original["beat"],
+                        "kind": original["kind"], "chapter": original.get("chapter"),
+                        "chapter_index": original.get("chapter_index"),
+                        "text": original["text"], "scope": original.get("scope", ""),
+                        "phase": original.get("phase", ""),
+                        "providers_queried": [], "providers_deferred": [],
+                        "providers_failed": [], "providers_succeeded": [],
+                        "candidates_by_url": {}, "search_variants": 0,
                     })
+                    item["search_variants"] += 1
+                    for field, values in (("providers_queried", usage[key]),
+                                          ("providers_deferred", deferred[key]),
+                                          ("providers_failed", failed[key]),
+                                          ("providers_succeeded", succeeded[key])):
+                        for value in values:
+                            if value not in item[field]:
+                                item[field].append(value)
+                    for candidate in ranked(rows, job, limit):
+                        old = item["candidates_by_url"].get(candidate["url"])
+                        if old is None or candidate["retrieval_score"] > old["retrieval_score"]:
+                            item["candidates_by_url"][candidate["url"]] = candidate
     if catalog:
         uri = Path(catalog).resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as con:
@@ -734,8 +831,13 @@ def discover(
             rank_batches(con)
     else:
         rank_batches()
-    results.sort(key=lambda r: r["job"])
-    end = offset + len(subset)
+    results = []
+    for _, item in sorted(results_by_job.items()):
+        candidates = sorted(item.pop("candidates_by_url").values(),
+                            key=lambda r: (-r["retrieval_score"], r["url"]))[:limit]
+        item["candidates"] = candidates
+        results.append(item)
+    end = offset + len(base_subset)
     queue = video_queue(results)
     video_jobs = [r for r in results if r["kind"] == "video"]
     missing = sorted({r["beat"] for r in video_jobs} - {b for q in queue for b in q["beats"]})
@@ -751,10 +853,14 @@ def discover(
         next_step = "Some beats lack leads. Refine terms, entities, date, event and native-language aliases."
     else:
         next_step = "Review video_queue. Use studio-acquire for individually cleared picks or an authorized local folder."
+    unique_urls = len({hit["url"] for r in results for hit in r["candidates"]})
+    # `candidates` is intentionally capped for agent review. The breadth gate
+    # must count the complete validated discovery pool before that cap.
+    video_unique_urls = len(discovery_pool["video"])
     return {
         "mode": "online" if online else "catalog_only",
         "schema": 1, "sweep": sweep, "jobs": len(results),
-        "batches": (len(results) + batch - 1) // batch,
+        "batches": (len(base_subset) + batch - 1) // batch,
         "distinct_queries": len(groups), "catalog_lookups": len(groups) if catalog else 0,
         "requests": count, "requests_by_provider": dict(attempts),
         "request_limit": max_requests if online else 0,
@@ -766,7 +872,7 @@ def discover(
         "search_signature": signature,
         "web_cache": [{"job": k[0], "provider": k[1], "rows": rows}
                       for k, rows in cache.items()] if sweep else [],
-        "unique_urls": len({hit["url"] for r in results for hit in r["candidates"]}),
+        "unique_urls": unique_urls,
         "provider_errors": errors, "results": results,
         "video": {
             "jobs": len(video_jobs), "unique_candidates": len(queue),
@@ -777,6 +883,11 @@ def discover(
             "jobs_without_web_response": [r["job"] for r in video_jobs if not r["providers_succeeded"]],
             "chapters": chapter_coverage(video_jobs),
             "next": next_step,
+            "candidate_target": candidate_target,
+            "candidate_target_met": candidate_target is None or video_unique_urls >= candidate_target,
+            "candidate_gap": 0 if candidate_target is None else max(0, candidate_target - video_unique_urls),
+            "discovery_pool_urls": video_unique_urls,
+            "review_candidates_per_job": limit,
         },
         "video_queue": queue, "auto_approved": 0,
         "scope": "Untrusted discovery metadata. Verify original documents, event, time window and rights.",
@@ -801,6 +912,8 @@ def main():
     search.add_argument("--limit", type=int, default=8)
     search.add_argument("--sweep", action="store_true", help="Process all reviewed jobs in bounded batches")
     search.add_argument("--resume", type=Path, help="Previous online sweep for these exact jobs")
+    search.add_argument("--duration-minutes", type=float, help="Target 500 distinct candidate URLs per finished minute")
+    search.add_argument("--candidate-target", type=int, help="Explicit distinct candidate URL target")
     a = parser.parse_args()
     if a.cmd == "index":
         summary = create_catalog(a.input, a.catalog)
@@ -814,6 +927,7 @@ def main():
             max_requests=a.max_requests, limit=a.limit, batch=a.batch,
             offset=a.offset, sweep=a.sweep,
             resume=json.loads(a.resume.read_text(encoding="utf-8-sig")) if a.resume else None,
+            candidate_target=a.candidate_target, duration_minutes=a.duration_minutes,
         )
         data["plan_sha256"] = hashlib.sha256(raw.encode()).hexdigest()
         a.out.parent.mkdir(parents=True, exist_ok=True)

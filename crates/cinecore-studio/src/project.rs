@@ -8,6 +8,76 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn unregistered_video_files(root: &Path, _brief: &StudioBrief) -> Vec<String> {
+    const VIDEO_EXTENSIONS: &[&str] = &[
+        "mp4", "mov", "mkv", "webm", "m4v", "avi", "ogv", "mpg", "mpeg",
+    ];
+    fn collect(dir: &Path, root: &Path, out: &mut Vec<String>, extensions: &[&str]) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, root, out, extensions);
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let extension = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_video = extensions.iter().any(|e| extension == *e)
+                || extensions
+                    .iter()
+                    .any(|e| name.ends_with(&format!(".{e}.partial")))
+                || extensions
+                    .iter()
+                    .any(|e| name.ends_with(&format!(".{e}.part")))
+                || extensions
+                    .iter()
+                    .any(|e| name.ends_with(&format!(".{e}.tmp")));
+            if is_video {
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .to_string();
+                out.push(relative);
+            }
+        }
+    }
+    let media = root.join("media");
+    let mut files = Vec::new();
+    collect(&media, root, &mut files, VIDEO_EXTENSIONS);
+    files.sort();
+    files
+}
+
+fn apply_project_preflight(root: &Path, brief: &StudioBrief, mut plan: Plan) -> Plan {
+    let files = unregistered_video_files(root, brief);
+    if !files.is_empty() {
+        plan.report.status = Status::Block;
+        plan.report.global_issues.push(format!(
+            "unregistered_video_folder:found_{}_video_files_attach_with_studio_acquire",
+            files.len()
+        ));
+        plan.report.questions.push(format!(
+            "Project media contains {} video file(s), including nested or incomplete files, outside a registered footage batch. Run studio-acquire --local-dir on an authorized folder, inspect trims and replan. First files: {}",
+            files.len(), files.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    plan
+}
+
 fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     ensure!(path.is_file(), "Missing {}", path.display());
     let raw = fs::read_to_string(path)?;
@@ -58,30 +128,43 @@ impl Project {
         for folder in &brief.footage_batches {
             let relative = Path::new(folder);
             ensure!(
-                !folder.trim().is_empty() && relative.components().all(|part| {
-                    matches!(part, std::path::Component::Normal(_))
-                }),
+                !folder.trim().is_empty()
+                    && relative
+                        .components()
+                        .all(|part| { matches!(part, std::path::Component::Normal(_)) }),
                 "Use a project-relative footage batch directory: {folder}"
             );
             let file = |name: &str| -> Result<PathBuf> {
-                let path = root.join(relative).join(name).canonicalize()
+                let path = root
+                    .join(relative)
+                    .join(name)
+                    .canonicalize()
                     .with_context(|| format!("Missing {folder}/{name}"))?;
-                ensure!(path.starts_with(&root), "Footage batch outside project: {folder}");
+                ensure!(
+                    path.starts_with(&root),
+                    "Footage batch outside project: {folder}"
+                );
                 Ok(path)
             };
             let bindings: BTreeMap<String, Source> = read(&file("bindings.json")?)?;
             let batch = VaultStore::load(&file("vault.json")?)?;
-            ensure!(!batch.atoms.is_empty(), "No registered videos in {folder}. Inspect receipt.json");
+            ensure!(
+                !batch.atoms.is_empty(),
+                "No registered videos in {folder}. Inspect receipt.json"
+            );
             // Planning must never resolve, open, copy or require the media files.
             // As with the main vault, Release checks the actual URI and hash.
             for atom in &batch.atoms {
                 ensure!(
-                    atom.kind == "video" && bindings.get(&atom.source_id).is_some_and(|s| {
-                        s.uri == atom.uri && s.sha256.len() == 64
-                            && s.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-                            && atom.source_id == format!("clip_{}", &s.sha256[..24])
-                    }),
-                    "Unbound video in {folder}: {}", atom.atom_id
+                    atom.kind == "video"
+                        && bindings.get(&atom.source_id).is_some_and(|s| {
+                            s.uri == atom.uri
+                                && s.sha256.len() == 64
+                                && s.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                                && atom.source_id == format!("clip_{}", &s.sha256[..24])
+                        }),
+                    "Unbound video in {folder}: {}",
+                    atom.atom_id
                 );
             }
             for (id, source) in bindings {
@@ -110,10 +193,24 @@ impl Project {
         })
     }
     pub fn plan(&self) -> Result<Plan> {
-        plan(&self.brief, &self.blueprint, &self.vault, &self.style)
+        Ok(apply_project_preflight(
+            &self.root,
+            &self.brief,
+            plan(&self.brief, &self.blueprint, &self.vault, &self.style)?,
+        ))
     }
     pub fn plan_at(&self, query_offset: usize) -> Result<Plan> {
-        plan_at(&self.brief, &self.blueprint, &self.vault, &self.style, query_offset)
+        Ok(apply_project_preflight(
+            &self.root,
+            &self.brief,
+            plan_at(
+                &self.brief,
+                &self.blueprint,
+                &self.vault,
+                &self.style,
+                query_offset,
+            )?,
+        ))
     }
     pub fn check(&self, saved: Option<&Path>) -> Result<Plan> {
         let mut fresh = self.plan()?;
@@ -171,7 +268,11 @@ impl Project {
         write_new(&folder.join("research.json"), &report.discovery)?;
         write_new(
             &folder.join("video-queries.json"),
-            &report.discovery.iter().filter(|q| q.kind == "video").collect::<Vec<_>>(),
+            &report
+                .discovery
+                .iter()
+                .filter(|q| q.kind == "video")
+                .collect::<Vec<_>>(),
         )?;
         let (chapter_plan, source_budget) = research_handoff(report);
         write_new(&folder.join("chapter-plan.json"), &chapter_plan)?;
@@ -186,14 +287,27 @@ impl Project {
                 .filter_map(|d| d.graphic.as_ref())
                 .collect::<Vec<_>>(),
         )?;
-        let video_jobs: BTreeSet<_> = report.discovery.iter()
-            .filter(|q| q.kind == "video").map(|q| q.beat).collect();
-        write_new(&folder.join("queue.json"),&report.decisions.iter().filter(|d|d.status!=Status::Pass)
-            .map(|d|json!({"beat":d.beat,"chapter_index":d.chapter_index,"chapter":d.chapter,
+        let video_jobs: BTreeSet<_> = report
+            .discovery
+            .iter()
+            .filter(|q| q.kind == "video")
+            .map(|q| q.beat)
+            .collect();
+        write_new(
+            &folder.join("queue.json"),
+            &report
+                .decisions
+                .iter()
+                .filter(|d| d.status != Status::Pass)
+                .map(|d| {
+                    json!({"beat":d.beat,"chapter_index":d.chapter_index,"chapter":d.chapter,
                 "status":d.status,"issues":d.issues,"review":d.review,
                 "video_query_planned":video_jobs.contains(&d.beat),
                 "search_constrained":report.search_window.constrained_beats.contains(&d.beat),
-                "next":d.next_step})).collect::<Vec<_>>())?;
+                "next":d.next_step})
+                })
+                .collect::<Vec<_>>(),
+        )?;
         for row in &report.decisions {
             write_new(&folder.join(format!("beats/{}.json", row.beat)), row)?;
         }
@@ -221,15 +335,24 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
     }
     let mut chapters = vec![];
     let mut budgets = vec![];
-    for group in report.decisions.chunk_by(|a, b| a.chapter_index == b.chapter_index) {
+    for group in report
+        .decisions
+        .chunk_by(|a, b| a.chapter_index == b.chapter_index)
+    {
         let first = &group[0];
         let end = group.last().unwrap().end_ms;
         let named = !first.chapter_title.trim().is_empty();
         let title = if named {
             first.chapter_title.clone()
         } else {
-            group.iter().map(|d| d.narration.trim()).find(|s| !s.is_empty())
-                .unwrap_or_default().chars().take(80).collect()
+            group
+                .iter()
+                .map(|d| d.narration.trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect()
         };
         let mut video_ms = 0;
         let mut origins = BTreeSet::new();
@@ -239,7 +362,11 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
         let mut outside = vec![];
         let mut jobs = 0;
         for row in group {
-            if let Some(c) = row.selected.as_ref().filter(|c| c.picture == Some(Picture::Footage)) {
+            if let Some(c) = row
+                .selected
+                .as_ref()
+                .filter(|c| c.picture == Some(Picture::Footage))
+            {
                 origins.insert(&c.provenance);
                 video_ms += row.end_ms.saturating_sub(row.start_ms);
             }
@@ -278,6 +405,9 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
         "schema":1, "revision":report.revision, "chapters":chapters,
         "note":"Use chapter_index for sequence order. Opening excerpts are local prompts, never automatic titles or permission to switch genre."
     });
+    let timeline_ms = report.decisions.last().map(|row| row.end_ms).unwrap_or(0);
+    let finished_minutes = timeline_ms as f64 / 60_000.0;
+    let candidate_target = ((finished_minutes * 500.0).ceil() as usize).max(500);
     let budget = json!({
         "schema":1, "revision":report.revision, "mode":report.mode,
         "max_query_jobs":window.max_queries, "mode_ceiling":report.mode_policy.max_web_queries,
@@ -286,6 +416,9 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
         "planned_jobs":report.discovery.len(), "planned_video_queries":planned,
         "distinct_video_terms":terms.len(), "chapters":budgets,
         "default_batch_size":32, "video_batches":planned.div_ceil(32),
+        "finished_minutes":finished_minutes,
+        "candidate_target":candidate_target,
+        "candidate_target_formula":"500 distinct candidate URLs per finished minute",
         "research_passes":report.mode_policy.research_passes,
         "metadata_requests_executed":0, "clips_acquired_by_planner":0,
         "next":"Review terms locally. Use studio-discover --sweep for the reviewed list, inspect its pending work and resume as needed. Use studio-plan --query-offset only for the next page of this same revision."
@@ -454,4 +587,35 @@ pub fn guard_legacy(path: &Path) -> Result<()> {
         "This is a Studio project. Use studio-plan, studio-check and studio-export."
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn preflight_finds_nested_and_incomplete_media() {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("cinecore_preflight_{id}"));
+        let nested = root.join("media").join("nested");
+        fs::create_dir_all(&nested).expect("media directory");
+        for name in [
+            "clip.mp4",
+            "download.mp4.partial",
+            "capture.mov.part",
+            "notes.txt",
+        ] {
+            fs::File::create(nested.join(name)).expect("fixture file");
+        }
+        let found = unregistered_video_files(&root, &StudioBrief::default());
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().any(|p| p.ends_with("clip.mp4")));
+        assert!(found.iter().any(|p| p.ends_with("download.mp4.partial")));
+        assert!(found.iter().any(|p| p.ends_with("capture.mov.part")));
+        let _ = fs::remove_dir_all(root);
+    }
 }

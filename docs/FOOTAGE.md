@@ -33,7 +33,7 @@ The output directory must be new. `registered_videos` counts distinct accepted f
 3. With permission, search a small batch. To stay offline, replace `--online` with `--catalog "P/library.sqlite"` created using `studio-index`.
 
 ```sh
-cinecore studio-discover --online --plan "P/queries.json" --out "P/hits-01.json" --batch 8 --max-requests 24
+cinecore studio-discover --online --plan "P/queries.json" --out "P/hits-01.json" --sweep --duration-minutes 30 --limit 20 --max-requests 4050
 ```
 
 Use `next_offset` as `--offset` on the same query file with a fresh output path until null. A provider failure, a deferred request or a job without a request can still leave a gap in a processed batch. Retry the affected jobs separately with appropriate backoff or adjust terms. Count unique candidates across batches by `id`. Do not add publisher mirrors as independent evidence. Reports with many jobs but `requests=0` represent **no web queries sent**.
@@ -59,6 +59,8 @@ cinecore studio-acquire --online --discovery "P/hits-01.json" --picks "P/picks-0
 Acquisition resolves public Wikimedia Commons, Internet Archive and NASA Images entries through provider metadata. For Archive items containing multiple films, add the exact approved filename in `file`. The default media transfer limits are 512 MiB per file and 2048 MiB per batch. Unsupported hosts, redirects to another item, absent lengths, oversized downloads and unusable streams stay out of the vault. If you already have a permitted local copy from another source, use local registration and record its provenance.
 
 `search.json` is for the separate `hunt-v3` flow. Its hunt index is a different format from a Studio discovery report. Never pass a discovery report to `materialize-v3`.
+
+`--duration-minutes` sets the discovery breadth gate at 500 distinct landing-page URLs per finished minute. For a 30-minute film, the report must reach 15,000 distinct candidates before the source search is considered broad enough. The report's `video.discovery_pool_urls` counts the complete metadata pool. `video_queue` is deliberately smaller and contains only the candidates exposed for review. A URL still needs an acquired file, an observed trim and a rights decision before it can enter the edit.
 
 ## Attach to the edit without replacing an existing vault
 
@@ -99,6 +101,8 @@ Review the actual trim. Check motion, identification, action, shot continuity, f
 - For required objects and actions, record reliable sightings in the corresponding batch `vault.json` atom's `observations`, e.g. `{"label":"<exact action>","at_ms":13700,"source":"editor"}`. Here `at_ms` is **relative to the atom start**. For a full-file atom starting at zero with no source offset, these clocks agree.
 - Use `picture` on a whole source only if homogeneous. In a mixed documentary, classify the reviewed trim. A declared `photo` or `graphic` cannot be upgraded by renaming its container. A video with no reviewed classification remains pending in video-first projects.
 - A matching, usable, cleared video takes priority. If a still better serves the sentence after searching, record `still_review` on that beat with `atom`, `proposition`, `query` from the beat's `queries`, a specific `reason` explaining the rejected footage, and `by` set to `user` or `agent`. This is reviewer testimony, not automatic verification of the search. A map, quote or statistic uses a separate sourced graphic contract. Revisit explicit locks with the director before making changes.
+
+The ready pool also rejects a video below the cartridge's minimum short side, an uncropped corner bug and excessive letterbox or pillarbox. These are hard source-quality gates. A semantic match cannot override a visibly damaged or low-resolution clip. A moving MP4 with a still frame, slideshow, burned card or unreviewed overlay remains pending until the exact trim is inspected.
 
 ## Recheck the right revision
 

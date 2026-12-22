@@ -20,7 +20,7 @@ Hãy dùng CineCore Studio 0.9.1 để dựng video từ thư mục tôi đưa. 
 - Nếu có thư mục phim được phép dùng, đăng ký tại chỗ. Mỗi lô phải dùng đường dẫn mới.
   cinecore studio-acquire --local-dir "THU_MUC_PHIM" --out-dir "P/acquired/local-01"
 - Nếu cảnh còn thiếu và đã được phép tìm Internet, tự tạo bản sao đã duyệt của F/video-queries.json tại P/queries-01.json, chỉ giữ từ khóa công khai. Chạy thực sự, không thay bằng danh sách URL tự viết.
-  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --max-requests 96 --out "P/hits-01.json"
+  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --duration-minutes 30 --limit 20 --max-requests 4050 --out "P/hits-01.json"
 - Dùng next_offset cho lô sau với --offset và tên tệp mới. Kiểm tra requests, provider_errors, deferred_requests, video.jobs_without_web_request và beats_without_candidates. Nếu requests=0 phải nói chưa truy vấn web. Đổi truy vấn, nguồn hoặc tra bản gốc nếu kết quả yếu. Không tính metadata thành clip. Nếu chỉ được dùng kho cục bộ thì dùng --catalog thay --online, báo đúng phạm vi.
 
 3. Nhập nguồn và xác minh
@@ -36,6 +36,7 @@ Hãy dùng CineCore Studio 0.9.1 để dựng video từ thư mục tôi đưa. 
 - Chạy lại cinecore studio-plan --project-dir "P" sau mọi thay đổi. Luôn lấy folder MỚI nhất là G.
   cinecore studio-check --project-dir "P" --solved "G/solved.json"
 - Nếu REVIEW/BLOCK, xử lý theo queue và global_issues. Không xuất bản cuối bằng công cụ khác, không tạo slideshow thay thế. XHigh/Max luôn giữ bước duyệt cuối. Chỉ khi PASS và đã có quyền xuất, tạo bản dựng chỉnh sửa được vào thư mục mới.
+- Đọc `source-budget.json` và lấy `candidate_target`. Cổng thời lượng đếm URL trang nguồn khác nhau trước khi tải. Không gọi query đã lập kế hoạch là nguồn đã tìm, không gọi URL là clip, và không gọi clip đã tải là trim đã xem.
   cinecore studio-export --project-dir "P" --solved "G/solved.json" --out-dir "P/export-01"
 - Báo ngắn số truy vấn thực, URL duy nhất, tệp video khác nhau, nguồn thực sự được chọn, giây video/ảnh/đồ họa/chỗ trống, các cảnh còn thiếu và đường dẫn kết quả. Phân biệt kế hoạch, dự án chỉnh sửa và phim đã render. Không tự đăng tải.
 ```

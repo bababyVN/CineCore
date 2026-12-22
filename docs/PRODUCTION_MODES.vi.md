@@ -1,6 +1,6 @@
 # Năm mode sản xuất CineCore
 
-Mode là giới hạn nỗ lực của agent. Nó không giảm các cổng an toàn cốt lõi. Mọi mode vẫn phải giữ clock lời, bằng chứng cảnh, provenance, quyền nguồn và chặn export khi còn beat chưa được giải quyết.
+Mode là giới hạn nỗ lực tìm kiếm và duyệt của agent. Mọi mode dùng chung quy tắc chọn cảnh, trọng số cảm xúc, mốc lời và khoảng giữ nhịp. Chỉ số ứng viên, số vòng nghiên cứu, phương án so sánh và quota duyệt thay đổi. Mọi mode vẫn phải giữ bằng chứng cảnh, provenance, quyền nguồn và chặn export khi còn beat chưa được giải quyết.
 
 ## Max
 
@@ -12,7 +12,7 @@ Dùng cho phim flagship sau khi đã quét và lập chỉ mục cục bộ. M�
 
 ## High
 
-Dùng cho phim mẫu, video chủ lực hoặc ca cần nhiều cách kể. Agent được phép mở rộng nghiên cứu, giữ nhiều ứng viên, tạo các phương án dựng và chạy nhiều vòng phản biện. Mục tiêu ngữ cảnh tham khảo cho video 30 phút là 24 triệu token, giới hạn mềm 40 triệu. Đây gần với lần dựng thử hiện tại về độ sâu, nhưng không bắt buộc cắt cứng theo từng từ. Cảnh có diễn xuất hoặc phản ứng được phép giữ nhịp thêm tối đa khoảng 1,6 giây khi không có action lock.
+Dùng cho phim mẫu, video chủ lực hoặc ca cần nhiều cách kể. Agent được phép mở rộng nghiên cứu, giữ nhiều ứng viên, tạo các phương án dựng và chạy nhiều vòng phản biện. Mục tiêu ngữ cảnh tham khảo cho video 30 phút là 24 triệu token, giới hạn mềm 40 triệu. Cảnh có diễn xuất hoặc phản ứng dùng cùng quy tắc giữ nhịp đo được như Medium.
 
 ## Medium
 
@@ -53,3 +53,7 @@ Video so sánh đi kèm dùng một ca Lines of Power đã khóa một plate đ�
  để tách phần ngân sách nghiên cứu khỏi phần tác giả hình ảnh. Khi dự án có
  nhiều ứng viên đã được kiểm tra, Medium và High giữ lại nhiều phương án hơn
  để agent xem xét.
+
+## Ngân sách độ rộng nguồn
+
+Tìm nguồn có ngân sách riêng theo thời lượng. CineCore nhắm 500 URL ứng viên khác nhau cho mỗi phút thành phẩm trước khi agent chọn cảnh. Video vũ trụ 1 phút nhắm 500 ứng viên. Video 30 phút nhắm 15.000 ứng viên. Đây là metadata trước khi tải, xem trim và kiểm tra quyền. Dùng studio-discover --duration-minutes 30 --sweep --online --limit 20 và giữ REVIEW/BLOCK khi video.candidate_target_met còn false.

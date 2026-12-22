@@ -30,11 +30,14 @@ class ProductionMode:
 
 
 POLICIES = {
-    "max": ProductionMode("max", 96_000_000, 160_000_000, 1_024, 32, 10, 6, 6, 1.45, 2_400, True, True),
-    "xhigh": ProductionMode("xhigh", 48_000_000, 80_000_000, 512, 18, 6, 4, 4, 1.35, 2_000, True, True),
-    "high": ProductionMode("high", 24_000_000, 40_000_000, 256, 12, 4, 3, 3, 1.25, 1_600, False, False),
+    # All modes share the same editorial core.  The mode changes the amount of
+    # remote context, candidate alternatives and review work only.  It must not
+    # make a Medium cut use a different timing or emotional grammar from Max.
+    "max": ProductionMode("max", 96_000_000, 160_000_000, 1_024, 32, 10, 6, 6, 1.2, 900, True, True),
+    "xhigh": ProductionMode("xhigh", 48_000_000, 80_000_000, 512, 18, 6, 4, 4, 1.2, 900, True, True),
+    "high": ProductionMode("high", 24_000_000, 40_000_000, 256, 12, 4, 3, 3, 1.2, 900, False, False),
     "medium": ProductionMode("medium", 6_000_000, 10_000_000, 96, 6, 2, 2, 2, 1.2, 900, False, False),
-    "low": ProductionMode("low", 1_200_000, 2_000_000, 24, 3, 0, 1, 1, 0.9, 300, False, False),
+    "low": ProductionMode("low", 1_200_000, 2_000_000, 24, 3, 0, 1, 1, 1.2, 900, False, False),
 }
 
 

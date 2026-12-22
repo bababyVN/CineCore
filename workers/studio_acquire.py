@@ -183,7 +183,14 @@ def local_files(folder):
     for path in sorted(root.rglob("*")):
         if (path.suffix.lower() not in media.VIDEO or path.is_symlink() or not path.is_file()
                 or not path.resolve().is_relative_to(root)
-                or any(p in media.SKIP_PARTS for p in path.relative_to(root).parts)):
+                or any(p in media.SKIP_PARTS for p in path.relative_to(root).parts)
+                # A downloader's partial file can have a valid container header
+                # and a plausible duration while its tail is corrupt. Never
+                # register it as footage. It must be completed and renamed by
+                # the acquisition step first.
+                or path.name.casefold().endswith((".partial", ".part", ".tmp"))
+                or ".partial." in path.name.casefold()
+                or ".part." in path.name.casefold()):
             continue
         yield {"path": path, "origin": path.as_uri(), "title": path.stem, "beats": [],
                "rights": {"status": "unknown"}}

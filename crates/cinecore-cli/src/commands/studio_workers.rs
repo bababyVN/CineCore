@@ -203,8 +203,8 @@ pub(super) struct Discover {
     online: bool,
     #[arg(long, default_value = "vi")]
     language: String,
-    /// Hard limit on web attempts per call. Defaults to 12, or 300 for an explicit sweep.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=300))]
+    /// Hard limit on metadata attempts per call. Separate from agent context quota.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=5000))]
     max_requests: Option<u32>,
     #[arg(long, default_value_t = 0)]
     offset: u32,
@@ -212,6 +212,12 @@ pub(super) struct Discover {
     batch: u32,
     #[arg(long, default_value_t = 8)]
     limit: u32,
+    /// Target 500 distinct candidate URLs per finished minute.
+    #[arg(long)]
+    duration_minutes: Option<f64>,
+    /// Explicit distinct candidate URL target.
+    #[arg(long)]
+    candidate_target: Option<u32>,
     /// Continue through every reviewed query in bounded batches.
     #[arg(long)]
     sweep: bool,
@@ -234,6 +240,12 @@ pub(super) fn discover(args: Discover) -> Result<()> {
         .arg(args.batch.to_string())
         .arg("--limit")
         .arg(args.limit.to_string());
+    if let Some(minutes) = args.duration_minutes {
+        cmd.arg("--duration-minutes").arg(minutes.to_string());
+    }
+    if let Some(target) = args.candidate_target {
+        cmd.arg("--candidate-target").arg(target.to_string());
+    }
     if let Some(cap) = args.max_requests {
         cmd.arg("--max-requests").arg(cap.to_string());
     }

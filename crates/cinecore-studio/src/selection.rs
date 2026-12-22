@@ -174,6 +174,25 @@ impl<'a> Index<'a> {
                 out.reject("low_resolution");
                 continue;
             }
+            // A source can be semantically relevant while still being visibly
+            // unusable. Keep these artifacts out of the ready pool instead of
+            // hiding them behind a crop, zoom or a high semantic score.
+            if !a.is_photo()
+                && a.width > 0
+                && a.height > 0
+                && a.width.min(a.height) < style.min_width
+            {
+                out.reject("below_editorial_min_width");
+                continue;
+            }
+            if !a.is_photo() && a.has_corner_bug && !a.overlay_cropped_out {
+                out.reject("uncropped_corner_bug");
+                continue;
+            }
+            if !a.is_photo() && a.letterbox_ratio > 0.18 {
+                out.reject("excessive_letterbox_or_pillarbox");
+                continue;
+            }
             let witnesses = self
                 .witnesses
                 .get(&(n.id, &a.atom_id[..]))
@@ -504,13 +523,17 @@ impl<'a> Index<'a> {
         // the ready pool. This is the enforcement point for video-first
         // production, rather than a cosmetic score preference.
         if self.brief.footage.min_video_percent > 0
-            && out.ready.iter().any(|row| row.picture == Some(Picture::Footage))
+            && out
+                .ready
+                .iter()
+                .any(|row| row.picture == Some(Picture::Footage))
         {
             let before = out.ready.len();
             out.ready.retain(|row| row.kind == "video");
             let removed = before.saturating_sub(out.ready.len());
             if removed > 0 {
-                out.rejected.insert("eligible_video_preferred".into(), removed);
+                out.rejected
+                    .insert("eligible_video_preferred".into(), removed);
             }
         }
         // Keep alternatives from many sources even if one clip has hundreds

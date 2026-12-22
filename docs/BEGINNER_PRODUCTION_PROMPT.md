@@ -19,7 +19,7 @@ Use CineCore Studio 0.9.1 to edit the supplied project. For a 20–30 minute pie
 - For authorized local video folders, register files in place using a fresh batch directory.
   cinecore studio-acquire --local-dir "LOCAL_FILMS" --out-dir "P/acquired/local-01"
 - When footage is missing and public search is permitted, prepare P/queries-01.json from F/video-queries.json. Include only reviewed public terms. Run the search. Do not replace it with a hand-written URL list.
-  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --max-requests 96 --out "P/hits-01.json"
+  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --duration-minutes 30 --limit 20 --max-requests 4050 --out "P/hits-01.json"
 - Use next_offset with --offset and new output files for subsequent batches. Check requests, provider_errors, deferred_requests, video.jobs_without_web_request and beats_without_candidates. If requests=0, report no web requests. Refine weak queries or find another primary source. If limited to a local catalog, replace --online with --catalog and state the scope.
 
 3. Acquire and verify
@@ -35,6 +35,7 @@ Use CineCore Studio 0.9.1 to edit the supplied project. For a 20–30 minute pie
 - Run cinecore studio-plan --project-dir "P" again after changes. Let G be its newest folder.
   cinecore studio-check --project-dir "P" --solved "G/solved.json"
 - Resolve REVIEW/BLOCK using queue.json and global_issues. Never bypass Studio to deliver a substitute slideshow. XHigh and Max retain a final review. Only after PASS and authorization, export an editable draft to a fresh directory.
+- Read `source-budget.json` and use its `candidate_target`. The duration gate counts distinct metadata landing pages before download. Never report a planned query as a searched source, a URL as a clip or an acquired clip as an observed trim.
   cinecore studio-export --project-dir "P" --solved "G/solved.json" --out-dir "P/export-01"
 - Report actual web requests, unique URLs, distinct local clips, used origins, seconds of footage/stills/graphics/gaps, blocked beats and result paths. Distinguish the plan, editable draft and rendered movie. Never publish automatically.
 ```

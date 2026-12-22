@@ -134,6 +134,46 @@ def test_fair_request_limit_and_no_automatic_rights():
     )
 
 
+def test_duration_breadth_merges_search_angles_and_keeps_full_pool():
+    calls = []
+
+    def responses(host, route, params):
+        calls.append((host, params["q"]))
+        query = params["q"]
+        return {
+            "response": {
+                "docs": [
+                    {
+                        "identifier": f"{abs(hash((host, query, i)))}-{i}",
+                        "title": query,
+                        "description": query,
+                        "subject": [],
+                        "creator": host,
+                    }
+                    for i in range(20)
+                ]
+            }
+        }
+
+    jobs = [
+        {"beat": i, "kind": "video", "chapter": 1, "chapter_index": 1,
+         "text": f"subject {i}", "entities": []}
+        for i in range(2)
+    ]
+    result = research.discover(
+        jobs, online=True, sweep=True, duration_minutes=1, limit=8,
+        max_requests=500, fetch=responses, pause=lambda _: None,
+    )
+    assert len(result["results"]) == len(jobs)
+    assert {row["beat"] for row in result["results"]} == {0, 1}
+    assert all(row["search_variants"] > 1 for row in result["results"])
+    assert result["video"]["candidate_target"] == 500
+    assert result["video"]["discovery_pool_urls"] >= 500
+    assert result["video"]["candidate_target_met"]
+    assert result["video"]["review_candidates_per_job"] == 8
+    assert calls
+
+
 def test_provider_failure_does_not_become_approval():
     failures = mock.Mock(side_effect=RuntimeError("HTTP 429"))
     jobs = [

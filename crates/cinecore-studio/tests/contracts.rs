@@ -58,6 +58,21 @@ fn footage_target_blocks_a_static_source_instead_of_hiding_it() {
     assert!(report.media_mix.video_shortfall_ms > 0);
     assert_eq!(report.status, Status::Block);
 }
+
+#[test]
+fn visibly_bad_video_artifacts_never_enter_ready_pool() {
+    let (b, bp, mut v, style) = inputs();
+    v.atoms[1].width = 400;
+    v.atoms[1].height = 240;
+    let report = plan(&b, &bp, &v, &style).unwrap().report;
+    assert!(report.decisions.iter().any(|row| {
+        row.pending
+            .iter()
+            .any(|candidate| candidate.issues.iter().any(|issue| issue == "below_editorial_min_width"))
+            || row.rejected.contains_key("below_editorial_min_width")
+    }));
+    assert_eq!(report.status, Status::Block);
+}
 #[test]
 fn rights_hold_survives_lock_and_other_chapters_continue() {
     let (mut b, mut bp, v, s) = inputs();

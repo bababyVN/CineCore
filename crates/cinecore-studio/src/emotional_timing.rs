@@ -67,13 +67,10 @@ pub fn apply(tl: &mut SolvedTimeline, vault: &VaultStore, policy: ModePolicy) ->
         return report;
     }
 
-    let max_hold = match policy.mode {
-        crate::ProductionMode::Max => policy.intentional_lead_lag_ms,
-        crate::ProductionMode::XHigh => policy.intentional_lead_lag_ms,
-        crate::ProductionMode::High => policy.intentional_lead_lag_ms,
-        crate::ProductionMode::Medium => policy.intentional_lead_lag_ms.min(900),
-        crate::ProductionMode::Low => policy.intentional_lead_lag_ms.min(300),
-    };
+    // A mode changes the cost of review, not the grammar of the edit.
+    // Applying the same measured timing policy to every mode also makes a
+    // Medium draft reproducible when an agent later promotes a beat to High.
+    let max_hold = policy.intentional_lead_lag_ms;
 
     for index in 0..tl.nodes.len() {
         let snapshot = tl.nodes[index].node.clone();

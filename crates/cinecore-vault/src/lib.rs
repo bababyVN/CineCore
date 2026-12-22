@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use cinecore_ir::{
     parse_srt, DirectorBlueprint, MediaAtom, ShotSize, SourceManifest, SrtCue, VaultStore,
     VideoDigest,
@@ -7,8 +7,10 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 pub mod dense_2fps;
 pub mod global_index;
@@ -298,6 +300,25 @@ pub fn analyze_atoms_gpu_with_topic(
 ) -> Result<Vec<MediaAtom>> {
     if atoms.is_empty() {
         return Ok(Vec::new());
+    }
+    // Keep the sampled PIL frame set bounded on 8 GB GPUs. The old single
+    // invocation held every frame for every source until SigLIP2 finished,
+    // which could terminate Windows with 0xffffffff before writing a vault.
+    // Each batch remains deterministic and returns the original atom order.
+    const MAX_ANALYSIS_ATOMS: usize = 160;
+    if atoms.len() > MAX_ANALYSIS_ATOMS {
+        let mut combined = Vec::with_capacity(atoms.len());
+        for (batch_index, chunk) in atoms.chunks(MAX_ANALYSIS_ATOMS).enumerate() {
+            let batch_dir = vault_dir.join(format!("analysis-batch-{batch_index:03}"));
+            combined.extend(analyze_atoms_gpu_with_topic(
+                chunk,
+                &batch_dir,
+                model_id,
+                no_whisper,
+                topic,
+            )?);
+        }
+        return Ok(combined);
     }
     fs::create_dir_all(vault_dir)?;
     let in_json = vault_dir.join("atoms_raw.json");
@@ -799,6 +820,7 @@ pub fn build_deep_vault(
     force_rebuild: bool,
 ) -> Result<VaultStore> {
     fs::create_dir_all(vault_dir)?;
+    let _ingest_lock = IngestLock::acquire(vault_dir, force_rebuild)?;
     let vault_json = vault_dir.join("vault.json");
     let mut cached_by_key: HashMap<(String, u64, u64), MediaAtom> = HashMap::new();
     let mut cached_by_uri: HashMap<String, Vec<MediaAtom>> = HashMap::new();
@@ -970,6 +992,11 @@ pub fn build_deep_vault(
         if !p.is_file() {
             bail!("Source file missing: {} ({})", src.id, src.path);
         }
+        let filename = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+        if filename.ends_with(".partial") || filename.ends_with(".part") || filename.ends_with(".tmp")
+            || filename.contains(".partial.") || filename.contains(".part.") {
+            bail!("Refusing incomplete source file: {} ({})", src.id, src.path);
+        }
         let abs = fs::canonicalize(p)?.to_string_lossy().replace("\\\\?\\", "");
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let is_photo = matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp");
@@ -1041,6 +1068,11 @@ pub fn build_deep_vault(
         }
 
         let info = probe_media(p)?;
+        ensure!(info.duration_ms > 0, "Source has no usable duration: {}", p.display());
+        ensure!(info.width >= 240 && info.height >= 240,
+            "Source resolution is too small for video evidence: {} ({}x{})",
+            p.display(), info.width, info.height);
+        validate_video_samples(p, info.duration_ms)?;
         let sidecar_srt = p.with_extension("srt");
         let srt_cues: Vec<SrtCue> = if sidecar_srt.is_file() {
             fs::read_to_string(&sidecar_srt)
@@ -1184,6 +1216,69 @@ pub fn build_deep_vault(
     }
     store.save(&vault_json)?;
     Ok(store)
+}
+
+/// Only one visual analyzer may write a vault at a time. Without this guard,
+/// two agents can load the same GPU model and leave an orphaned deep_analyze
+/// worker after one parent is interrupted.
+struct IngestLock(PathBuf);
+
+impl IngestLock {
+    fn acquire(dir: &Path, _force_rebuild: bool) -> Result<Self> {
+        let path = dir.join(".ingest.lock");
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid={} started={:?}", std::process::id(), SystemTime::now());
+                Ok(Self(path))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let stale = fs::metadata(&path).and_then(|m| m.modified()).ok()
+                    .and_then(|t| SystemTime::now().duration_since(t).ok())
+                    .is_some_and(|age| age > Duration::from_secs(2 * 60 * 60));
+                if stale {
+                    let _ = fs::remove_file(&path);
+                    return Self::acquire(dir, false);
+                }
+                bail!("Vault ingest already running for {}. Wait for it to finish or inspect {}.",
+                    dir.display(), path.display());
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl Drop for IngestLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Decode short windows at the start, middle and tail before visual analysis.
+/// A partially transferred MP4 can pass ffprobe while failing only at its tail.
+/// Rejecting it here prevents corrupted frames from entering the visual vault.
+fn validate_video_samples(path: &Path, duration_ms: u64) -> Result<()> {
+    let mut starts = vec![0_u64];
+    if duration_ms > 4_000 {
+        starts.push(duration_ms / 2);
+        starts.push(duration_ms.saturating_sub(2_000));
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    for start in starts {
+        let output = Command::new("ffmpeg")
+            .arg("-nostdin").arg("-hide_banner").arg("-loglevel").arg("error")
+            .arg("-xerror").arg("-ss").arg((start as f64 / 1000.0).to_string())
+            .arg("-i").arg(path).arg("-map").arg("0:v:0")
+            .arg("-frames:v").arg("1").arg("-f").arg("null").arg("-")
+            .output()
+            .with_context(|| format!("Failed to validate video {}", path.display()))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            bail!("Video decode failed at {:.3}s for {}: {}",
+                start as f64 / 1000.0, path.display(), stderr.trim().chars().take(240).collect::<String>());
+        }
+    }
+    Ok(())
 }
 
 pub fn transcribe_voice_to_srt(audio_path: &Path, out_srt: &Path) -> Result<()> {

@@ -92,8 +92,8 @@ impl ProductionMode {
                 alternatives_per_beat: 10,
                 research_passes: 6,
                 critique_passes: 6,
-                emotional_timing_weight: 1.45,
-                intentional_lead_lag_ms: 2_400,
+                emotional_timing_weight: 1.2,
+                intentional_lead_lag_ms: 900,
                 requires_final_review: true,
                 value_of_information_gate: true,
             },
@@ -106,8 +106,8 @@ impl ProductionMode {
                 alternatives_per_beat: 6,
                 research_passes: 4,
                 critique_passes: 4,
-                emotional_timing_weight: 1.35,
-                intentional_lead_lag_ms: 2_000,
+                emotional_timing_weight: 1.2,
+                intentional_lead_lag_ms: 900,
                 requires_final_review: true,
                 value_of_information_gate: true,
             },
@@ -121,8 +121,8 @@ impl ProductionMode {
                 alternatives_per_beat: 4,
                 research_passes: 3,
                 critique_passes: 3,
-                emotional_timing_weight: 1.25,
-                intentional_lead_lag_ms: 1_600,
+                emotional_timing_weight: 1.2,
+                intentional_lead_lag_ms: 900,
                 requires_final_review: false,
                 value_of_information_gate: false,
             },
@@ -152,8 +152,8 @@ impl ProductionMode {
                 alternatives_per_beat: 0,
                 research_passes: 1,
                 critique_passes: 1,
-                emotional_timing_weight: 0.9,
-                intentional_lead_lag_ms: 300,
+                emotional_timing_weight: 1.2,
+                intentional_lead_lag_ms: 900,
                 requires_final_review: false,
                 value_of_information_gate: false,
             },
@@ -788,5 +788,20 @@ mod production_mode_tests {
         assert_eq!(policy.mode, ProductionMode::Medium);
         assert!(!policy.requires_final_review);
         assert!(policy.target_context_tokens_30m < ProductionMode::High.policy().target_context_tokens_30m);
+    }
+
+    #[test]
+    fn review_cost_does_not_change_the_editorial_core() {
+        let baseline = ProductionMode::Medium.policy();
+        for mode in [ProductionMode::Low, ProductionMode::High,
+                     ProductionMode::XHigh, ProductionMode::Max] {
+            let policy = mode.policy();
+            assert_eq!(policy.emotional_timing_weight, baseline.emotional_timing_weight);
+            assert_eq!(policy.intentional_lead_lag_ms, baseline.intentional_lead_lag_ms);
+        }
+        assert!(ProductionMode::Low.policy().candidates_per_beat <
+                ProductionMode::High.policy().candidates_per_beat);
+        assert!(ProductionMode::High.policy().critique_passes <
+                ProductionMode::Max.policy().critique_passes);
     }
 }
