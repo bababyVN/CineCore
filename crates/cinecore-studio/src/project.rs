@@ -419,6 +419,11 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
         "finished_minutes":finished_minutes,
         "candidate_target":candidate_target,
         "candidate_target_formula":"500 distinct candidate URLs per finished minute",
+        // Planning has not contacted a provider. Make that state explicit so
+        // an agent cannot mistake a query plan for completed research.
+        "candidate_target_met":false,
+        "candidate_gap":candidate_target,
+        "discovery_pool_urls":0,
         "research_passes":report.mode_policy.research_passes,
         "metadata_requests_executed":0, "clips_acquired_by_planner":0,
         "next":"Review terms locally. Use studio-discover --sweep for the reviewed list, inspect its pending work and resume as needed. Use studio-plan --query-offset only for the next page of this same revision."

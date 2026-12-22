@@ -2,7 +2,7 @@
 - Legal/public/clean media discovery ONLY (never bypasses paywalls or removes stock watermarks).
 - Channels: Local scan, Wikimedia Commons, English Wikipedia, Openverse, optional TMDB/Pexels/Pixabay,
   Internet Archive (video + CC0/PD audio BGM), yt-dlp slice-only (YouTube + Dailymotion fallback).
-- GPU SigLIP2-So400m thumbnail pre-filter: downloads tiny thumbs -> ranks -> downloads HD ONLY for Top 1-2 winners.
+- GPU SigLIP2-So400m thumbnail pre-filter: scores candidate frames, then materializes a bounded comparison pool of HD clips.
 - Closed-loop gap refill (`--mode hunt-gaps`) targeting weak beats (`SigLIP < threshold` or missing atoms).
 """
 from __future__ import annotations
@@ -686,6 +686,7 @@ def inspect_stream_and_clip_best(
     stream_url: str, duration_s: float, cue_text: str,
     prefilter: SigLIPPreFilter | None, dest_mp4: Path, slice_sec: int = 12,
     min_siglip: float = 0.085, window=None, *, transcript_only=False,
+    min_short_side: int = 540,
 ) -> dict | None:
     """Use indexed media ranges for caption hits, with a bounded, no-model option.
 
@@ -708,7 +709,8 @@ def inspect_stream_and_clip_best(
                 path = Path(tmp) / "window.mp4"
                 info = fetch_window(stream_url, low, high, path)
                 clipped = _clip_selected_window(str(path), duration_s, cue_text, prefilter, dest_mp4,
-                                                slice_sec, min_siglip, window, base_s=info["base_s"])
+                                                slice_sec, min_siglip, window,
+                                                base_s=info["base_s"], min_short_side=min_short_side)
                 if clipped:
                     return {**clipped, **info, "visual_verified": clipped["sampled_frames"]>0}
                 return None
@@ -718,7 +720,7 @@ def inspect_stream_and_clip_best(
     if transcript_only:
         return None
     return _clip_selected_window(stream_url, duration_s, cue_text, prefilter, dest_mp4,
-                                 slice_sec, min_siglip, window)
+                                 slice_sec, min_siglip, window, min_short_side=min_short_side)
 
 
 def _clip_selected_window(
@@ -730,7 +732,7 @@ def _clip_selected_window(
     slice_sec: int = 12,
     min_siglip: float = 0.085,
     window=None,
-    *, base_s=None,
+    *, base_s=None, min_short_side: int = 540,
 ) -> dict | None:
     """Seek inside a subtitle-selected window or sample the full time range sparsely.
     Samples up to 8 lightweight JPEG keyframes in RAM via ffmpeg pipe, scores with SigLIP2,
@@ -806,6 +808,10 @@ def _clip_selected_window(
                                            "stream=width,height,duration","-of","json",str(part)],timeout=10)
             video = json.loads(raw)["streams"][0]
             actual = float(video["duration"])
+            width = int(video.get("width") or 0)
+            height = int(video.get("height") or 0)
+            if min_short_side > 0 and min(width, height) < min_short_side:
+                raise ValueError(f"source resolution below {min_short_side}px short side")
             if not math.isfinite(actual) or abs(actual - clip_dur) > 0.15:
                 raise ValueError("Incomplete section")
             part.replace(dest_mp4)
@@ -817,7 +823,7 @@ def _clip_selected_window(
                 "clip_start": round(clip_start, 2),
                 "clip_dur": round(clip_dur, 2),
                 "actual_s": round(actual, 4),
-                "resolution": [video["width"],video["height"]],
+                "resolution": [width, height],
                 "cache_hit": False,
             }
     except Exception:
@@ -852,7 +858,9 @@ def _resolve_ytdlp_stream(
         "skip_download": True,
         "socket_timeout": 10,
         "retries": 1,
-        "format": "best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc1][ext=mp4]/bestvideo[height<=720][ext=mp4]/best/bestvideo",
+        # Prefer clean HD streams. The clip gate below rejects genuinely small
+        # sources instead of silently upscaling them into a professional cut.
+        "format": "best[height<=1080][width>=960][ext=mp4]/bestvideo[height<=1080][width>=960][vcodec^=avc1][ext=mp4]/bestvideo[height<=1080][width>=960][ext=mp4]/best/bestvideo",
     }
     if cookies_browser and cookies_browser.lower() in ("chrome", "edge", "firefox"):
         opts["cookiesfrombrowser"] = (cookies_browser.lower(),)
@@ -885,8 +893,12 @@ def _snipe_url_to_dest(
     min_siglip: float = 0.085,
     transcript_only: bool = False,
 ) -> tuple[Path, dict] | None:
-    cache_key = json.dumps([url, cue_text.strip().casefold(), min_siglip, "transcript-v2", transcript_only])
+    cache_key = json.dumps([url, cue_text.strip().casefold(), min_siglip, 540, "transcript-v2", transcript_only])
     hit = cache.lookup(cache_key, slice_sec)
+    if hit:
+        resolution = hit.get("resolution") or []
+        if len(resolution) < 2 or min(int(resolution[0]), int(resolution[1])) < 540:
+            hit = None
     if hit:
         dest_mp4.parent.mkdir(parents=True, exist_ok=True)
         if Path(hit["path"]).resolve() != dest_mp4.resolve():
@@ -914,7 +926,7 @@ def _snipe_url_to_dest(
         prefilter=prefilter,
         dest_mp4=cached_mp4,
         slice_sec=slice_sec,
-        min_siglip=min_siglip, window=window, transcript_only=transcript_only,
+        min_siglip=min_siglip, window=window, transcript_only=transcript_only, min_short_side=540,
     )
     if not telem:
         return None
@@ -936,6 +948,7 @@ def hunt_ytdlp_clip(
     prefilter: SigLIPPreFilter | None = None,
     cookies_browser: str | None = None,
     slice_sec: int = 14,
+    max_clips: int = 1,
 ) -> list[dict]:
     """Federated SOTA Video Hunter:
     1. Discovery via TMDB Trailers -> YouTube Data API v3 -> yt-dlp search -> Pexels Video -> Archive.org
@@ -949,8 +962,11 @@ def hunt_ytdlp_clip(
     browser = cookies_browser or os.environ.get("CINECORE_COOKIES_BROWSER", "").strip() or None
 
     candidates: list[dict] = []
-    candidates.extend(search_tmdb_trailers(query, limit=2))
-    candidates.extend(search_youtube_api(query, limit=3))
+    # Keep a real comparison pool.  The old implementation searched broadly
+    # but returned after the first successful download, which made a query
+    # with twelve candidates produce one usable source.
+    candidates.extend(search_tmdb_trailers(query, limit=max(2, max_clips)))
+    candidates.extend(search_youtube_api(query, limit=max(4, max_clips)))
 
     # yt-dlp keyword fallback search (removed unsupported dmsearch3:)
     ydl_opts: dict = {
@@ -968,7 +984,7 @@ def hunt_ytdlp_clip(
         ydl_opts["cookiefile"] = str(cookies_file)
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(f"ytsearch3:{query}", download=False)
+            info = ydl.extract_info(f"ytsearch{max(5, max_clips)}:{query}", download=False)
         for ent in (info or {}).get("entries") or []:
             if not ent:
                 continue
@@ -982,15 +998,19 @@ def hunt_ytdlp_clip(
     except Exception:
         pass
 
-    candidates.extend(search_pexels_videos(query, limit=2))
-    for ia in search_archive_org(query, mediatype="movies", limit=2):
+    candidates.extend(search_pexels_videos(query, limit=max(3, max_clips // 2)))
+    for ia in search_archive_org(query, mediatype="movies", limit=max(3, max_clips // 2)):
         candidates.append({"title": ia["title"], "url": ia["url"], "source": "archive_org", "direct_mp4": True})
 
     effective_cue = cue_text or query
+    found: list[dict] = []
+    seen_urls: set[str] = set(used_urls)
+    candidate_pool_size = len({c.get("url") for c in candidates if c.get("url")})
     for c in candidates:
         url = c["url"]
-        if url in used_urls or _SPAM_TITLE_RE.search(c.get("title", "")):
+        if not url or url in seen_urls or _SPAM_TITLE_RE.search(c.get("title", "")):
             continue
+        seen_urls.add(url)
         fid = _safe_id("vid", url + "|" + effective_cue)
         mp4 = dest_dir / f"{fid}.mp4"
         sniped = _snipe_url_to_dest(
@@ -1008,17 +1028,20 @@ def hunt_ytdlp_clip(
         )
         if sniped:
             _, telem = sniped
+            telem = {**telem, "candidate_pool_size": candidate_pool_size}
             used_urls.add(url)
             video_tags = words(f"{query} {c.get('title','')}".casefold())[:8]
-            return [{
+            found.append({
                 "id": fid,
                 "title": (telem.get("title") or c.get("title") or query)[:80],
                 "path": str(mp4.resolve()),
                 "phase": "then",
                 "tags": video_tags,
                 "stream_telemetry": telem,
-            }]
-    return []
+            })
+            if len(found) >= max(1, max_clips):
+                break
+    return found
 
 
 # ------------------------------------------------------------------ Query Builder & Modes
@@ -1098,6 +1121,7 @@ def mode_hunt_gaps(
                 cue_text=q,
                 prefilter=prefilter,
                 cookies_browser=cookies_browser,
+                max_clips=6,
             )
             for cl in clips:
                 telem = cl.pop("stream_telemetry", {})
@@ -1188,6 +1212,7 @@ def mode_hunt_topic(
         angles = ("", "archival footage", "on location", "newsreel", "documentary footage",
                   "interview", "behind the scenes", "original footage")
         for q_suffix in angles[:videos_limit]:
+            remaining = max(1, videos_limit - video_count)
             clips = hunt_ytdlp_clip(
                 f"{topic} {q_suffix}".strip(),
                 media_dir / "videos",
@@ -1196,6 +1221,7 @@ def mode_hunt_topic(
                 cue_text=topic,
                 prefilter=prefilter,
                 cookies_browser=cookies_browser,
+                max_clips=remaining,
             )
             for cl in clips:
                 if video_count >= videos_limit:

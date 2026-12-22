@@ -111,3 +111,7 @@ Omit `--out-dir` on every `studio-plan` call and read the new `folder`. Use that
 **What 80% measures.** On a 10-minute approved picture timeline, the default target is 480 seconds of classified footage. A hundred short clips totalling 60 seconds still leave 420 seconds short. Photos, cards and missing intervals all occupy the denominator. `distinct_video_origins` helps flag dependence on a single source, which can be appropriate when analysing one film. The threshold is an editorial setting, not a quality score. Use `--min-video-percent 0` only for an agreed still-led design. Changing a target never clears missing rights or evidence.
 
 Older briefs missing `footage` inherit the 80% default. Recheck previously exported edits before reusing a plan. Studio checks declared metadata, then verifies selected local file hashes on export. It cannot monitor an agent that renders independently outside CineCore.
+
+## Video hunter comparison pool
+
+The federated video hunter keeps multiple successful clips per reviewed query. A query is never considered complete because its first download succeeded. Each clip is decoded, sampled and checked for a usable picture before it enters the acquisition manifest. Sources below a 540-pixel short side are rejected by the hunter, and the Studio selection gate applies the cartridge's stricter editorial minimum afterward. This preserves a real comparison pool for the director and prevents a broad search from collapsing into one low-quality clip.
