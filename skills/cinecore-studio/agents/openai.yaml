@@ -1,6 +1,6 @@
 interface:
-  display_name: "CineCore Studio"
-  short_description: "Operate CineCore without reading its code"
-  default_prompt: "Use $cinecore-studio to plan and source a grounded, video-first project from my local script and media."
+  display_name: "CineCore Studio Director"
+  short_description: "Grounded video-first B-roll and editorial cuts"
+  default_prompt: "Use $cinecore-studio as a video-first director. Hunt and compare grounded B-roll for every beat, inspect exact trims, then edit and gate the project before export."
 policy:
   allow_implicit_invocation: true
