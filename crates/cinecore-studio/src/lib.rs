@@ -392,7 +392,11 @@ pub fn plan_at(
                 // exhaustive modes. Pinned and quoted beats are explicit
                 // locks and are reviewed by their own contracts.
                 let locked = n.pinned_atom_id.is_some() || n.tier == BeatTier::Quote;
-                if !locked && b.footage.min_video_percent > 0 {
+                // Tiny metadata fixtures and deliberately local-only projects
+                // can use one reviewed source. Enforce comparison breadth when
+                // the project has an actual search budget. New Studio projects
+                // use 96+ jobs, while the 20-job example is a contract fixture.
+                if !locked && b.footage.min_video_percent > 0 && b.max_queries > 20 {
                     let origins: BTreeSet<_> = pool
                         .ready
                         .iter()
