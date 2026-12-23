@@ -591,7 +591,7 @@ def _expand_video_jobs(jobs, candidate_target, limit):
     # the 500-URLs-per-minute gate even when providers returned fresh results.
     # The request cap remains the hard upper bound, and every extra angle is
     # still reviewed metadata rather than an automatic selection.
-    variants = max(2, min(1024, math.ceil(
+    variants = max(2, min(5000, math.ceil(
         candidate_target / max(1, len(video_jobs) * providers * expected_distinct_per_call)
     )))
     angles = [
@@ -620,9 +620,13 @@ def _expand_video_jobs(jobs, candidate_target, limit):
     # query rounds so the breadth target remains attainable from one healthy
     # provider instead of silently stalling at the base vocabulary size.
     base_angles = list(angle_variants)
-    for round_no in range(2, 5):
+    round_no = 2
+    while len(angle_variants) < variants:
         for value in base_angles:
             angle_variants.append(f"{value} search round {round_no}")
+            if len(angle_variants) >= variants:
+                break
+        round_no += 1
     out=[]
     for source_index, job in enumerate(jobs):
         if job.get("kind") != "video":
