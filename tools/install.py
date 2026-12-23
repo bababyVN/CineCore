@@ -89,10 +89,23 @@ def main() -> int:
     if built:
         binary = built
     else:
+        # Reuse the binary recorded by the previous install before probing
+        # conventional folders. This avoids installing a stale MSVC artifact
+        # when the last successful build used the GNU target.
+        recorded = None
+        report_path = root / "install-report.json"
+        if report_path.is_file():
+            try:
+                value = json.loads(report_path.read_text(encoding="utf-8-sig"))
+                candidate = Path(value.get("binary", ""))
+                if candidate.is_file():
+                    recorded = candidate
+            except (OSError, TypeError, ValueError):
+                pass
         candidates = [root/("target/release/cinecore.exe" if os.name=="nt" else "target/release/cinecore")]
         if os.name == "nt":
             candidates.insert(0, root/"target/x86_64-pc-windows-gnu/release/cinecore.exe")
-        binary = next((p for p in candidates if p.is_file()), candidates[-1])
+        binary = recorded or next((p for p in candidates if p.is_file()), candidates[-1])
     skill_paths=[]
     if args.install_skill:
         if not binary.is_file():
