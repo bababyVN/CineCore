@@ -35,7 +35,8 @@ PYTHON, CUDA AND TOOLS
 
 - Install all extras with `<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"`. Keep F5-TTS in a separate venv.
 - Check `ffmpeg -version`, `ffprobe -version`, `node --version`, `cargo --version` and `rustc --version`. Install missing tools only from official OS package managers or rustup.
-- Build with `rustup run stable-x86_64-pc-windows-gnu cargo build --release --locked --bin cinecore` on Windows, or `cargo build --release --locked --bin cinecore` elsewhere. Use `target/release/cinecore.exe` on Windows.
+- Build with `python tools/install.py --build`. The installer chooses MSVC or GNU on Windows based on the available linker, and uses Cargo normally elsewhere. Use the path reported by `install-report.json` for the binary.
+- Set `<CINECORE_BIN>` to that reported path, or use `bin/cinecore.cmd` on Windows. Do not hard-code `target/release` because GNU builds use a target-specific folder.
 
 LOCAL MODELS
 Set `HF_HOME` and `TRANSFORMERS_CACHE` to a cache such as `.local/models/huggingface`. Do not put tokens in the report.
@@ -48,17 +49,17 @@ Set `HF_HOME` and `TRANSFORMERS_CACHE` to a cache such as `.local/models/hugging
 - OmniVoice has no automatic download. Run `cinecore voice-omni --check` only for a user-supplied local model directory. Do not pull an Ollama or VLM model by a guessed name.
 
 SKILL, MCP AND SFX
-- Run `target/release/cinecore install-skill --client codex`, `--client antigravity` and `--client claude`.
+- Run `<CINECORE_BIN> install-skill --client codex`, `--client antigravity` and `--client claude`.
 - Confirm each skill has `SKILL.md`, `agents/openai.yaml` and `scripts/cinecore-studio`. Tell the user to reload or start a new agent session.
 - Run `<PY> tools/install.py --mcp-mode studio`, then `node --check mcp/cinecore-mcp.mjs` and `node --check mcp/studio.mjs`.
-- Run `target/release/cinecore build-sfx-pack --out-dir .local/sfx_pack`.
+- Run `<CINECORE_BIN> build-sfx-pack --out-dir .local/sfx_pack`.
 - Run `cinecore doctor`, `studio-genres`, `studio-modes` and `studio-acquire --help`.
 
 SMOKE CHECK AND REPORT
 Use a fresh folder, incrementing the suffix if needed:
 
-    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/install-smoke-01
-    target/release/cinecore studio-check --project-dir examples/studio --solved .local/install-smoke-01/solved.json
+    <CINECORE_BIN> studio-plan --project-dir examples/studio --out-dir .local/install-smoke-01
+    <CINECORE_BIN> studio-check --project-dir examples/studio --solved .local/install-smoke-01/solved.json
 
 Do not render or view video during installation. Write `.local/install-report.json` with timestamp, OS/tools, GPU/CUDA, torch runtime, CineCore commit and binary SHA-256, venv/skill paths, model IDs/cache/licenses/status/checksums, MCP profile, doctor/smoke/SFX results, fallbacks, errors and blocked licenses. Never include keys, tokens, cookies, raw environment, transcripts or private media.
 

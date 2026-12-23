@@ -20,16 +20,16 @@ CÀI ĐẶT
 
 4. Build binary:
 
-   rustup run stable-x86_64-pc-windows-gnu cargo build --release --locked --bin cinecore
+   python tools/install.py --build
 
-   Trên macOS/Linux dùng cargo build --release --locked --bin cinecore.
+   Đọc trường `binary` trong `install-report.json` để đặt `<CINECORE_BIN>`. Trên Windows có thể dùng wrapper `bin/cinecore.cmd`.
 
 5. Cài skill cho client đang dùng:
 
-   target/release/cinecore install-skill --client codex
-   target/release/cinecore install-skill --client antigravity
+   <CINECORE_BIN> install-skill --client codex
+   <CINECORE_BIN> install-skill --client antigravity
    hoặc
-   target/release/cinecore install-skill --client claude
+   <CINECORE_BIN> install-skill --client claude
 
 6. Chạy `cinecore doctor`, `cinecore studio-guide` và `cinecore studio-modes`.
 7. Không tự tải model có license hạn chế, model không rõ checksum hoặc cloud service trả phí.

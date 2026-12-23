@@ -83,10 +83,10 @@ BƯỚC 4 — CÀI FFMPEG, NODE VÀ RUST
 - Kiểm tra `cargo --version` và `rustc --version`. Nếu thiếu Rust, cài rustup chính thức rồi mở lại shell.
 - Build binary:
 
-    rustup run stable-x86_64-pc-windows-gnu cargo build --release --locked --bin cinecore
+    python tools/install.py --build
 
-  Trên macOS/Linux dùng `cargo build --release --locked --bin cinecore`. Trên Windows dùng MSVC nếu `link.exe` có sẵn, nếu không mới dùng GNU toolchain.
-- Gọi binary bằng `target/release/cinecore.exe` trên Windows hoặc `target/release/cinecore` trên macOS/Linux.
+  Trên macOS/Linux trình cài dùng Cargo mặc định. Trên Windows trình cài tự chọn MSVC hoặc GNU tùy linker đang có.
+- Đọc trường `binary` trong `install-report.json` để gọi đúng binary. Không giả định Windows luôn nằm ở `target/release` vì máy thiếu MSVC có thể dùng target GNU.
 
 BƯỚC 5 — CACHE MODEL LOCAL CẦN THIẾT
 
@@ -137,9 +137,9 @@ BƯỚC 6 — CÀI SKILL CHO MỌI AGENT
 
 Sau khi build binary, chạy:
 
-    target/release/cinecore install-skill --client codex
-    target/release/cinecore install-skill --client antigravity
-    target/release/cinecore install-skill --client claude
+    <CINECORE_BIN> install-skill --client codex
+    <CINECORE_BIN> install-skill --client antigravity
+    <CINECORE_BIN> install-skill --client claude
 
 Skill phải nằm trong thư mục skill độc lập, có `SKILL.md`, `agents/openai.yaml` và binary trong `scripts/`. Không sửa client config tự động. Báo rõ từng đường dẫn và yêu cầu reload/new session cho agent.
 
@@ -165,19 +165,19 @@ BƯỚC 7 — MCP, SFX VÀ SMOKE CHECK
   Kiểm tra `node --check mcp/cinecore-mcp.mjs` và `node --check mcp/studio.mjs`.
 - Tạo SFX procedural local:
 
-    target/release/cinecore build-sfx-pack --out-dir .local/sfx_pack
+    <CINECORE_BIN> build-sfx-pack --out-dir .local/sfx_pack
 
 - Chạy:
 
-    target/release/cinecore doctor
-    target/release/cinecore studio-genres
-    target/release/cinecore studio-modes
-    target/release/cinecore studio-acquire --help
+    <CINECORE_BIN> doctor
+    <CINECORE_BIN> studio-genres
+    <CINECORE_BIN> studio-modes
+    <CINECORE_BIN> studio-acquire --help
 
 - Chạy metadata smoke check ở thư mục mới:
 
-    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/install-smoke-01
-    target/release/cinecore studio-check --project-dir examples/studio --solved .local/install-smoke-01/solved.json
+    <CINECORE_BIN> studio-plan --project-dir examples/studio --out-dir .local/install-smoke-01
+    <CINECORE_BIN> studio-check --project-dir examples/studio --solved .local/install-smoke-01/solved.json
 
   Nếu thư mục đã tồn tại, tăng số hậu tố. Không render video. Nếu kết quả REVIEW/BLOCK, đọc report và báo đúng lý do thay vì sửa âm thầm.
 

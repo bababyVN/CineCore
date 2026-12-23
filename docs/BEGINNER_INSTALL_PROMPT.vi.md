@@ -60,33 +60,31 @@ THỰC HIỆN
 
    Dùng Python trong .studio-venv cho mọi lệnh Python tiếp theo. Nếu pip hoặc wheel lỗi, ghi lỗi đầy đủ, giữ nguyên file đã cài và đưa phương án sửa. Không dùng pip vào Python hệ thống.
 
-4. Cài Rust binary.
+4. Cài Rust binary bằng `python tools/install.py --build`.
 
-   Dùng cargo build --locked --release --bin cinecore.
+  Trình cài tự dùng MSVC khi `link.exe` có sẵn. Nếu thiếu `link.exe` nhưng có MinGW và toolchain `stable-x86_64-pc-windows-gnu`, trình cài tự chuyển sang GNU. Không sửa Cargo.lock.
 
-   Trên Windows, ưu tiên MSVC khi link.exe có sẵn. Nếu link.exe không có nhưng MinGW GCC và toolchain stable-x86_64-pc-windows-gnu có sẵn, dùng toolchain GNU. Trên macOS/Linux dùng toolchain stable mặc định. Không sửa Cargo.lock.
+  Đặt `<CINECORE_BIN>` theo trường `binary` trong `install-report.json`, hoặc dùng wrapper `bin/cinecore.cmd` trên Windows.
 
 5. Kiểm tra runtime.
 
    Chạy:
 
-   target/release/cinecore doctor
-   target/release/cinecore studio-genres
-   target/release/cinecore studio-modes
-   target/release/cinecore studio-acquire --help
+   <CINECORE_BIN> doctor
+   <CINECORE_BIN> studio-genres
+   <CINECORE_BIN> studio-modes
+   <CINECORE_BIN> studio-acquire --help
 
    Cài skill cho agent mà không cấp quyền đọc source CineCore:
 
-   target/release/cinecore install-skill --client codex
-   target/release/cinecore install-skill --client antigravity
-
-   Trên Windows dùng target\\release\\cinecore.exe.
+   <CINECORE_BIN> install-skill --client codex
+   <CINECORE_BIN> install-skill --client antigravity
 
 6. Tạo SFX cục bộ.
 
    Chạy:
 
-   target/release/cinecore build-sfx-pack --out-dir .local/sfx_pack
+   <CINECORE_BIN> build-sfx-pack --out-dir .local/sfx_pack
 
    Đây là SFX procedural. Không tự tải audio có bản quyền.
 
@@ -94,8 +92,8 @@ THỰC HIỆN
 
    Chỉ thực hiện mục người dùng đã chọn:
 
-   - F5-TTS research pack. Dùng target/release/cinecore voice-f5 --research. Đây là weights nghiên cứu phi thương mại. Không gọi fine-tune và không lấy reference voice nếu chưa có quyền sử dụng và transcript.
-   - InsightFace research pack. Dùng target/release/cinecore face-model --research. Ghi rõ điều kiện phi thương mại của pack.
+   - F5-TTS research pack. Dùng <CINECORE_BIN> voice-f5 --research. Đây là weights nghiên cứu phi thương mại. Không gọi fine-tune và không lấy reference voice nếu chưa có quyền sử dụng và transcript.
+   - InsightFace research pack. Dùng <CINECORE_BIN> face-model --research. Ghi rõ điều kiện phi thương mại của pack.
    - OmniVoice. Không tự tải. Chỉ kiểm tra một thư mục model local do người dùng cung cấp bằng voice-omni --check, cùng reference audio đã được phép dùng và transcript chính xác.
    - Whisper hoặc vision model. Kiểm tra cache local trước. Nếu chưa có, báo tên model, dung lượng, license, checksum và dung lượng đĩa cần dùng. Chỉ tải sau khi người dùng xác nhận. Không dùng cloud alias thay cho model local.
    - Ollama. Chỉ kiểm tra ollama list khi người dùng bật Ollama. Không tự pull model theo tên đoán. Đề xuất model dựa trên VRAM rồi chờ xác nhận nếu cần tải.
@@ -104,8 +102,8 @@ THỰC HIỆN
 
    Dùng đường dẫn mới .local/first-check. Không tạo sẵn. Nếu đã có, dùng tên mới trong cả hai lệnh.
 
-   target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/first-check
-   target/release/cinecore studio-check --project-dir examples/studio --solved .local/first-check/solved.json
+   <CINECORE_BIN> studio-plan --project-dir examples/studio --out-dir .local/first-check
+   <CINECORE_BIN> studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 
    Ví dụ có 5,2 giây cảnh quay và 4 giây đồ họa, đặt riêng ngưỡng 55%. Dự án mới mặc định 80%. Kết quả ví dụ mong đợi là PASS. Nếu REVIEW hoặc BLOCK, đọc summary.json và report.json, giải thích beat nào bị chặn, không tự sửa nội dung ví dụ.
 

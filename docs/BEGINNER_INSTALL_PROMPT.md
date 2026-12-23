@@ -46,25 +46,25 @@ INSTALL
 
    Use the Python executable inside .studio-venv for all following Python commands.
 
-4. Build the binary with cargo build --locked --release --bin cinecore. On Windows prefer MSVC when link.exe exists. If link.exe is absent but MinGW GCC and stable-x86_64-pc-windows-gnu exist, use the GNU toolchain. Do not edit Cargo.lock.
+4. Build the binary with `python tools/install.py --build`. The installer uses MSVC when `link.exe` exists. If it is absent and MinGW plus `stable-x86_64-pc-windows-gnu` are installed, it automatically uses the GNU toolchain. Do not edit Cargo.lock.
+
+   Set `<CINECORE_BIN>` to the `binary` path in `install-report.json` or use the generated `bin/cinecore.cmd` wrapper on Windows.
 
 5. Run the checks:
 
-   target/release/cinecore doctor
-   target/release/cinecore studio-genres
-   target/release/cinecore studio-modes
-   target/release/cinecore studio-acquire --help
+   <CINECORE_BIN> doctor
+   <CINECORE_BIN> studio-genres
+   <CINECORE_BIN> studio-modes
+   <CINECORE_BIN> studio-acquire --help
 
    Install the operator skill without giving the agent a reason to read CineCore source:
 
-   target/release/cinecore install-skill --client codex
-   target/release/cinecore install-skill --client antigravity
-
-   On Windows use target\\release\\cinecore.exe.
+   <CINECORE_BIN> install-skill --client codex
+   <CINECORE_BIN> install-skill --client antigravity
 
 6. Create procedural local SFX:
 
-   target/release/cinecore build-sfx-pack --out-dir .local/sfx_pack
+   <CINECORE_BIN> build-sfx-pack --out-dir .local/sfx_pack
 
    Do not download copyrighted audio automatically.
 
@@ -78,8 +78,8 @@ INSTALL
 
 8. Use a new output folder for the metadata smoke check. Do not create it first. Change both paths on a rerun.
 
-   target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/first-check
-   target/release/cinecore studio-check --project-dir examples/studio --solved .local/first-check/solved.json
+   <CINECORE_BIN> studio-plan --project-dir examples/studio --out-dir .local/first-check
+   <CINECORE_BIN> studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 
    Expect PASS. This fixture has 5.2 seconds of footage and a 4-second chart, with its own 55% target. New projects default to 80%. If the result is REVIEW or BLOCK, read summary.json and report.json, explain the blocked beat and do not silently rewrite the example.
 

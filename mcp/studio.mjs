@@ -2,6 +2,7 @@
 const text = { type: "string", minLength: 1, maxLength: 4096 };
 const flag = { type: "boolean", default: false };
 const number = (minimum, maximum) => ({ type: "integer", minimum, maximum });
+const real = (minimum, maximum) => ({ type: "number", minimum, maximum });
 const project = { project_dir: { ...text, description: "Project directory. Use an absolute local path." } };
 const spec = (name, description, properties, required, readOnly = false, production = false) => ({
   name: "cinecore_" + name, description,
@@ -29,9 +30,10 @@ const catalog = [
     { ...project, solved: text, beat: number(0, Number.MAX_SAFE_INTEGER) }, ["project_dir"], true),
   spec("studio_index", "Import UTF-8 JSONL discovery records into a local CineCore SQLite catalog. Does not fetch links.",
     { input: text, catalog: text }, ["input", "catalog"]),
-  spec("studio_discover", "Rank metadata. Use sweep=true for the reviewed list. online=true sends reviewed public terms only. max_requests caps the whole call. Resume a pending sweep with resume=<previous output>, the same plan and a new out. No download or approval.",
+  spec("studio_discover", "Rank metadata. Use sweep=true for the reviewed list. online=true sends reviewed public terms only. Set duration_minutes or candidate_target for the required source breadth. max_requests caps the whole call. Resume a pending sweep with resume=<previous output>, the same plan and a new out. No download or approval.",
     { plan: text, out: text, catalog: text, online: flag, language: { ...text, pattern: "^[a-z]{2,3}$" },
-      max_requests: number(0, 300), offset: number(0, 4096), batch: number(1, 256), limit: number(1, 40),
+      max_requests: number(0, 5000), offset: number(0, 4096), batch: number(1, 256), limit: number(1, 40),
+      duration_minutes: real(0.01, 240), candidate_target: number(1, 100000),
       sweep: flag, resume: text },
     ["plan", "out"]),
   spec("media_index", "Production only. Index and deduplicate local videos, audio and images. Inventory is independent of timeline coverage.",

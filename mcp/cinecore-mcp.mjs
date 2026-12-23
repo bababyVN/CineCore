@@ -16,7 +16,21 @@ function resolveCinecoreBin() {
   const configured = process.env.CINECORE_BIN?.trim();
   if (configured) return configured;
   const name = isWindows ? "cinecore.exe" : "cinecore";
-  for (const dir of ["target/release", "bin", "target/debug"]) {
+  // Prefer the binary recorded by the installer. This prevents a stale
+  // target/release executable from shadowing a freshly built GNU binary (or
+  // the reverse) when a checkout has been rebuilt with another toolchain.
+  const reportPath = path.join(REPO_ROOT, "install-report.json");
+  try {
+    const report = JSON.parse(fs.readFileSync(reportPath, "utf8").replace(/^\uFEFF/, ""));
+    if (report.binary && fs.existsSync(report.binary)) return report.binary;
+  } catch {}
+  // The Windows installer may have to use the GNU target when MSVC's
+  // link.exe is unavailable. Keep the generated MCP server portable by
+  // checking that release location before falling back to PATH.
+  const dirs = isWindows
+    ? ["target/release", "target/x86_64-pc-windows-gnu/release", "bin", "target/debug"]
+    : ["target/release", "bin", "target/debug"];
+  for (const dir of dirs) {
     const binary = path.join(REPO_ROOT, dir, name);
     if (fs.existsSync(binary)) return binary;
   }

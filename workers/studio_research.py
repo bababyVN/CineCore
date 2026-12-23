@@ -586,7 +586,12 @@ def _expand_video_jobs(jobs, candidate_target, limit):
     # Budget against a conservative five new landing pages per provider call,
     # while keeping the review list itself small.
     expected_distinct_per_call = max(1, min(5, limit))
-    variants = max(2, min(32, math.ceil(
+    # Keep expanding until the requested candidate pool is reachable. The old
+    # ceiling of 32 made a short project mathematically incapable of reaching
+    # the 500-URLs-per-minute gate even when providers returned fresh results.
+    # The request cap remains the hard upper bound, and every extra angle is
+    # still reviewed metadata rather than an automatic selection.
+    variants = max(2, min(1024, math.ceil(
         candidate_target / max(1, len(video_jobs) * providers * expected_distinct_per_call)
     )))
     angles = [
@@ -611,6 +616,13 @@ def _expand_video_jobs(jobs, candidate_target, limit):
             if value not in seen_angles:
                 seen_angles.add(value)
                 angle_variants.append(value)
+    # A single provider can be unavailable or paused. Add explicit, bounded
+    # query rounds so the breadth target remains attainable from one healthy
+    # provider instead of silently stalling at the base vocabulary size.
+    base_angles = list(angle_variants)
+    for round_no in range(2, 5):
+        for value in base_angles:
+            angle_variants.append(f"{value} search round {round_no}")
     out=[]
     for source_index, job in enumerate(jobs):
         if job.get("kind") != "video":

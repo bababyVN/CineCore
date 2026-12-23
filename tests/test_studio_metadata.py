@@ -174,6 +174,32 @@ def test_duration_breadth_merges_search_angles_and_keeps_full_pool():
     assert calls
 
 
+def test_thirty_minute_target_is_reachable_when_the_plan_has_few_beats():
+    """A 15,000 URL target must not be capped by a fixed 32-angle expansion."""
+    calls = []
+
+    def responses(host, route, params):
+        calls.append((host, params["q"]))
+        query = params["q"]
+        return {"response": {"docs": [
+            {"identifier": f"{host}-{abs(hash((query, i)))}-{i}",
+             "title": f"{query} {i}", "description": query,
+             "subject": [], "creator": host}
+            for i in range(20)
+        ]}}
+
+    jobs = [{"beat": 1, "kind": "video", "chapter": 1,
+             "chapter_index": 1, "text": "subject", "entities": []}]
+    result = research.discover(
+        jobs, online=True, sweep=True, duration_minutes=30, limit=20,
+        max_requests=2500, fetch=responses, pause=lambda _: None,
+    )
+    assert result["video"]["candidate_target"] == 15_000
+    assert result["video"]["candidate_target_met"]
+    assert result["video"]["discovery_pool_urls"] >= 15_000
+    assert len(calls) >= 750
+
+
 def test_provider_failure_does_not_become_approval():
     failures = mock.Mock(side_effect=RuntimeError("HTTP 429"))
     jobs = [

@@ -175,7 +175,7 @@ PYTHON, CUDA AND TOOLS
 
 - Install all extras with `<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"`. Keep F5-TTS in a separate venv.
 - Check `ffmpeg -version`, `ffprobe -version`, `node --version`, `cargo --version` and `rustc --version`. Install missing tools only from official OS package managers or rustup.
-- Build with `rustup run stable-x86_64-pc-windows-gnu cargo build --release --locked --bin cinecore` on Windows, or `cargo build --release --locked --bin cinecore` elsewhere. Use `target/release/cinecore.exe` on Windows.
+- Build with `python tools/install.py --build`. The installer selects MSVC or GNU on Windows based on the available linker and uses Cargo normally elsewhere. Set `<CINECORE_BIN>` to the `binary` path in `install-report.json`, or use `bin/cinecore.cmd` on Windows.
 
 LOCAL MODELS
 Set `HF_HOME` and `TRANSFORMERS_CACHE` to a cache such as `.local/models/huggingface`. Do not put tokens in the report.
@@ -188,17 +188,17 @@ Set `HF_HOME` and `TRANSFORMERS_CACHE` to a cache such as `.local/models/hugging
 - OmniVoice has no automatic download. Run `cinecore voice-omni --check` only for a user-supplied local model directory. Do not pull an Ollama or VLM model by a guessed name.
 
 SKILL, MCP AND SFX
-- Run `target/release/cinecore install-skill --client codex`, `--client antigravity` and `--client claude`.
+- Run `<CINECORE_BIN> install-skill --client codex`, `--client antigravity` and `--client claude`.
 - Confirm each skill has `SKILL.md`, `agents/openai.yaml` and `scripts/cinecore-studio`. Tell the user to reload or start a new agent session.
 - Run `<PY> tools/install.py --mcp-mode studio`, then `node --check mcp/cinecore-mcp.mjs` and `node --check mcp/studio.mjs`.
-- Run `target/release/cinecore build-sfx-pack --out-dir .local/sfx_pack`.
+- Run `<CINECORE_BIN> build-sfx-pack --out-dir .local/sfx_pack`.
 - Run `cinecore doctor`, `studio-genres`, `studio-modes` and `studio-acquire --help`.
 
 SMOKE CHECK AND REPORT
 Use a fresh folder, incrementing the suffix if needed:
 
-    target/release/cinecore studio-plan --project-dir examples/studio --out-dir .local/install-smoke-01
-    target/release/cinecore studio-check --project-dir examples/studio --solved .local/install-smoke-01/solved.json
+    <CINECORE_BIN> studio-plan --project-dir examples/studio --out-dir .local/install-smoke-01
+    <CINECORE_BIN> studio-check --project-dir examples/studio --solved .local/install-smoke-01/solved.json
 
 Do not render or view video during installation. Write `.local/install-report.json` with timestamp, OS/tools, GPU/CUDA, torch runtime, CineCore commit and binary SHA-256, venv/skill paths, model IDs/cache/licenses/status/checksums, MCP profile, doctor/smoke/SFX results, fallbacks, errors and blocked licenses. Never include keys, tokens, cookies, raw environment, transcripts or private media.
 
@@ -218,8 +218,8 @@ Do not claim to have searched the entire Internet or guarantee a masterpiece. A 
 git clone https://github.com/bababyVN/CineCore.git
 cd CineCore
 python tools/install.py --python-venv
-cargo build --locked --release --bin cinecore
-target/release/cinecore doctor
+python tools/install.py --build
+<CINECORE_BIN> doctor
 ```
 
 For a fresh AI agent, install the standalone Studio operator skill. It bundles
@@ -228,9 +228,9 @@ folder. The agent does not need to read this repository or modify CineCore
 code.
 
 ```bash
-target/release/cinecore install-skill --client codex
-target/release/cinecore install-skill --client antigravity
-target/release/cinecore studio-guide
+<CINECORE_BIN> install-skill --client codex
+<CINECORE_BIN> install-skill --client antigravity
+<CINECORE_BIN> studio-guide
 ```
 
 The skill is read-only. It refuses project paths inside the engine or its own
@@ -240,7 +240,7 @@ skill. It exposes only Studio tools and never changes the host agent config.
 Build a reusable local evidence index before asking an agent to choose media:
 
 ```bash
-target/release/cinecore media-index \
+<CINECORE_BIN> media-index \
   --input /path/to/media \
   --out /path/to/media/.cinecore/media_index.json
 ```
@@ -263,11 +263,11 @@ Give your agent the [English production prompt](docs/BEGINNER_PRODUCTION_PROMPT.
 Run the metadata example with a fresh output directory. This fixture has two video shots and one four-second chart. Its explicit 55% threshold is specific to the example.
 
 ```bash
-target/release/cinecore studio-plan \
+<CINECORE_BIN> studio-plan \
   --project-dir examples/studio \
   --out-dir .local/studio-plan
 
-target/release/cinecore studio-check \
+<CINECORE_BIN> studio-check \
   --project-dir examples/studio \
   --solved .local/studio-plan/solved.json
 ```

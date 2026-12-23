@@ -13,7 +13,54 @@ from pathlib import Path
 
 
 def tool(name: str) -> str | None: return shutil.which(name)
-def run(root: Path, args: list[str]) -> None: subprocess.run(args, cwd=root, check=True)
+def run(root: Path, args: list[str], *, env: dict[str, str] | None = None) -> None:
+    subprocess.run(args, cwd=root, check=True, env=env)
+
+def usable_msvc_linker() -> str | None:
+    """Return link.exe only when it is the Microsoft linker, not another PATH tool."""
+    linker = tool("link.exe")
+    if not linker:
+        return None
+    probe = subprocess.run([linker], capture_output=True, text=True, check=False)
+    output = f"{probe.stdout}\n{probe.stderr}".lower()
+    return linker if "microsoft" in output and "linker" in output else None
+
+def usable_mingw_gcc() -> str | None:
+    """Find a GCC that targets MinGW, avoiding Cygwin/Unix GCC on Windows."""
+    for name in ("x86_64-w64-mingw32-gcc", "gcc"):
+        gcc = tool(name)
+        if not gcc:
+            continue
+        probe = subprocess.run([gcc, "-dumpmachine"], capture_output=True, text=True, check=False)
+        if "mingw" in probe.stdout.lower():
+            return gcc
+    return None
+
+
+def release_build_command(root: Path) -> tuple[list[str], Path, dict[str, str] | None]:
+    """Choose a usable Windows linker without requiring the user to edit Cargo."""
+    cargo = tool("cargo")
+    if not cargo:
+        raise SystemExit("cargo not found. Install Rust or omit --build.")
+    output = root / ("target/release/cinecore.exe" if os.name == "nt" else "target/release/cinecore")
+    if os.name != "nt" or usable_msvc_linker():
+        return [cargo, "build", "--locked", "--release", "--bin", "cinecore"], output, None
+    rustup = tool("rustup")
+    mingw = usable_mingw_gcc()
+    if rustup and mingw:
+        installed = subprocess.run(
+            [rustup, "toolchain", "list"], capture_output=True, text=True, check=False
+        ).stdout
+        if "windows-gnu" in installed:
+            target = "x86_64-pc-windows-gnu"
+            env = {**os.environ, "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER": mingw}
+            return [rustup, "run", "stable-x86_64-pc-windows-gnu", "cargo",
+                    "build", "--target", target, "--locked", "--release", "--bin", "cinecore"], \
+                   root / "target" / target / "release/cinecore.exe", env
+    raise SystemExit(
+        "Windows MSVC link.exe is missing. Install Visual C++ Build Tools, "
+        "or install the stable-x86_64-pc-windows-gnu Rust toolchain with MinGW."
+    )
 
 def main() -> int:
     ap=argparse.ArgumentParser(description=__doc__)
@@ -22,7 +69,7 @@ def main() -> int:
     ap.add_argument("--python-venv",action="store_true")
     ap.add_argument("--install-base",action="store_true")
     ap.add_argument("--mcp-mode", choices=("plan", "studio", "all"),
-                    help="Generated MCP profile. New installs use studio. Existing profiles are preserved if omitted.")
+                    help="Generated MCP profile. Defaults to the production studio profile.")
     ap.add_argument("--install-skill", choices=("codex", "antigravity", "claude"),
                     help="Install the standalone Studio skill for one host after the binary is built.")
     ap.add_argument("--out",type=Path)
@@ -36,11 +83,16 @@ def main() -> int:
         run(root,[str(py),"-m","pip","install","-r","requirements.txt"])
     cargo=tool("cargo"); built=None
     if args.build:
-        if not cargo: raise SystemExit("cargo not found. Install Rust or omit --build.")
-        run(root,[cargo,"build","--locked","--release","--bin","cinecore"])
-        built=root/("target/release/cinecore.exe" if os.name=="nt" else "target/release/cinecore")
+        command, built, build_env = release_build_command(root)
+        run(root, command, env=build_env)
         if not built.is_file(): raise SystemExit(f"Build completed but binary is missing: {built}")
-    binary=root/("target/release/cinecore.exe" if os.name=="nt" else "target/release/cinecore")
+    if built:
+        binary = built
+    else:
+        candidates = [root/("target/release/cinecore.exe" if os.name=="nt" else "target/release/cinecore")]
+        if os.name == "nt":
+            candidates.insert(0, root/"target/x86_64-pc-windows-gnu/release/cinecore.exe")
+        binary = next((p for p in candidates if p.is_file()), candidates[-1])
     skill_paths=[]
     if args.install_skill:
         if not binary.is_file():
@@ -49,8 +101,13 @@ def main() -> int:
                               cwd=root, check=True, capture_output=True, encoding="utf-8")
         skill_paths.append(json.loads(result.stdout)["skill"])
     bind=root/"bin"; bind.mkdir(exist_ok=True)
+    binary_rel = binary.relative_to(root).as_posix()
     if os.name=="nt":
-        (bind/"cinecore.cmd").write_text('@echo off\r\nset "CINECORE_HOME=%~dp0.."\r\n"%CINECORE_HOME%\\target\\release\\cinecore.exe" %*\r\n',encoding="utf-8")
+        binary_cmd = binary_rel.replace("/", "\\")
+        (bind/"cinecore.cmd").write_text(
+            f'@echo off\r\nset "CINECORE_HOME=%~dp0.."\r\n"%CINECORE_HOME%\\{binary_cmd}" %*\r\n',
+            encoding="utf-8",
+        )
     else:
         w=bind/"cinecore"
         w.write_text('#!/usr/bin/env sh\nROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\nexport CINECORE_HOME="$ROOT"\nexec "$ROOT/target/release/cinecore" "$@"\n',encoding="utf-8")
@@ -61,13 +118,21 @@ def main() -> int:
         "command":"node", "args":[str(root/"mcp/cinecore-mcp.mjs")]})
     env=server.setdefault("env", {})
     env.setdefault("CINECORE_HOME", str(root))
-    mode=args.mcp_mode or env.get("CINECORE_MCP_MODE", "studio")
+    # A fresh install must expose the complete Studio workflow. The old
+    # checkout config could be left in the metadata-only `plan` profile, which
+    # made a new agent believe source hunting was unavailable. An explicit
+    # --mcp-mode still wins for intentionally offline installations.
+    mode=args.mcp_mode or "studio"
     if mode not in ("plan", "studio", "all"):
         raise SystemExit("Invalid MCP profile. Choose --mcp-mode plan, studio or all.")
     env["CINECORE_MCP_MODE"]=mode
+    # Pin the MCP process to the binary selected by this install. Without an
+    # explicit path a checkout containing both MSVC and GNU artifacts could
+    # silently launch an older binary than the one the report describes.
+    env["CINECORE_BIN"]=str(binary)
     config.write_text(json.dumps(cfg,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     files=[root/"Cargo.lock",root/"mcp/cinecore-mcp.mjs",root/"mcp/studio.mjs"]
-    report={"schema":1,"root":str(root),"os":platform.system(),"arch":platform.machine(),"metadata_only_default":True,"built":str(built) if built else None,"rust_available":bool(cargo),"node":tool("node"),"python":sys.executable,"mcp_config":str(config),"operator_skill":skill_paths,"files_sha256":{str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},"next":"cinecore studio-guide","network_or_models":"opt-in only"}
+    report={"schema":1,"root":str(root),"os":platform.system(),"arch":platform.machine(),"metadata_only_default":mode=="plan","built":str(built) if built else None,"binary":str(binary),"rust_available":bool(cargo),"node":tool("node"),"python":sys.executable,"mcp_config":str(config),"operator_skill":skill_paths,"files_sha256":{str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},"next":"cinecore studio-guide","network_or_models":"opt-in only"}
     report.update(mcp_profile=mode, metadata_only_default=mode=="plan", web_requires_opt_in=True)
     out=(args.out or root/"install-report.json").resolve()
     out.parent.mkdir(parents=True,exist_ok=True)
