@@ -51,7 +51,8 @@ const catalog = [
     ["project_dir", "solved", "out_dir"], false, true),
 ];
 
-const mode = process.env.CINECORE_MCP_MODE || "all";
+// Safe default for direct launches. Legacy tools stay opt-in via `all`.
+const mode = process.env.CINECORE_MCP_MODE || "studio";
 export const studioInstructions = "Start with cinecore_studio_guide(project_dir), then cinecore_studio_start. Work only on movie data. Never inspect or edit the engine. Read the ordered chapter map, page the unchanged schedule with next_query_offset, preserve rights and exact trim evidence. REVIEW and BLOCK close export. " + (mode === "plan"
   ? "Offline planning only. Local catalog matches are metadata. Public search and media tools require a studio connection."
   : "Use cinecore_studio_discover with sweep for reviewed terms. Check actual requests and pending_requests. Resume incomplete web sweeps. Acquire cleared films and inspect exact trims. Never fill gaps with a slideshow.");
