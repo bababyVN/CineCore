@@ -37,14 +37,7 @@ def usable_mingw_gcc() -> str | None:
     return None
 
 
-def release_build_command(root: Path) -> tuple[list[str], Path, dict[str, str] | None]:
-    """Choose a usable Windows linker without requiring the user to edit Cargo."""
-    cargo = tool("cargo")
-    if not cargo:
-        raise SystemExit("cargo not found. Install Rust or omit --build.")
-    output = root / ("target/release/cinecore.exe" if os.name == "nt" else "target/release/cinecore")
-    if os.name != "nt" or usable_msvc_linker():
-        return [cargo, "build", "--locked", "--release", "--bin", "cinecore"], output, None
+def gnu_release_build_command(root: Path) -> tuple[list[str], Path, dict[str, str] | None]:
     rustup = tool("rustup")
     mingw = usable_mingw_gcc()
     if rustup and mingw:
@@ -58,9 +51,19 @@ def release_build_command(root: Path) -> tuple[list[str], Path, dict[str, str] |
                     "build", "--target", target, "--locked", "--release", "--bin", "cinecore"], \
                    root / "target" / target / "release/cinecore.exe", env
     raise SystemExit(
-        "Windows MSVC link.exe is missing. Install Visual C++ Build Tools, "
+        "Windows MSVC link.exe is unavailable or failed. Install Visual C++ Build Tools, "
         "or install the stable-x86_64-pc-windows-gnu Rust toolchain with MinGW."
     )
+
+def release_build_command(root: Path) -> tuple[list[str], Path, dict[str, str] | None]:
+    """Choose a usable Windows linker without requiring the user to edit Cargo."""
+    cargo = tool("cargo")
+    if not cargo:
+        raise SystemExit("cargo not found. Install Rust or omit --build.")
+    output = root / ("target/release/cinecore.exe" if os.name == "nt" else "target/release/cinecore")
+    if os.name != "nt" or usable_msvc_linker():
+        return [cargo, "build", "--locked", "--release", "--bin", "cinecore"], output, None
+    return gnu_release_build_command(root)
 
 def main() -> int:
     ap=argparse.ArgumentParser(description=__doc__)
@@ -84,7 +87,17 @@ def main() -> int:
     cargo=tool("cargo"); built=None
     if args.build:
         command, built, build_env = release_build_command(root)
-        run(root, command, env=build_env)
+        try:
+            run(root, command, env=build_env)
+        except subprocess.CalledProcessError:
+            # A PATH-visible MSVC linker can still lack the SDK/LIB setup when
+            # the shell was not launched from a Developer Command Prompt.
+            # Retry with GNU when it is available instead of leaving a half
+            # configured install that agents cannot start.
+            if os.name != "nt" or "--target" in command:
+                raise
+            command, built, build_env = gnu_release_build_command(root)
+            run(root, command, env=build_env)
         if not built.is_file(): raise SystemExit(f"Build completed but binary is missing: {built}")
     if built:
         binary = built
