@@ -25,6 +25,9 @@ use sha2::{Digest, Sha256};
 pub use sound::{Cue, Score};
 use std::collections::{BTreeMap, BTreeSet};
 
+const MIN_DIRECTOR_BEAT_MS: u64 = 300;
+const MAX_DIRECTOR_BEAT_MS: u64 = 8_000;
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Status {
@@ -114,7 +117,9 @@ impl StudioReport {
             "critique_rounds":self.mode_policy.critique_passes,
             "web_requests_executed_by_planner":0,
             "searches_executed_by_planner":0,
-            "next":if window.max_queries == 0 && window.total_jobs > 0 {
+            "next":if self.decisions.iter().any(|d| d.issues.iter().any(|x| x == "missing_director_plan")) {
+                "Author the visual proposition and shot grammar for every blocked beat. Replan before searching. Narration-only queries are disabled."
+            } else if window.max_queries == 0 && window.total_jobs > 0 {
                 "Search is disabled by max_queries. Preserve that limit, use authorized local material or ask the agent to review the budget."
             } else if !video_jobs.is_empty() {
                 "Review chapter-plan.json and video-queries.json. Run studio-discover --sweep on reviewed queries. Check pending requests and next_query_offset before claiming coverage. Acquire and inspect actual clips."
@@ -187,6 +192,28 @@ fn project_issues(b: &StudioBrief, bp: &DirectorBlueprint) -> Vec<String> {
         issues.push("invalid_premix".into());
     }
     issues
+}
+
+/// Return true only when an agent/editor supplied an actual picture intent.
+/// Narration text alone is content, not a visual direction. Treating it as a
+/// search query is the root cause of generic stock shots and slideshow-like
+/// cuts on long-form projects.
+pub(crate) fn authored_visual_plan(n: &StoryNode, c: &EvidenceContract) -> bool {
+    let proposition = c.proposition.trim();
+    (!proposition.is_empty() && proposition != c.sentence.trim())
+        || n.visual_cue.trim() != n.narration.trim()
+        || !n.direction.must_show.is_empty()
+        || n.direction.sync.is_some()
+        || !n.search_queries.is_empty()
+        || !n.required_characters.is_empty()
+        || n.required_scope.is_some()
+        || n.required_phase.is_some()
+        || n.required_source_id.is_some()
+        || n.required_scene_id.is_some()
+        || n.pinned_atom_id.is_some()
+        || n.direction.role != cinecore_ir::ShotRole::Auto
+        || n.visual_strategy != cinecore_ir::VisualStrategy::Literal
+        || !n.visual_subtext.trim().is_empty()
 }
 
 fn prepare(n: &mut StoryNode, b: &StudioBrief, c: &EvidenceContract, issues: &mut Vec<String>) {
@@ -262,7 +289,11 @@ fn recommendation(row: &StudioDecision) -> String {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(" ");
-    let s = if all.contains("find_footage_to_replace_static_picture") {
+    let s = if all.contains("missing_director_plan") {
+        "Write the beat's visual proposition and SHOW/ACTION/PLACE/ERA/MOOD plan. Replan before hunting."
+    } else if all.contains("beat_duration_outside_300ms_8s") {
+        "Use verified local word alignment or an approved SRT split. Do not invent a timing to clear the gate."
+    } else if all.contains("find_footage_to_replace_static_picture") {
         "Search for matching footage. Revisit an explicit photo or graphic lock with the agent before changing it."
     } else if all.contains("review_still_after_video_search") {
         "Search for footage. If none fits, document the query, rejection and exact still in still_review."
@@ -356,8 +387,24 @@ pub fn plan_at(
         }
         prior = n.end_ms;
         let mut pool = selection::Pool::default();
+        if !n.is_breather
+            && (n.duration_ms() < MIN_DIRECTOR_BEAT_MS || n.duration_ms() > MAX_DIRECTOR_BEAT_MS)
+        {
+            errs.push(format!(
+                "beat_duration_outside_300ms_8s:{}ms",
+                n.duration_ms()
+            ));
+        }
         if let Some(c) = b.beats.iter().find(|c| c.beat == n.id) {
             prepare(n, b, c, &mut errs);
+            if !authored_visual_plan(n, c)
+                && c.graphic.is_none()
+                && !n.channel.eq_ignore_ascii_case("gfx")
+                && n.tier != BeatTier::Quote
+                && !n.is_breather
+            {
+                errs.push("missing_director_plan".into());
+            }
             errs.extend(research::factual_issues(b, c, p, &graph));
             errs.extend(sound::check_sentence(n, c, &tl, b));
             if n.direction.sync.is_some() && tl.voice_path.is_empty() {
@@ -771,5 +818,61 @@ fn card_atom(n: &StoryNode, uri: &str) -> MediaAtom {
         start_ms: 0,
         end_ms: n.duration_ms(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod director_plan_tests {
+    use super::*;
+
+    #[test]
+    fn narration_copy_is_not_a_visual_plan() {
+        let n = StoryNode {
+            narration: "The market collapsed".into(),
+            visual_cue: "The market collapsed".into(),
+            ..Default::default()
+        };
+        let c = EvidenceContract {
+            beat: 1,
+            sentence: n.narration.clone(),
+            proposition: n.narration.clone(),
+            ..Default::default()
+        };
+        assert!(!authored_visual_plan(&n, &c));
+    }
+
+    #[test]
+    fn explicit_show_and_action_make_a_visual_plan() {
+        let mut n = StoryNode {
+            narration: "The market collapsed".into(),
+            visual_cue: "traders reacting on exchange floor".into(),
+            ..Default::default()
+        };
+        n.direction.must_show.push("traders".into());
+        let c = EvidenceContract {
+            beat: 1,
+            sentence: n.narration.clone(),
+            proposition: n.visual_cue.clone(),
+            ..Default::default()
+        };
+        assert!(authored_visual_plan(&n, &c));
+    }
+
+    #[test]
+    fn studio_brief_does_not_copy_narration_into_proposition() {
+        let bp = DirectorBlueprint {
+            project_name: "p".into(),
+            video_title: "t".into(),
+            nodes: vec![StoryNode {
+                id: 1,
+                narration: "An abstract claim".into(),
+                visual_cue: "An abstract claim".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let brief = StudioBrief::new(&bp, "id".into(), "documentary".into());
+        assert!(brief.beats[0].proposition.is_empty());
+        assert!(!authored_visual_plan(&bp.nodes[0], &brief.beats[0]));
     }
 }

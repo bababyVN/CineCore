@@ -235,9 +235,14 @@ pub(super) fn run(args: Options) -> Result<()> {
                 "--media-dir".into(),
                 h_media.to_string_lossy().to_string(),
                 "--max-videos".into(),
-                "3".into(),
+                // Retain a real comparison pool. One or two downloads let a
+                // lucky first result decide the cut and reproduce random
+                // stock. Six is the bounded default for each authored beat.
+                "6".into(),
                 "--max-photos".into(),
                 "0".into(),
+                "--no-cluster-beats".into(),
+                "--gap-fill".into(),
             ],
         )?;
     }

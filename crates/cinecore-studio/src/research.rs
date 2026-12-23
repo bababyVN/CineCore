@@ -557,6 +557,9 @@ pub(super) fn discovery(
             });
         };
         if missing.contains(&n.id) {
+            if c.is_none_or(|v| !super::authored_visual_plan(n, v)) {
+                constrained_beats.insert(n.id);
+            }
             if n.pinned_atom_id.is_none()
                 && !brief
                     .feedback
@@ -567,10 +570,12 @@ pub(super) fn discovery(
                 && n.required_source_id.is_none()
                 && n.required_scene_id.is_none()
             {
-                let cue = c
-                    .map(|v| v.proposition.clone())
-                    .unwrap_or_else(|| n.effective_cue());
-                if let Some(c) = c {
+                // A plain narration sentence is not a visual query. It often
+                // describes an abstract claim, causing unrelated stock to be
+                // selected. Require an authored proposition or explicit shot
+                // direction before scheduling any video search.
+                if let Some(c) = c.filter(|v| super::authored_visual_plan(n, v)) {
+                    let cue = c.proposition.clone();
                     for q in &c.queries {
                         add("video", q.clone())
                     }
@@ -580,19 +585,19 @@ pub(super) fn discovery(
                             format!("{context} {} {}", c.objects.join(" "), c.action),
                         );
                     }
-                }
-                let keywords = terms(&cue);
-                if !keywords.is_empty() {
-                    add("video", format!("{context} {keywords}"));
-                }
-                if let Some(line) = n.requested_line() {
-                    add("video", format!("{context} \"{line}\""));
-                }
-                if !cue.trim().is_empty() {
-                    add("video", format!("{context} {cue}"));
-                }
-                if !context.is_empty() && !keywords.is_empty() {
-                    add("video", format!("{context} archive footage"));
+                    let keywords = terms(&cue);
+                    if !keywords.is_empty() {
+                        add("video", format!("{context} {keywords}"));
+                    }
+                    if let Some(line) = n.requested_line() {
+                        add("video", format!("{context} \"{line}\""));
+                    }
+                    if !cue.trim().is_empty() {
+                        add("video", format!("{context} {cue}"));
+                    }
+                    if !context.is_empty() && !keywords.is_empty() {
+                        add("video", format!("{context} archive footage"));
+                    }
                 }
             } else {
                 constrained_beats.insert(n.id);

@@ -1,6 +1,6 @@
 use crate::firewall::tokenize_terms;
 use crate::EntityQuery;
-use cinecore_ir::{DirectorBlueprint, DirectorIntent, MediaMode, Mood, SolvedTimeline, StoryNode};
+use cinecore_ir::{DirectorBlueprint, DirectorIntent, MediaMode, Mood, SolvedTimeline, StoryNode, VisualStrategy};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
@@ -409,14 +409,31 @@ fn node_scope_phase_kind(node: &StoryNode) -> (String, String, String) {
         .required_phase
         .clone()
         .unwrap_or_else(|| if node.media_mode == MediaMode::Photo { "now".into() } else { "then".into() });
-    let desired_kind = if node.tier==cinecore_ir::BeatTier::Quote || node.direction.sync.is_some() || matches!(node.media_mode,MediaMode::Interview|MediaMode::Film){
-        "video".to_string()
-    } else if node.media_mode == MediaMode::Photo {
+    let desired_kind = if node.media_mode == MediaMode::Photo {
         "photo".to_string()
     } else {
-        "any".to_string()
+        // Moving footage is the default. Photos require an explicit Photo
+        // media mode so a weak search cannot silently become a slideshow.
+        "video".to_string()
     };
     (scope, phase, desired_kind)
+}
+
+/// Narration alone cannot identify a shot. Only hunt a beat after the agent
+/// supplies a picture proposition or explicit shot direction.
+fn has_authored_visual_plan(node: &StoryNode) -> bool {
+    (!node.visual_cue.trim().is_empty() && node.visual_cue.trim() != node.narration.trim())
+        || !node.search_queries.is_empty()
+        || node.explicit_evidence()
+        || !node.required_characters.is_empty()
+        || node.required_scope.is_some()
+        || node.required_phase.is_some()
+        || node.required_source_id.is_some()
+        || node.required_scene_id.is_some()
+        || node.pinned_atom_id.is_some()
+        || node.direction.role != cinecore_ir::ShotRole::Auto
+        || node.visual_strategy != VisualStrategy::Literal
+        || !node.visual_subtext.trim().is_empty()
 }
 
 fn looks_like_entity_phrase(q: &str) -> bool {
@@ -732,6 +749,9 @@ pub fn plan_queries_from_blueprint_with_history(
     let mut block_queries: HashMap<String, Vec<(usize, HashSet<String>)>> = HashMap::new();
 
     for node in ordered_nodes {
+        if !has_authored_visual_plan(node) {
+            continue;
+        }
         let mut bundle = build_query_bundle_for_node(node, tried);
         if bundle.query.is_empty() || !query_has_substance(&bundle.query) {
             continue;
@@ -838,6 +858,9 @@ pub fn plan_concept_packs_from_blueprint(
     let mut by_request=std::collections::HashMap::<String,usize>::new();
     let empty_tried = HashSet::new();
     for node in candidate_nodes {
+        if !has_authored_visual_plan(node) {
+            continue;
+        }
         let bundle=build_query_bundle_for_node(node,&empty_tried);
         if bundle.query.is_empty() && bundle.entity_query.is_empty(){continue;}
         let key=serde_json::json!([bundle.selection,bundle.scope,bundle.phase,bundle.desired_kind,
@@ -981,6 +1004,33 @@ mod tests {
         assert_eq!(packs.len(),2);
         assert_eq!(packs[0].beat_ids,[0,2]);
         assert_eq!(plan_queries_from_blueprint_with_history(&bp,None,0.085,9,&HashSet::new()).len(),2);
+    }
+
+    #[test]
+    fn narration_only_beat_never_becomes_a_search_query() {
+        let bp = DirectorBlueprint {
+            nodes: vec![StoryNode {
+                id: 1,
+                narration: "The economy entered a long recession".into(),
+                visual_cue: String::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(plan_queries_from_blueprint(&bp, None, 0.088, 10).is_empty());
+    }
+
+    #[test]
+    fn auto_picture_search_requests_video_by_default() {
+        let node = StoryNode {
+            id: 1,
+            narration: "Traders react".into(),
+            visual_cue: "stock exchange traders reacting".into(),
+            media_mode: MediaMode::Auto,
+            ..Default::default()
+        };
+        let bundle = build_query_bundle_for_node(&node, &HashSet::new());
+        assert_eq!(bundle.desired_kind, "video");
     }
 
     #[test]

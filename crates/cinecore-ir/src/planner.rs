@@ -4,6 +4,11 @@ use regex::Regex;
 use std::fs;
 use std::path::Path;
 
+// Editorial beat bounds. These cap automatic planning only. When a recorded
+// voice clock exists, its approved SRT boundaries remain authoritative.
+const MIN_AUTO_BEAT_MS: u64 = 300;
+const MAX_AUTO_BEAT_MS: u64 = 8_000;
+
 #[derive(Debug, Clone)]
 pub struct SrtCue {
     pub index: usize,
@@ -380,6 +385,92 @@ fn split_sentences(text: &str, max_chunks: usize) -> Vec<String> {
     vec![text.to_string()]
 }
 
+fn normalize_caption_spans(mut spans: Vec<(u64, u64, String)>, voice_path: &str) -> Result<Vec<(u64, u64, String)>> {
+    // Rolling captions often overlap by a few milliseconds. Keep the later
+    // cue's clock and trim the previous cue instead of shifting narration.
+    spans.sort_by_key(|(start, _, _)| *start);
+    let mut repaired = Vec::with_capacity(spans.len());
+    for (start, end, text) in spans {
+        if end <= start || text.trim().is_empty() {
+            continue;
+        }
+        if let Some((prev_start, prev_end, _)) = repaired.last().cloned() {
+            if start <= prev_start {
+                // Same-start rolling captions have no stable first beat.
+                // Keep newest cue rather than emitting a zero-length span.
+                repaired.pop();
+            } else if start < prev_end {
+                if let Some((_, end, _)) = repaired.last_mut() {
+                    *end = start;
+                }
+            }
+        }
+        if end > start {
+            repaired.push((start, end, text));
+        }
+    }
+    if repaired.is_empty() {
+        bail!("SRT contains no usable caption spans after overlap repair");
+    }
+
+    // Never invent boundaries against a real recording. The verified voice
+    // clock is handled later by prosody alignment.
+    if !voice_path.trim().is_empty() {
+        return Ok(repaired);
+    }
+
+    let mut out = Vec::with_capacity(repaired.len());
+    for (start, end, text) in repaired {
+        let duration = end.saturating_sub(start);
+        if duration > MAX_AUTO_BEAT_MS && !authored(&text) {
+            let pieces = ((duration + MAX_AUTO_BEAT_MS - 1) / MAX_AUTO_BEAT_MS) as usize;
+            let parts = split_sentences(&text, pieces.max(2));
+            let count = parts.len().max(1) as u64;
+            let step = duration / count;
+            for (i, part) in parts.into_iter().enumerate() {
+                let s = start + i as u64 * step;
+                let e = if i as u64 + 1 == count { end } else { start + (i as u64 + 1) * step };
+                if e > s {
+                    out.push((s, e, part));
+                }
+            }
+        } else {
+            out.push((start, end, text));
+        }
+    }
+
+    // Tiny caption fragments carry little editorial meaning. Merge them with
+    // the following cue when possible, otherwise with the preceding cue.
+    let mut merged: Vec<(u64, u64, String)> = Vec::with_capacity(out.len());
+    let mut i = 0;
+    while i < out.len() {
+        let span = &out[i];
+        if span.1.saturating_sub(span.0) < MIN_AUTO_BEAT_MS && i + 1 < out.len() {
+            let next = &out[i + 1];
+            let text = if span.2.trim().is_empty() {
+                next.2.clone()
+            } else if next.2.trim().is_empty() {
+                span.2.clone()
+            } else {
+                format!("{} {}", span.2, next.2)
+            };
+            merged.push((span.0, next.1, text));
+            i += 2;
+            continue;
+        }
+        merged.push(span.clone());
+        i += 1;
+    }
+    if merged.len() > 1 && merged.last().is_some_and(|x| x.1.saturating_sub(x.0) < MIN_AUTO_BEAT_MS) {
+        let last = merged.pop().unwrap();
+        let prev = merged.last_mut().unwrap();
+        prev.1 = last.1;
+        if !prev.2.is_empty() { prev.2.push(' '); }
+        prev.2.push_str(&last.2);
+    }
+    Ok(merged)
+}
+
 pub fn compile_blueprint_from_srt(
     project_name: &str,
     video_title: &str,
@@ -446,6 +537,8 @@ pub fn compile_blueprint_from_srt(
             raw_nodes.push((s_ms, e_ms, text));
         }
     }
+
+    raw_nodes = normalize_caption_spans(raw_nodes, voice_path)?;
 
     // Keep the authored recording gaps as a boundary hint before the picture
     // clock is normalized. They are never copied into the final timeline.
@@ -712,5 +805,55 @@ Hôm nay trong năm 2026 nhiều khu phức hợp vẫn bị phong tỏa.
         assert_eq!(bp.nodes.first().unwrap().section_number, Some(1));
         assert!(bp.nodes.iter().any(|n| n.section_number == Some(2)));
         assert!(bp.nodes.iter().skip(1).all(|n| !n.is_section_start));
+    }
+
+    #[test]
+    fn rolling_caption_overlap_is_removed_before_query_planning() {
+        let spans = normalize_caption_spans(
+            vec![
+                (0, 1_200, "first clause".into()),
+                (1_000, 2_000, "second clause".into()),
+            ],
+            "",
+        )
+        .unwrap();
+        assert_eq!(spans[0].1, 1_000);
+        assert_eq!(spans[1].0, 1_000);
+
+        let same_start = normalize_caption_spans(
+            vec![(0, 500, "old".into()), (0, 900, "new".into())],
+            "",
+        )
+        .unwrap();
+        assert_eq!(same_start.len(), 1);
+        assert_eq!(same_start[0].2, "new");
+    }
+
+    #[test]
+    fn automatic_beats_keep_eight_second_ceiling() {
+        let spans = normalize_caption_spans(
+            vec![(0, 20_000, "One. Two. Three. Four.".into())],
+            "",
+        )
+        .unwrap();
+        assert!(spans.iter().all(|(_, e, _)| *e <= 20_000));
+        assert!(spans.iter().all(|(s, e, _)| e - s <= MAX_AUTO_BEAT_MS));
+        assert!(spans.len() >= 3);
+    }
+
+    #[test]
+    fn tiny_caption_fragment_merges_into_following_picture_clock() {
+        let spans = normalize_caption_spans(
+            vec![
+                (0, 120, "A".into()),
+                (120, 1_000, "complete thought".into()),
+            ],
+            "",
+        )
+        .unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].0, 0);
+        assert_eq!(spans[0].1, 1_000);
+        assert!(spans[0].2.contains("A"));
     }
 }

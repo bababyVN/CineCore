@@ -313,7 +313,7 @@ pub struct ClaimBinding {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceContract {
     pub beat: usize,
@@ -557,7 +557,18 @@ impl StudioBrief {
             .map(|n| EvidenceContract {
                 beat: n.id,
                 sentence: n.narration.clone(),
-                proposition: n.effective_cue(),
+                // Do not prefill an unplanned picture with narration. The
+                // agent must author what the camera should show before hunt.
+                proposition: if (n.visual_cue.trim().is_empty()
+                    || n.visual_cue.trim() == n.narration.trim())
+                    && !n.explicit_evidence()
+                    && n.visual_strategy == cinecore_ir::VisualStrategy::Literal
+                    && n.visual_subtext.trim().is_empty()
+                {
+                    String::new()
+                } else {
+                    n.effective_cue()
+                },
                 objects: n.direction.must_show.clone(),
                 action: n
                     .direction
