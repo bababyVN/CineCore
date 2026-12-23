@@ -221,11 +221,7 @@ BƯỚC 4 — CÀI FFMPEG, NODE VÀ RUST
 - Kiểm tra `ffmpeg -version` và `ffprobe -version`. Nếu thiếu, dùng package manager chính thức của OS. Không tải binary không rõ nguồn.
 - Kiểm tra `node --version`. CineCore MCP cần Node.js 18+.
 - Kiểm tra `cargo --version` và `rustc --version`. Nếu thiếu Rust, cài rustup chính thức rồi mở lại shell.
-- Build binary:
-
-    rustup run stable-x86_64-pc-windows-gnu cargo build --release --locked --bin cinecore
-
-  Trên macOS/Linux dùng `cargo build --release --locked --bin cinecore`. Trên Windows dùng MSVC nếu `link.exe` có sẵn, nếu không mới dùng GNU toolchain.
+- Build binary bằng `python tools/install.py --build`. Trình cài dùng MSVC khi `link.exe` là linker Microsoft hợp lệ, rồi tự chuyển sang GNU + MinGW khi máy Windows thiếu MSVC. Trên macOS/Linux trình cài dùng Cargo mặc định.
 - Đọc trường `binary` trong `install-report.json` để đặt `<CINECORE_BIN>`, hoặc dùng wrapper `bin/cinecore.cmd` trên Windows. Không giả định binary luôn ở `target/release` vì máy thiếu MSVC có thể build bằng GNU.
 
 BƯỚC 5 — CACHE MODEL LOCAL CẦN THIẾT
