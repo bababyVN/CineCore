@@ -168,6 +168,8 @@ def test_duration_breadth_merges_search_angles_and_keeps_full_pool():
     assert {row["beat"] for row in result["results"]} == {0, 1}
     assert all(row["search_variants"] > 1 for row in result["results"])
     assert result["video"]["candidate_target"] == 500
+    assert result["video"]["candidate_target_unit"] == "distinct_landing_page_urls"
+    assert result["video"]["discovery_pool_complete"]
     assert result["video"]["discovery_pool_urls"] >= 500
     assert result["video"]["candidate_target_met"]
     assert result["video"]["review_candidates_per_job"] == 8
