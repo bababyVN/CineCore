@@ -51,3 +51,11 @@ At handoff, report actual web requests, distinct candidate origins, acquired vid
 
 - **Search result pool.** The federated hunter must retain multiple successful video clips per reviewed query. Never treat the first successful download as sufficient research. It decodes and samples every retained clip, rejects sources below a 540-pixel short side, and passes the surviving comparison pool to Studio evidence review.
 - **Comparison floor.** A non-locked video beat stays BLOCK until the observed ready pool contains three distinct video origins. A Hero or hook beat in XHigh/Max needs five. Multiple offsets from one URL do not satisfy the floor.
+
+## Any-input workprint path
+
+The director can start from an idea, TXT script, song, narration, film folder or a mixture. Use studio-guide to inventory the folder. Audio is aligned from measured words or an approved SRT. Films and images are indexed as candidate picture sources. An idea or script becomes a beat map before any shot is selected.
+
+For a frame-accurate review cut, write a small schema 1 reel plan. Each cut records at, asset, in_us, a SHA-256, local provenance and an editorial reason. Keep the approved audio as a separate master asset. Run studio-reel --plan P/reel.json --out-dir P/review-01 --mode medium --cache. Low is a fast proxy, Medium is the default ROI pass, and High is the 1080p visual review. The worker rejects changed assets, path escapes, source trims before the reviewed boundary, gaps, overlaps, wrong frame counts and audio that does not cover the picture.
+
+Review the rendered MP4 and decisions.json together. The agent may revise the plan and render again. This loop improves the workprint only. It never replaces the evidence, rights and release checks in studio-plan, studio-check and studio-export.

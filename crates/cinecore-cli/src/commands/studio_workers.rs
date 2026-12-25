@@ -13,6 +13,7 @@ const RESEARCH: &str = include_str!("../../../../workers/studio_research.py");
 const EXTRACTOR: &str = include_str!("../../../../workers/media_extractor.py");
 const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
 const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
+const REEL: &str = include_str!("../../../../workers/studio_reel.py");
 
 fn worker() -> Command {
     let mut cmd = Command::new(python_gpu_exe());
@@ -136,6 +137,33 @@ pub(super) struct MediaIndex {
     input: PathBuf,
     #[arg(long)]
     out: PathBuf,
+}
+
+/// Render a frame-accurate local workprint from an agent-authored reel plan.
+#[derive(clap::Args)]
+pub(super) struct Reel {
+    #[arg(long)]
+    plan: PathBuf,
+    #[arg(long)]
+    out_dir: PathBuf,
+    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    mode: String,
+    #[arg(long)]
+    cache: bool,
+}
+
+pub(super) fn reel(args: Reel) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--plan")
+        .arg(args.plan)
+        .arg("--out-dir")
+        .arg(args.out_dir)
+        .arg("--mode")
+        .arg(args.mode);
+    if args.cache {
+        cmd.arg("--cache");
+    }
+    finish(&mut cmd, REEL, false)
 }
 
 pub(super) fn media_index(args: MediaIndex) -> Result<()> {
