@@ -201,7 +201,7 @@ fn project_issues(b: &StudioBrief, bp: &DirectorBlueprint) -> Vec<String> {
 pub(crate) fn authored_visual_plan(n: &StoryNode, c: &EvidenceContract) -> bool {
     let proposition = c.proposition.trim();
     (!proposition.is_empty() && proposition != c.sentence.trim())
-        || n.visual_cue.trim() != n.narration.trim()
+        || (!n.visual_cue.trim().is_empty() && n.visual_cue.trim() != n.narration.trim())
         || !n.direction.must_show.is_empty()
         || n.direction.sync.is_some()
         || !n.search_queries.is_empty()

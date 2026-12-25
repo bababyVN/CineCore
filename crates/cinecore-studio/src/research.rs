@@ -570,10 +570,10 @@ pub(super) fn discovery(
                 && n.required_source_id.is_none()
                 && n.required_scene_id.is_none()
             {
-                // A plain narration sentence is not a visual query. It often
-                // describes an abstract claim, causing unrelated stock to be
-                // selected. Require an authored proposition or explicit shot
-                // direction before scheduling any video search.
+                // A plain narration sentence is not an approved shot plan. It
+                // can still seed bounded research leads for the agent. These
+                // leads remain constrained and cannot satisfy the evidence gate
+                // until the agent writes an observed proposition and trim.
                 if let Some(c) = c.filter(|v| super::authored_visual_plan(n, v)) {
                     let cue = c.proposition.clone();
                     for q in &c.queries {
@@ -598,9 +598,37 @@ pub(super) fn discovery(
                     if !context.is_empty() && !keywords.is_empty() {
                         add("video", format!("{context} archive footage"));
                     }
+                } else {
+                    let keywords = terms(&n.narration);
+                    if !keywords.is_empty() {
+                        constrained_beats.insert(n.id);
+                        add("video", format!("{keywords} visual research lead"));
+                        add("video", format!("{keywords} scene footage lead"));
+                    }
                 }
             } else {
                 constrained_beats.insert(n.id);
+            }
+            // Keep a bounded research handoff for a script-only project. This
+            // does not author a shot or clear the release gate. It gives the
+            // agent concrete leads to inspect and replace with a witnessed
+            // proposition before any trim can be selected.
+            if c.is_none_or(|v| !super::authored_visual_plan(n, v))
+                && n.pinned_atom_id.is_none()
+                && !brief
+                    .feedback
+                    .iter()
+                    .any(|f| f.beat == n.id && f.decision == Decision::Lock)
+                && c.is_none_or(|v| v.graphic.is_none())
+                && !n.channel.eq_ignore_ascii_case("gfx")
+                && n.required_source_id.is_none()
+                && n.required_scene_id.is_none()
+            {
+                let keywords = terms(&n.narration);
+                if !keywords.is_empty() {
+                    add("video", format!("{keywords} visual research lead"));
+                    add("video", format!("{keywords} scene footage lead"));
+                }
             }
             for fact in facts {
                 add("article", format!("{context} {}", fact.text));
