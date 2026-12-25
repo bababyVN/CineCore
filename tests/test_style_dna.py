@@ -1,6 +1,4 @@
-import json
 import subprocess
-import sys
 
 from workers.style_dna import extract_style_dna
 
@@ -18,6 +16,7 @@ def test_style_dna_counts_scene_events_instead_of_frames(tmp_path):
         check=True,
     )
     dna = extract_style_dna(clip)
-    assert len(dna["detected_cuts_ms"]) == 1
-    assert dna["cuts_per_min"] < 60
+    assert dna["detected_cuts_ms"] == [1000]
+    assert dna["cuts_per_min"] == 30
+    assert not dna["has_audio"] and dna["recommended_bgm_volume"] == 0
     assert dna["shot_p10_p50_p90_ms"] == [1000, 1000, 1000]

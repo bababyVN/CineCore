@@ -42,27 +42,30 @@ fn parse_srt_ts(ts: &str) -> Result<u64> {
 pub fn parse_srt(raw: &str) -> Result<Vec<SrtCue>> {
     let clean = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let tag_re = Regex::new(r"<[^>]+>").unwrap();
-    let ts_re = Regex::new(r"(\d{2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{2}:\d{2}:\d{2}[,\.]\d{1,3})").unwrap();
+    let ts_re = Regex::new(r"^([0-9]{2}:[0-5][0-9]:[0-5][0-9][,.][0-9]{1,3})\s*-->\s*([0-9]{2}:[0-5][0-9]:[0-5][0-9][,.][0-9]{1,3})(?:\s|$)").unwrap();
+    let separator = Regex::new(r"\n[ \t]*\n").unwrap();
 
     let mut cues = Vec::new();
-    for block in clean.split("\n\n") {
+    for (num, block) in separator.split(&clean).enumerate() {
         let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
         if lines.is_empty() {
             continue;
         }
-        let mut ts_line_idx = None;
-        for (i, line) in lines.iter().enumerate() {
-            if ts_re.is_match(line) {
-                ts_line_idx = Some(i);
-                break;
+        let Some(ti) = lines.iter().position(|line| line.contains("-->")) else {
+            if lines[0].parse::<usize>().is_ok() {
+                bail!("Missing SRT time range in block {}", num + 1);
             }
+            continue;
+        };
+        let caps = ts_re.captures(lines[ti])
+            .with_context(|| format!("Invalid SRT timestamp in block {}: {}", num + 1, lines[ti]))?;
+        if lines[ti + 1..].iter().any(|line| ts_re.is_match(line)) {
+            bail!("Missing blank line between cues in SRT block {}", num + 1);
         }
-        let Some(ti) = ts_line_idx else { continue };
-        let caps = ts_re.captures(lines[ti]).unwrap();
         let start_ms = parse_srt_ts(&caps[1])?;
         let end_ms = parse_srt_ts(&caps[2])?;
         if end_ms <= start_ms {
-            continue;
+            bail!("Non-positive SRT duration in block {}: {}", num + 1, lines[ti]);
         }
         let idx = if ti > 0 {
             lines[0].parse::<usize>().unwrap_or(cues.len() + 1)
@@ -707,6 +710,17 @@ pub fn compile_blueprint_from_srt(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn never_silently_truncate_an_edit_at_a_bad_subtitle() {
+        let first = "1\n00:00:00,000 --> 00:00:40,000\nOpening\n \n2\n";
+        for clock in ["00:40:000 --> 00:46,000", "00:00:40,000 --> 00:00:60,000",
+                      "00:00:40,000 --> 00:00:40,000", "missing"] {
+            assert!(parse_srt(&format!("{first}{clock}\nClosing")).is_err());
+        }
+        let cues = parse_srt(&format!("{first}00:00:40,000 --> 00:01:00,000\nClosing")).unwrap();
+        assert_eq!(cues[1].end_ms, 60_000);
+    }
 
     #[test]
     fn editorial_srt_directions_keep_beat_boundaries_and_never_become_narration() {
