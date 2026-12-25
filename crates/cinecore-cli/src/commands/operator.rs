@@ -171,10 +171,10 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "scope":"Fictional examples. Use only measured data and individually permitted recordings.",
             "voice":example["voice"],"music":example["music"][0],"effect":example["effects"][0],
             "steps":[
-                "Run audio-strategy --input SOURCE --out P/audio-strategy.json first. If the source is a video with a coherent premix, keep source_control as the baseline.",
+                "Run audio-strategy --input SOURCE --out P/audio-strategy.json first. For new work with no approved premix, choose production_mix. A supplied premix stays source_control_candidate until the project approves it.",
                 "Keep the approved identity, accent and pronunciation. Bind the voice source URI, rights, SHA-256 and measured duration. Align real word timings. For synthetic takes require authorization and checks for each sentence.",
-                "Set music_moods, sound_events or intentional silence on each beat. Use the original mix unchanged when marked premixed. Do not layer extra audio automatically.",
-                "Review phrase, downbeat, measured energy, headroom under speech, hard stops and SFX onset. Let a reaction breathe. Compare source_control, txt_independent and any hybrid audition before delivery. Check the returned sound.json before delivery."
+                "Set music_moods, sound_events or intentional silence on each beat. A production_mix must name voice, music, SFX and room-tone layers. Use an approved source mix unchanged only when marked source_control.",
+                "Review phrase, downbeat, measured energy, headroom under speech, hard stops and SFX onset. Let a reaction breathe. Compare production_mix, source_control, txt_independent and any hybrid audition before delivery. Check the returned sound.json before delivery."
             ]
         }),
         "delivery" => json!({
@@ -188,7 +188,7 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "scope":"A workprint is an agent-authored picture edit used for review. It never bypasses Studio evidence, rights or release gates.",
             "steps":[
                 "Build a plan JSON with schema 1, a fixed FPS and frame count. Each decision names one observed local asset, exact in_us, provenance, SHA-256 and a concise editorial reason.",
-                "Keep audio independent. Use the approved premix or a measured master asset with an explicit gain. Do not duplicate, estimate or clone a narrator.",
+                "Keep audio independent. Use production_mix for new work with named voice, music, SFX and room-tone assets. Use source_control only for an approved premix. Do not duplicate, estimate or clone a narrator.",
                 "Run studio-reel with low, medium or high. The worker validates local paths, digests, frame count, source boundaries and audio coverage, and writes decisions.json.",
                 "Review the rendered contact sheet and the audio against the word clock. Change the plan, render again and retain the audit record. A workprint remains REVIEW until the normal Studio plan and release checks pass."
             ],
