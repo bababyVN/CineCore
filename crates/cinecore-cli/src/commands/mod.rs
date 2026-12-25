@@ -181,6 +181,10 @@ enum Commands {
     MediaIndex(studio_workers::MediaIndex),
     /// Recommend a source-control or independent audio path from measured local media.
     AudioStrategy(studio_workers::AudioStrategy),
+    /// Mix approved voice, music, SFX and room tone with dialogue ducking and QC.
+    ProductionMix(studio_workers::ProductionMix),
+    /// Audit a master audio file for loudness-adjacent safety checks.
+    AudioAudit(studio_workers::AudioAudit),
     /// Render an agent-authored frame-accurate local workprint with an optional cached picture edit.
     StudioReel(studio_workers::Reel),
     /// Route a Studio report to Low, Medium, High, XHigh or Max by measured risk.
@@ -374,6 +378,8 @@ pub(crate) fn run() -> Result<()> {
         Commands::StudioIndex(args) => studio_workers::index(args),
         Commands::MediaIndex(args) => studio_workers::media_index(args),
         Commands::AudioStrategy(args) => studio_workers::audio_strategy(args),
+        Commands::ProductionMix(args) => studio_workers::production_mix(args),
+        Commands::AudioAudit(args) => studio_workers::audio_audit(args),
         Commands::StudioReel(args) => studio_workers::reel(args),
         Commands::StudioRoute(args) => studio_workers::route(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),

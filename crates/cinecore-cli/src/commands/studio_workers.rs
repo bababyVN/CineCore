@@ -15,6 +15,7 @@ const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
 const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
 const REEL: &str = include_str!("../../../../workers/studio_reel.py");
 const AUDIO_STRATEGY: &str = include_str!("../../../../workers/audio_strategy.py");
+const PRODUCTION_MIX: &str = include_str!("../../../../workers/production_mix.py");
 
 fn worker() -> Command {
     let mut cmd = Command::new(python_gpu_exe());
@@ -188,6 +189,36 @@ pub(super) fn audio_strategy(args: AudioStrategy) -> Result<()> {
     let mut cmd = worker();
     cmd.arg("--input").arg(args.input).arg("--out").arg(args.out);
     finish(&mut cmd, AUDIO_STRATEGY, false)
+}
+
+/// Render explicit voice, music, SFX and room-tone layers into a dialogue-first master.
+#[derive(clap::Args)]
+pub(super) struct ProductionMix {
+    #[arg(long)]
+    plan: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn production_mix(args: ProductionMix) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--plan").arg(args.plan).arg("--out").arg(args.out);
+    finish(&mut cmd, PRODUCTION_MIX, false)
+}
+
+/// Audit a rendered master for duration, peak, silence, finite samples and mono safety.
+#[derive(clap::Args)]
+pub(super) struct AudioAudit {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn audio_audit(args: AudioAudit) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--audit").arg(args.input).arg("--out").arg(args.out);
+    finish(&mut cmd, PRODUCTION_MIX, false)
 }
 
 /// Route a completed Studio report to the cheapest safe editorial modes.
