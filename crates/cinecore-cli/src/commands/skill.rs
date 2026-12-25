@@ -169,6 +169,7 @@ fn allowed(name: &str) -> bool {
             | "studio-acquire"
             | "studio-route"
             | "media-index"
+            | "audio-strategy"
             | "studio-reel"
             | "studio-init"
             | "studio-plan"

@@ -28,7 +28,7 @@ def run():
   r=subprocess.run([sys.executable,str(WORKER),"--plan",str(plan_path),"--out-dir",str(out),
                     "--mode","low"],text=True,capture_output=True,check=True)
   report=json.loads(r.stdout)
-  assert report["status"]=="WORKPRINT" and report["frames"]==24
+  assert report["status"]=="WORKPRINT" and report["frames"]==24 and report["sound_mode"]=="none"
   assert json.loads((out/"decisions.json").read_text())["review"]["cuts"]==1
   plan["assets"]["clip.mp4"]["picture_from_us"]=1_000_000
   plan_path.write_text(json.dumps(plan),encoding="utf-8")

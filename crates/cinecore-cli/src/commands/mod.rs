@@ -179,6 +179,8 @@ enum Commands {
     StudioIndex(studio_workers::Index),
     /// Build one local evidence index for video, audio and image assets.
     MediaIndex(studio_workers::MediaIndex),
+    /// Recommend a source-control or independent audio path from measured local media.
+    AudioStrategy(studio_workers::AudioStrategy),
     /// Render an agent-authored frame-accurate local workprint with an optional cached picture edit.
     StudioReel(studio_workers::Reel),
     /// Route a Studio report to Low, Medium, High, XHigh or Max by measured risk.
@@ -371,6 +373,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::Doctor => studio_workers::doctor(),
         Commands::StudioIndex(args) => studio_workers::index(args),
         Commands::MediaIndex(args) => studio_workers::media_index(args),
+        Commands::AudioStrategy(args) => studio_workers::audio_strategy(args),
         Commands::StudioReel(args) => studio_workers::reel(args),
         Commands::StudioRoute(args) => studio_workers::route(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),

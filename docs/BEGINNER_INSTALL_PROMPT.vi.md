@@ -13,7 +13,7 @@ MỤC TIÊU
    Nhánh mặc định là main. Thư mục mặc định là ~/CineCore trên macOS/Linux và $HOME\\CineCore trên Windows.
 3. Không xóa file người dùng. Nếu thư mục đã có thay đổi chưa commit, dừng trước bước cập nhật và báo đường dẫn.
 4. Cài môi trường Python riêng của project bằng tools/install.py. Không cài dependency vào Python hệ thống.
-5. Cài và kiểm tra binary CineCore, MCP server, FFmpeg và bộ SFX procedural.
+5. Cài và kiểm tra binary CineCore, MCP server, FFmpeg và bộ SFX procedural. Nếu video đầu vào đã có premix, giữ một bản `source_control` trước khi thay hoặc tách bất kỳ lớp âm thanh nào.
 6. Chạy project metadata mẫu qua studio-plan và studio-check.
 7. Ghi báo cáo cài đặt không chứa secret, token, cookie hay nội dung riêng tư.
 

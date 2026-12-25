@@ -109,6 +109,9 @@ def render(plan, out_dir, mode, cache=False):
     fps = integer(data["fps"], 12, 60, "fps")
     frames = integer(data["frames"], 1, fps * 14400, "frames")
     cuts, sound, assets = data["cuts"], data["sound"], data["assets"]
+    sound_mode = "none" if sound is None else sound.get("mode", "master")
+    require(sound_mode in {"none", "master", "source_control", "production_mix", "txt_independent", "hybrid"},
+            f"Invalid sound mode: {sound_mode}")
     require(1 <= len(cuts) <= 10000 and cuts[0]["at"] == 0 and 1 <= len(assets) <= 10000,
             "Start at frame 0 with at least one local asset")
     files = {name: source(root, name, entry) for name, entry in assets.items()}
@@ -189,7 +192,8 @@ def render(plan, out_dir, mode, cache=False):
         finally:
             listing.unlink(missing_ok=True)
         verify(movie, frames, fps, sound is not None)
-        status = {"status": "WORKPRINT", "mode": mode, "frames": frames, "fps": fps, "cuts": len(cuts),
+        status = {"status": "WORKPRINT", "mode": mode, "sound_mode": sound_mode,
+                  "frames": frames, "fps": fps, "cuts": len(cuts),
                   "reused": hits, "encoded_bytes": written, "movie_bytes": movie.stat().st_size,
                   "seconds": round(time.monotonic()-start, 3), "out_dir": str(out_dir.resolve())}
         (result/"decisions.json").write_text(json.dumps({"review": status, "plan": data},

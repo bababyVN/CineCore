@@ -14,6 +14,7 @@ const EXTRACTOR: &str = include_str!("../../../../workers/media_extractor.py");
 const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
 const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
 const REEL: &str = include_str!("../../../../workers/studio_reel.py");
+const AUDIO_STRATEGY: &str = include_str!("../../../../workers/audio_strategy.py");
 
 fn worker() -> Command {
     let mut cmd = Command::new(python_gpu_exe());
@@ -172,6 +173,21 @@ pub(super) fn media_index(args: MediaIndex) -> Result<()> {
         EXTRACTOR,
         false,
     )
+}
+
+/// Recommend source_control, txt_independent or an explicitly reviewed hybrid audio path.
+#[derive(clap::Args)]
+pub(super) struct AudioStrategy {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn audio_strategy(args: AudioStrategy) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--input").arg(args.input).arg("--out").arg(args.out);
+    finish(&mut cmd, AUDIO_STRATEGY, false)
 }
 
 /// Route a completed Studio report to the cheapest safe editorial modes.

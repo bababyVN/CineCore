@@ -171,9 +171,10 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "scope":"Fictional examples. Use only measured data and individually permitted recordings.",
             "voice":example["voice"],"music":example["music"][0],"effect":example["effects"][0],
             "steps":[
+                "Run audio-strategy --input SOURCE --out P/audio-strategy.json first. If the source is a video with a coherent premix, keep source_control as the baseline.",
                 "Keep the approved identity, accent and pronunciation. Bind the voice source URI, rights, SHA-256 and measured duration. Align real word timings. For synthetic takes require authorization and checks for each sentence.",
                 "Set music_moods, sound_events or intentional silence on each beat. Use the original mix unchanged when marked premixed. Do not layer extra audio automatically.",
-                "Review phrase, downbeat, measured energy, headroom under speech, hard stops and SFX onset. Let a reaction breathe. Check the returned sound.json before delivery."
+                "Review phrase, downbeat, measured energy, headroom under speech, hard stops and SFX onset. Let a reaction breathe. Compare source_control, txt_independent and any hybrid audition before delivery. Check the returned sound.json before delivery."
             ]
         }),
         "delivery" => json!({

@@ -17,7 +17,7 @@ const catalog = [
   spec("studio_route", "Route a completed Studio report to the cheapest safe editorial modes by measured beat risk.",
     { report: text, out: text, escalation_mode: { ...text, enum: ["high", "xhigh", "max"] },
       high_fraction: real(0, 1), low_fraction: real(0, 1) }, ["report"], false, false),
-  spec("studio_guide", "Return the machine-readable first-run workflow and, when project_dir is supplied, the project's next stage. CineCore is the local evidence/edit engine and the agent remains director.",
+  spec("studio_guide", "Return the machine-readable first-run workflow and, when project_dir is supplied, the project's next stage. CineCore is the local evidence/edit engine and the agent remains director. Preserve a coherent supplied premix as source_control before making txt_independent or hybrid audio.",
     { project_dir: text, topic: { ...text, enum: ["start", "search", "evidence", "sound", "delivery", "reel"] } }, [], true),
   spec("studio_start", "Start or resume a movie project without exposing CineCore internals. A new project needs genre and intent. An existing project only needs project_dir.",
     { ...project, genre: text, intent: text, mode: { ...text, enum: ["low", "medium", "high", "xhigh", "max"] }, title: text, srt: text, voice: text,
@@ -41,6 +41,8 @@ const catalog = [
     ["plan", "out"]),
   spec("media_index", "Production only. Index and deduplicate local videos, audio and images. Inventory is independent of timeline coverage.",
     { input: text, out: text }, ["input", "out"], false, true),
+  spec("audio_strategy", "Measure a local media file and route approved premix to source_control_candidate or new work to production_mix. Signal-level only, no voice or music invention.",
+    { input: text, out: text }, ["input", "out"], false, true),
   spec("studio_reel", "Production only. Render an agent-authored frame-accurate workprint with an optional safe picture cache. This is a review render, not a release gate.",
     { plan: text, out_dir: text, mode: { ...text, enum: ["low", "medium", "high"] }, cache: flag },
     ["plan", "out_dir"], false, true),
@@ -59,7 +61,7 @@ const catalog = [
 
 // Safe default for direct launches. Legacy tools stay opt-in via `all`.
 const mode = process.env.CINECORE_MCP_MODE || "studio";
-export const studioInstructions = "Start with cinecore_studio_guide(project_dir), then cinecore_studio_start. Work only on movie data. Never inspect or edit the engine. Read the ordered chapter map, page the unchanged schedule with next_query_offset, preserve rights and exact trim evidence. REVIEW and BLOCK close export. " + (mode === "plan"
+export const studioInstructions = "Start with cinecore_studio_guide(project_dir), then cinecore_studio_start. Work only on movie data. Never inspect or edit the engine. Read the ordered chapter map, page the unchanged schedule with next_query_offset, preserve rights and exact trim evidence. For new work build production_mix from voice, music, SFX and room tone. Treat a supplied premix as source_control_candidate until approved, then compare it with txt_independent and hybrid. REVIEW and BLOCK close export. " + (mode === "plan"
   ? "Offline planning only. Local catalog matches are metadata. Public search and media tools require a studio connection."
   : "Use cinecore_studio_discover with sweep for reviewed terms. Check actual requests and pending_requests. Resume incomplete web sweeps. Acquire cleared films and inspect exact trims. Never fill gaps with a slideshow.");
 if (!["plan", "studio", "all"].includes(mode)) throw new Error("Expected CINECORE_MCP_MODE=plan, studio or all");
