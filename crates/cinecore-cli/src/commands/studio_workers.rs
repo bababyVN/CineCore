@@ -16,6 +16,8 @@ const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
 const REEL: &str = include_str!("../../../../workers/studio_reel.py");
 const AUDIO_STRATEGY: &str = include_str!("../../../../workers/audio_strategy.py");
 const PRODUCTION_MIX: &str = include_str!("../../../../workers/production_mix.py");
+const SOUND_EDITORIAL: &str = include_str!("../../../../workers/sound_editorial.py");
+const SOUND_CRITIC: &str = include_str!("../../../../workers/sound_critic.py");
 
 fn worker() -> Command {
     let mut cmd = Command::new(python_gpu_exe());
@@ -219,6 +221,38 @@ pub(super) fn audio_audit(args: AudioAudit) -> Result<()> {
     let mut cmd = worker();
     cmd.arg("--audit").arg(args.input).arg("--out").arg(args.out);
     finish(&mut cmd, PRODUCTION_MIX, false)
+}
+
+/// Spot dialogue, score, ambience and action-locked SFX from a beat map.
+#[derive(clap::Args)]
+pub(super) struct SoundEditorial {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn sound_editorial(args: SoundEditorial) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--input").arg(args.input).arg("--out").arg(args.out);
+    finish(&mut cmd, SOUND_EDITORIAL, false)
+}
+
+/// Score a rendered master against the editorial spotting plan.
+#[derive(clap::Args)]
+pub(super) struct SoundCritic {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    plan: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn sound_critic(args: SoundCritic) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--input").arg(args.input).arg("--plan").arg(args.plan).arg("--out").arg(args.out);
+    finish(&mut cmd, SOUND_CRITIC, false)
 }
 
 /// Route a completed Studio report to the cheapest safe editorial modes.

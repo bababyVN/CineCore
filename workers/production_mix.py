@@ -9,7 +9,18 @@ import argparse, json, math, subprocess
 from pathlib import Path
 
 RATE = 48000
-ROLES = {"voice", "music", "sfx", "room_tone"}
+ROLES = {"voice", "music", "sfx", "room_tone", "diegetic"}
+
+def _resolve_path(raw, anchor):
+    p = Path(raw)
+    if p.is_absolute() and p.is_file():
+        return str(p)
+    anchor = Path(anchor).resolve()
+    for root in (Path.cwd(), anchor, *anchor.parents):
+        candidate = (root / p).resolve()
+        if candidate.is_file():
+            return str(candidate)
+    return str(p)
 
 def _run(cmd):
     return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -45,11 +56,46 @@ def _validate(data):
         if not isinstance(start, (int, float)) or not 0 <= start < duration:
             raise ValueError("start_s outside timeline")
         layer["start_s"] = float(start)
+        end = layer.get("end_s", duration)
+        if not isinstance(end, (int, float)) or not start < float(end) <= duration + 0.02:
+            raise ValueError("end_s outside timeline")
+        layer["end_s"] = min(float(end), duration)
         layer["gain_db"] = _safe_gain(layer.get("gain_db", 0))
         layer["loop"] = bool(layer.get("loop", layer["role"] == "room_tone"))
     if not any(x["role"] == "voice" for x in layers):
         raise ValueError("at least one voice layer is required")
     return float(duration), layers
+
+def _editorial_to_layers(data, anchor=Path.cwd()):
+    """Expand a four-stem spotting plan and apply intentional bed drop windows."""
+    duration = float(data["duration_s"])
+    windows = [(float(w["start_s"]), float(w["end_s"]), w.get("scope", "music_and_sfx"))
+               for w in data.get("silence_windows", [])]
+    layers = []
+    for role, cues in data.get("stems", {}).items():
+        for cue in cues:
+            start, end = float(cue["start_s"]), float(cue.get("end_s", duration))
+            spans = [(start, end)]
+            if role not in ("voice", "room_tone"):
+                for wa, wb, scope in windows:
+                    if scope not in ("all_beds", "music_and_sfx") and role != scope:
+                        continue
+                    next_spans = []
+                    for a, b in spans:
+                        if wb <= a or wa >= b:
+                            next_spans.append((a, b))
+                            continue
+                        if a < wa:
+                            next_spans.append((a, wa))
+                        if wb < b:
+                            next_spans.append((wb, b))
+                    spans = next_spans
+            for a, b in spans:
+                if b - a > 0.01:
+                    layers.append({"path": _resolve_path(cue["path"], anchor), "role": role, "start_s": a, "end_s": b,
+                                   "gain_db": cue.get("gain_db", 0), "loop": role == "room_tone",
+                                   "fade_in_s": cue.get("fade_in_s", 0), "fade_out_s": cue.get("fade_out_s", 0)})
+    return {"schema": 1, "duration_s": duration, "layers": layers}
 
 def mix(data, out: Path):
     duration, layers = _validate(data)
@@ -60,13 +106,20 @@ def mix(data, out: Path):
         if layer["loop"]:
             inputs += ["-stream_loop", "-1"]
         inputs += ["-i", path]
-        trim = f"atrim=duration={duration:.6f},asetpts=PTS-STARTPTS"
+        clip_duration = max(0.01, float(layer.get("end_s", duration)) - float(layer["start_s"]))
+        trim = f"atrim=duration={clip_duration:.6f},asetpts=PTS-STARTPTS"
         delay = max(0, round(layer["start_s"] * RATE))
         chain = f"aresample={RATE},aformat=sample_fmts=fltp:sample_rates={RATE}:channel_layouts=stereo,{trim}"
         if delay:
             chain += f",adelay={delay}|{delay}"
         if layer["gain_db"]:
             chain += f",volume={layer['gain_db']:.3f}dB"
+        fade_in = float(layer.get("fade_in_s", 0) or 0)
+        fade_out = float(layer.get("fade_out_s", 0) or 0)
+        if fade_in > 0:
+            chain += f",afade=t=in:st=0:d={min(fade_in, clip_duration / 2):.3f}"
+        if fade_out > 0:
+            chain += f",afade=t=out:st={max(0, clip_duration - fade_out):.3f}:d={min(fade_out, clip_duration / 2):.3f}"
         label = f"l{i}"
         filters.append(f"[{i}:a]{chain}[{label}]")
         buses[layer["role"]].append(f"[{label}]")
@@ -77,11 +130,14 @@ def mix(data, out: Path):
             filters.append("".join(refs) + f"amix=inputs={len(refs)}:duration=longest:normalize=0,aresample={RATE}[{label}]")
             bus_labels[role] = label
     voice = bus_labels["voice"]
-    bed_roles = [r for r in ("music", "sfx", "room_tone") if r in bus_labels]
+    bed_roles = [r for r in ("music", "sfx", "room_tone", "diegetic") if r in bus_labels]
     if bed_roles:
         refs = "".join(f"[{r}]" for r in bed_roles)
         filters.append(refs + f"amix=inputs={len(bed_roles)}:duration=longest:normalize=0[bed]")
-        filters.append(f"[bed][{voice}]sidechaincompress=threshold=0.035:ratio=6:attack=20:release=280:makeup=1[ducked]")
+        filters.append("[bed]asplit=3[bl][bm][bh];[bl]lowpass=f=300[low];"
+                       "[bm]highpass=f=300,lowpass=f=3000[mid];[bh]highpass=f=3000[high];"
+                       f"[mid][{voice}]sidechaincompress=threshold=0.025:ratio=5:attack=15:release=180:makeup=1[midduck];"
+                       "[low][midduck][high]amix=inputs=3:normalize=0[ducked]")
         filters.append(f"[{voice}][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.97,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=summary[mix]")
     else:
         filters.append(f"[{voice}]alimiter=limit=0.97,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=summary[mix]")
@@ -131,7 +187,13 @@ def main():
     else:
         if not args.plan:
             ap.error("--plan or --audit is required")
-        result = mix(json.loads(args.plan.read_text("utf-8-sig")), args.out)
+        data = json.loads(args.plan.read_text("utf-8-sig"))
+        if "stems" in data:
+            data = _editorial_to_layers(data, args.plan.parent)
+        else:
+            for layer in data.get("layers", []):
+                layer["path"] = _resolve_path(layer.get("path", ""), args.plan.parent)
+        result = mix(data, args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.audit:
         args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf8")

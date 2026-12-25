@@ -185,6 +185,10 @@ enum Commands {
     ProductionMix(studio_workers::ProductionMix),
     /// Audit a master audio file for loudness-adjacent safety checks.
     AudioAudit(studio_workers::AudioAudit),
+    /// Build an editorial sound spotting plan with intentional drops and action-locked SFX.
+    SoundEditorial(studio_workers::SoundEditorial),
+    /// Score a rendered soundtrack against its editorial sound plan.
+    SoundCritic(studio_workers::SoundCritic),
     /// Render an agent-authored frame-accurate local workprint with an optional cached picture edit.
     StudioReel(studio_workers::Reel),
     /// Route a Studio report to Low, Medium, High, XHigh or Max by measured risk.
@@ -380,6 +384,8 @@ pub(crate) fn run() -> Result<()> {
         Commands::AudioStrategy(args) => studio_workers::audio_strategy(args),
         Commands::ProductionMix(args) => studio_workers::production_mix(args),
         Commands::AudioAudit(args) => studio_workers::audio_audit(args),
+        Commands::SoundEditorial(args) => studio_workers::sound_editorial(args),
+        Commands::SoundCritic(args) => studio_workers::sound_critic(args),
         Commands::StudioReel(args) => studio_workers::reel(args),
         Commands::StudioRoute(args) => studio_workers::route(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),
