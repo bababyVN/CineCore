@@ -49,7 +49,8 @@ def source(root, name, record):
             f"Missing provenance or permission for a local review: {name}")
     require(record["sha256"] == digest(p), f"Changed asset: {name}")
     streams = probe(p)
-    return p, {k["codec_type"] for k in streams}
+    durations = [float(s["duration"]) for s in streams if s.get("duration")]
+    return p, {k["codec_type"] for k in streams}, (max(durations) if durations else None)
 
 
 def verify(p, frames, fps, audio):
@@ -125,6 +126,10 @@ def render(plan, out_dir, mode, cache=False):
         if "until_us" in c:
             integer(c["until_us"], c["in_us"]+math.ceil(n*1e6/fps), 86400_000000,
                     f"trim limit at frame {c['at']}")
+        duration = files[a][2]
+        if duration is not None and not still:
+            require(c["in_us"] + math.ceil(n*1e6/fps) <= round(duration*1e6) + 2_000,
+                    f"Source ends before cut at frame {c['at']}")
         integer(c.get("inset", 100), 1, 100, "inset")
         for key in ["fade_in", "fade_out"]:
             integer(c.get(key, 0), 0, n, key)
@@ -133,7 +138,7 @@ def render(plan, out_dir, mode, cache=False):
         integer(c.get("overlay_fade_out",0), 0, n if "overlay" in c else 0, "overlay_fade_out")
         sizes.append(n)
     if sound is not None:
-        master, kinds = files[sound["asset"]]
+        master, kinds, _ = files[sound["asset"]]
         require("audio" in kinds, "Missing audio stream")
         integer(sound["in_us"], 0, 86400_000000, "audio in_us")
         gain = sound.get("gain_db", 0)
