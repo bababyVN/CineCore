@@ -131,7 +131,7 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 ## Stable release push verification 28/12/2026
 - Release commit: `a11c4e777d79d3642961ead6757f5e933ad462a3` (`Release CineCore v0.10.0 stable factory workflow`).
 - Pushed the release commit to `origin/main`, `origin/upgrade/edit-room` and annotated tag `v0.10.0`.
-- A follow-up handoff-only commit `dd03f5ac148ee99179dbb92a4ebe14ca71799385` was then pushed to both branches. The tag remains pinned to the release commit.
-- Remote verification: both branches resolve to `dd03f5ac148ee99179dbb92a4ebe14ca71799385`; `v0.10.0^{}` resolves to `a11c4e777d79d3642961ead6757f5e933ad462a3`.
+- Two follow-up handoff-only commits `dd03f5ac148ee99179dbb92a4ebe14ca71799385` and `784f766` were then pushed to both branches. The tag remains pinned to the release commit.
+- Remote verification: both branches resolve to `784f766`; `v0.10.0^{}` resolves to `a11c4e777d79d3642961ead6757f5e933ad462a3`.
 - Final checks before release push: `python -m pytest -q` → **106 passed**; Node syntax checks pass; GNU Rust check and release build pass; CLI reference check verified 108 commands; Studio and skill contract checks pass; `cinecore 0.10.0`.
 - Push verified at 2026-12-28 10:50:00 UTC.
