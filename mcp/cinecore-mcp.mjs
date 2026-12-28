@@ -76,8 +76,14 @@ function runProcess(bin, args) {
   });
 }
 
-function runCinecore(args) {
-  return runProcess(resolveCinecoreBin(), args);
+async function runCinecore(args) {
+  const primary = await runProcess(resolveCinecoreBin(), args);
+  if (args[0] !== "reference-compare" || primary.code === 0) return primary;
+  // Keep the zero-token audit usable on portable installs whose Rust binary
+  // predates this command. A rebuilt CLI remains the preferred path.
+  if (!/unrecognized subcommand|unknown subcommand|spawn error/i.test(primary.stderr || "")) return primary;
+  const worker = path.join(REPO_ROOT, "workers", "reference_style_compare.py");
+  return runProcess(resolvePythonBin(), [worker, ...args.slice(1)]);
 }
 
 function writeTempJson(prefix, obj) {
@@ -341,6 +347,20 @@ const TOOLS = [
         out_json: { type: "string" },
       },
       required: ["video", "out_json"],
+    },
+  },
+  {
+    name: "cinecore_reference_compare",
+    description: "Compare a rendered candidate with a reference Style DNA report and return prioritized local edit recommendations (0 AI tokens).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reference: { type: "string" },
+        candidate: { type: "string" },
+        out_json: { type: "string" },
+        mode: { type: "string", enum: ["low", "medium", "high"] },
+      },
+      required: ["reference", "candidate", "out_json"],
     },
   },
   {
@@ -724,6 +744,12 @@ async function handleToolCall(name, args) {
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
     }
 
+    if (name === "cinecore_reference_compare") {
+      const cliArgs = ["reference-compare", "--reference", String(args.reference), "--candidate", String(args.candidate), "--out", String(args.out_json), "--mode", String(args.mode || "medium")];
+      const res = await runCinecore(cliArgs);
+      return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
+    }
+
     if (name === "cinecore_seed_faces") {
       const cliArgs = ["seed-faces", "--out-dir", String(args.out_dir || "reference_faces"), "--max-photos", String(args.max_photos ?? 3)];
       if (args.entity) cliArgs.push("--entity", String(args.entity));
@@ -829,14 +855,15 @@ rl.on("line", async (line) => {
         result: {
           protocolVersion: params?.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "cinecore-mcp", version: "0.9.1" },
+          serverInfo: { name: "cinecore-mcp", version: "0.10.0" },
           instructions: studioInstructions,
         },
       });
     } else if (method === "ping") {
       send({ jsonrpc: "2.0", id, result: {} });
     } else if (method === "tools/list") {
-      send({ jsonrpc: "2.0", id, result: { tools: legacyEnabled ? [...studioTools, ...TOOLS] : studioTools } });
+      const legacyTools = TOOLS.filter((tool) => !studioTools.some((studioTool) => studioTool.name === tool.name));
+      send({ jsonrpc: "2.0", id, result: { tools: legacyEnabled ? [...studioTools, ...legacyTools] : studioTools } });
     } else if (method === "tools/call") {
       const result = await handleToolCall(params?.name, params?.arguments || {});
       send({ jsonrpc: "2.0", id, result });

@@ -1,4 +1,4 @@
-# CineCore v0.9.1
+# CineCore v0.10.0
 
 <p align="center">
   <strong>Source-grounded video production for AI agents.</strong><br>
@@ -15,6 +15,8 @@
 <p align="center">
   <a href="README.vi.md">Tiếng Việt</a> ·
   <a href="https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18">Showcase release</a> ·
+  <a href="docs/START_HERE.md">Start here for beginners</a> ·
+  <a href="docs/RELEASE_0.10.0.md">v0.10.0 release notes</a> ·
   <a href="docs/STUDIO.md">Studio contract</a> ·
   <a href="docs/PRODUCTION_MODES.md">Production modes</a>
 </p>
@@ -120,6 +122,10 @@ These are planning budgets, not provider invoices. Local indexing, ASR, frame in
 
 ## Quick start
 
+If you are new to video production, start with [Start here](docs/START_HERE.md).
+You can give the agent only a script. It will discuss the intent, ask before public source
+search, build a grounded plan and iterate on a workprint without requiring a footage library.
+
 ### Requirements
 
 - Python 3.11 or newer
@@ -143,7 +149,7 @@ Copy this prompt into an AI agent with local command access. It installs the ful
 <summary>Show the complete prompt</summary>
 
 ```text
-You are the CineCore Bootstrap Operator. Install and verify CineCore 0.9.1 from start to finish so an agent can research sources, understand footage, edit video and produce an editable draft. Use the defaults below and stop only for administrator privileges, a click-through license or a decision that cannot be inferred safely.
+You are the CineCore Bootstrap Operator. Install and verify CineCore 0.10.0 from start to finish so an agent can research sources, understand footage, edit video and produce an editable draft. Use the defaults below and stop only for administrator privileges, a click-through license or a decision that cannot be inferred safely.
 
 GOALS
 - Install the official repository, isolated Python environment, Rust binary, Node MCP, FFmpeg, procedural SFX and all CineCore Python extras.
@@ -223,7 +229,7 @@ python tools/install.py --build
 ```
 
 For a fresh AI agent, install the standalone Studio operator skill. It bundles
-the 0.9.1 executable and tells the agent to work only in a movie project
+the 0.10.0 executable and tells the agent to work only in a movie project
 folder. The agent does not need to read this repository or modify CineCore
 code.
 

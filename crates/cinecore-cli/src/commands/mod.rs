@@ -89,6 +89,7 @@ mod export;
 mod export_capcut;
 mod export_xml;
 mod extract_style_dna;
+mod reference_compare;
 mod extract_web;
 mod gfx;
 mod global_search;
@@ -181,14 +182,26 @@ enum Commands {
     MediaIndex(studio_workers::MediaIndex),
     /// Recommend a source-control or independent audio path from measured local media.
     AudioStrategy(studio_workers::AudioStrategy),
+    /// Create a compact route manifest for an idea, script, song, footage file or folder.
+    FactoryIntake(studio_workers::FactoryIntake),
     /// Mix approved voice, music, SFX and room tone with dialogue ducking and QC.
     ProductionMix(studio_workers::ProductionMix),
+    /// Render a phrase-based score from reviewed local samples.
+    CinematicScore(studio_workers::CinematicScore),
     /// Audit a master audio file for loudness-adjacent safety checks.
     AudioAudit(studio_workers::AudioAudit),
     /// Build an editorial sound spotting plan with intentional drops and action-locked SFX.
     SoundEditorial(studio_workers::SoundEditorial),
     /// Score a rendered soundtrack against its editorial sound plan.
     SoundCritic(studio_workers::SoundCritic),
+    /// Bind selected reel trims to local production sound candidates.
+    SoundReelBridge(studio_workers::SoundReelBridge),
+    /// Export compact audio clips and a multimodal review prompt for an agent that can listen.
+    AudioReviewPacket(studio_workers::AudioReviewPacket),
+    /// Validate voice timing and timed text/GFX constraints before rendering.
+    CreativeLayers(studio_workers::CreativeLayers),
+    /// Run bounded render, critic and safe audio-policy patches until the mix passes.
+    QualityLoop(studio_workers::QualityLoop),
     /// Render an agent-authored frame-accurate local workprint with an optional cached picture edit.
     StudioReel(studio_workers::Reel),
     /// Route a Studio report to Low, Medium, High, XHigh or Max by measured risk.
@@ -353,6 +366,8 @@ enum Commands {
     SeedFaces(seed_faces::Options),
     /// Extract Style DNA (pacing curves, shot ratios, warmth look) from a reference video (0 AI tokens)
     ExtractStyleDna(extract_style_dna::Options),
+    /// Compare a candidate workprint with a local reference Style DNA report (0 AI tokens).
+    ReferenceCompare(reference_compare::Options),
     /// Export SolvedTimeline as FCP7 XML (DaVinci Resolve / Premiere Pro) + OpenTimelineIO (.otio)
     ExportXml(export_xml::Options),
     /// Run 2-pass Writer -> Harsh Editor script polish (No See-Say subtext + breather hooks)
@@ -382,10 +397,16 @@ pub(crate) fn run() -> Result<()> {
         Commands::StudioIndex(args) => studio_workers::index(args),
         Commands::MediaIndex(args) => studio_workers::media_index(args),
         Commands::AudioStrategy(args) => studio_workers::audio_strategy(args),
+        Commands::FactoryIntake(args) => studio_workers::factory_intake(args),
         Commands::ProductionMix(args) => studio_workers::production_mix(args),
+        Commands::CinematicScore(args) => studio_workers::cinematic_score(args),
         Commands::AudioAudit(args) => studio_workers::audio_audit(args),
         Commands::SoundEditorial(args) => studio_workers::sound_editorial(args),
         Commands::SoundCritic(args) => studio_workers::sound_critic(args),
+        Commands::SoundReelBridge(args) => studio_workers::sound_reel_bridge(args),
+        Commands::QualityLoop(args) => studio_workers::quality_loop(args),
+        Commands::AudioReviewPacket(args) => studio_workers::audio_review_packet(args),
+        Commands::CreativeLayers(args) => studio_workers::creative_layers(args),
         Commands::StudioReel(args) => studio_workers::reel(args),
         Commands::StudioRoute(args) => studio_workers::route(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),
@@ -468,6 +489,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::ExtractWeb(args) => extract_web::run(args),
         Commands::SeedFaces(args) => seed_faces::run(args),
         Commands::ExtractStyleDna(args) => extract_style_dna::run(args),
+        Commands::ReferenceCompare(args) => reference_compare::run(args),
         Commands::ExportXml(args) => export_xml::run(args),
         Commands::PolishScript(args) => polish_script::run(args),
         Commands::HookTournament(args) => hook_tournament::run(args),

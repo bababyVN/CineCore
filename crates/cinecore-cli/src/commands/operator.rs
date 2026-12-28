@@ -188,6 +188,7 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "scope":"A workprint is an agent-authored picture edit used for review. It never bypasses Studio evidence, rights or release gates.",
             "steps":[
                 "Build a plan JSON with schema 1, a fixed FPS and frame count. Each decision names one observed local asset, exact in_us, provenance, SHA-256 and a concise editorial reason.",
+                "Before studio-reel, run creative-layers on the voice clock and text/GFX event plan. Require PASS for voice timing, word events, safe area, contrast and motion reason.",
                 "Keep audio independent. Use production_mix for new work with named voice, music, SFX and room-tone assets. Use source_control only for an approved premix. Do not duplicate, estimate or clone a narrator.",
                 "Run studio-reel with low, medium or high. The worker validates local paths, digests, frame count, source boundaries and audio coverage, and writes decisions.json.",
                 "Review the rendered contact sheet and the audio against the word clock. Change the plan, render again and retain the audit record. A workprint remains REVIEW until the normal Studio plan and release checks pass."

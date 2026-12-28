@@ -26,6 +26,11 @@ Dùng cho sản xuất hàng loạt. CineCore dùng chỉ mục cục bộ, truy
 
 ## Pass timing cảm xúc
 
+`quality-loop` dùng cùng mode resource với agent. Low cho phép một vòng sửa,
+Medium tối đa ba vòng, High tối đa sáu vòng. Mỗi vòng chỉ gửi lại báo cáo đo
+được và policy JSON, không gửi lại toàn bộ footage hay transcript. Nếu chưa đạt
+hoặc thiếu asset, kết quả vẫn là `REVIEW`.
+
 Sau khi chọn cảnh, CineCore chạy pass timing cục bộ. Pass chỉ dùng `post_pause_ms` khi lời đã có word clock hợp lệ và còn khoảng im lặng đo được ở cuối câu. Các beat có action sync, quote, bằng chứng, nguồn bắt buộc, cause/effect hoặc graphic được khóa. J-cut mới chỉ được ghi nhận từ nguồn đã có cửa sổ âm thanh được duyệt, không tự đoán từ nội dung chữ.
 
 ## Chọn model
@@ -53,6 +58,15 @@ Video so sánh đi kèm dùng một ca Lines of Power đã khóa một plate đ�
  để tách phần ngân sách nghiên cứu khỏi phần tác giả hình ảnh. Khi dự án có
  nhiều ứng viên đã được kiểm tra, Medium và High giữ lại nhiều phương án hơn
  để agent xem xét.
+
+## Audio-capable review
+
+Âm thanh có thể mang diễn xuất, phản ứng và ý nghĩa mà chỉ số không thấy. High,
+XHigh và Max nên tạo `audio-review-packet` rồi đưa các đoạn WAV ngắn cho model
+frontier có khả năng nghe. Model phải trả timestamp cho voice thừa, câu bị che,
+nhạc lặp, click/pop, khoảng lặng sai và tiếng cảnh bị bỏ phí. Model không có
+đầu vào audio chỉ được dùng như critic proxy. Không gửi toàn bộ media nếu các
+đoạn đã chọn đủ để quyết định.
 
 ## Ngân sách độ rộng nguồn
 

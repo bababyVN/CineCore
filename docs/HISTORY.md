@@ -2,7 +2,8 @@
 
 | Version | Legacy Tag / Milestone | Summary |
 | :--- | :--- | :--- |
-| v0.9.1 | Current | Adaptive ROI routing, bounded XHigh/Max review modes, shared local media indexing, measured audio fixes and stronger release contracts |
+| v0.10.0 | Current | Creative factory intake, production sound routing, quality-loop repair, optional editorial text, portable MCP and beginner-first workflow |
+| v0.9.1 | Previous | Adaptive ROI routing, bounded XHigh/Max review modes, shared local media indexing, measured audio fixes and stronger release contracts |
 | v0.9.0 | Previous | Metadata-first Studio contracts, grounded source selection, causal citations, measured sound, offline catalogs, portable install and plan-only MCP |
 | **`v0.1.0-proto`** | `v2.0.0` | Initial prototype pipeline baseline |
 | **`v0.2.0-proto`** | `v3.0.0` | Multi-provider discovery & CapCut export prototype |

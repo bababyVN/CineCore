@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cinecore-workers"
-version = "0.9.1"
+version = "0.10.0"
 description = "Dependency groups for the local CineCore worker scripts"
 requires-python = ">=3.11"
 dependencies = [
@@ -37,7 +37,7 @@ crawler = [
 audio-pro = ["librosa>=0.10.2", "soundfile>=0.12"]
 scale = ["duckdb>=1.1", "lancedb>=0.14"]
 stems = ["demucs>=4.0"]
-review = ["mcp>=1.10,<2", "ollama>=0.6,<1"]
+review = ["mcp>=1.10,<3", "ollama>=0.6,<1"]
 all = ["cinecore-workers[vision-gpu,crawler,audio-pro,review,scale,stems]"]
 test = ["pytest>=8", "ruff>=0.9"]
 

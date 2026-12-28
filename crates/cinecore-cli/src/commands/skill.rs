@@ -170,6 +170,17 @@ fn allowed(name: &str) -> bool {
             | "studio-route"
             | "media-index"
             | "audio-strategy"
+            | "factory-intake"
+            | "production-mix"
+            | "cinematic-score"
+            | "audio-audit"
+            | "sound-editorial"
+            | "sound-critic"
+            | "sound-reel-bridge"
+            | "audio-review-packet"
+            | "creative-layers"
+            | "quality-loop"
+            | "reference-compare"
             | "studio-reel"
             | "studio-init"
             | "studio-plan"
@@ -245,6 +256,15 @@ fn guard(name: &str, args: &clap::ArgMatches, root: &Path) -> Result<()> {
         "report",
         "resume",
         "solved",
+        "word_clock",
+        "audition",
+        "sample_dir",
+        "manifest",
+        "bed",
+        "mix_report",
+        "reference",
+        "candidate",
+        "out_json",
     ] {
         if let Ok(Some(path)) = args.try_get_one::<PathBuf>(field) {
             check_path(path, root, workspace.as_deref())?;
@@ -269,6 +289,8 @@ fn guard(name: &str, args: &clap::ArgMatches, root: &Path) -> Result<()> {
                 ensure!(match (name,field) {
                     (_,"catalog")=>matches!(ext.as_str(),"sqlite"|"sqlite3"|"db"),
                     ("inspect-clip",_)=>matches!(ext.as_str(),"jpg"|"jpeg"|"png"),
+                    ("production-mix",_)|("cinematic-score",_)|("quality-loop",_)=>ext=="wav",
+                    ("audio-review-packet",_)=>ext.is_empty(),
                     _=>ext=="json",
                 },"Use a project data file of the expected type (JSON, SQLite or inspection image).");
             }

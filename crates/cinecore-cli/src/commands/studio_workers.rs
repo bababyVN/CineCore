@@ -15,9 +15,15 @@ const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
 const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
 const REEL: &str = include_str!("../../../../workers/studio_reel.py");
 const AUDIO_STRATEGY: &str = include_str!("../../../../workers/audio_strategy.py");
+const FACTORY_INTAKE: &str = include_str!("../../../../workers/factory_intake.py");
 const PRODUCTION_MIX: &str = include_str!("../../../../workers/production_mix.py");
 const SOUND_EDITORIAL: &str = include_str!("../../../../workers/sound_editorial.py");
 const SOUND_CRITIC: &str = include_str!("../../../../workers/sound_critic.py");
+const SOUND_REEL_BRIDGE: &str = include_str!("../../../../workers/sound_reel_bridge.py");
+const CINEMATIC_SCORE: &str = include_str!("../../../../workers/cinematic_score.py");
+const QUALITY_LOOP: &str = include_str!("../../../../workers/quality_loop.py");
+const AUDIO_REVIEW_PACKET: &str = include_str!("../../../../workers/audio_review_packet.py");
+const CREATIVE_LAYERS: &str = include_str!("../../../../workers/creative_layers.py");
 
 fn worker() -> Command {
     let mut cmd = Command::new(python_gpu_exe());
@@ -69,6 +75,28 @@ fn finish(cmd: &mut Command, source: &'static str, with_imports: bool) -> Result
     let status = child.wait()?;
     sent.context("Could not start the embedded Studio worker. Check the Python interpreter.")?;
     ensure!(status.success(), "Studio worker exited with {status}");
+    Ok(())
+}
+
+fn finish_quality(cmd: &mut Command) -> Result<()> {
+    let mut child = cmd.stdin(Stdio::piped()).spawn().context(
+        "Studio quality loop needs Python 3.10+. Install it or set CINECORE_PYTHON to the interpreter.",
+    )?;
+    let mut input = child.stdin.take().context("Missing worker input")?;
+    writeln!(input, "import types, sys")?;
+    for (name, module) in [("production_mix", PRODUCTION_MIX), ("sound_critic", SOUND_CRITIC)] {
+        writeln!(input, "m = sys.modules['{name}'] = types.ModuleType('{name}')")?;
+        writeln!(input, "exec(compile({}, '{name}', 'exec'), m.__dict__)", serde_json::to_string(module)?)?;
+    }
+    // The worker has already been bootstrapped with its two embedded imports,
+    // so its future-import line would no longer be the first statement.
+    let source = QUALITY_LOOP
+        .replace("from __future__ import annotations\r\n", "")
+        .replace("from __future__ import annotations\n", "");
+    input.write_all(source.as_bytes())?;
+    drop(input);
+    let status = child.wait()?;
+    ensure!(status.success(), "Studio quality loop exited with {status}");
     Ok(())
 }
 
@@ -193,6 +221,32 @@ pub(super) fn audio_strategy(args: AudioStrategy) -> Result<()> {
     finish(&mut cmd, AUDIO_STRATEGY, false)
 }
 
+/// Create the compact intake route for an idea, script, song, footage file or media folder.
+#[derive(clap::Args)]
+pub(super) struct FactoryIntake {
+    #[arg(long, conflicts_with = "idea")]
+    input: Option<PathBuf>,
+    #[arg(long, conflicts_with = "input")]
+    idea: Option<String>,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    mode: String,
+    #[arg(long)]
+    title: Option<String>,
+}
+
+pub(super) fn factory_intake(args: FactoryIntake) -> Result<()> {
+    ensure!(args.input.is_some() || args.idea.as_ref().is_some_and(|s| !s.trim().is_empty()),
+        "Provide --input or --idea");
+    let mut cmd = worker();
+    cmd.arg("--out").arg(args.out).arg("--mode").arg(args.mode);
+    if let Some(input) = args.input { cmd.arg("--input").arg(input); }
+    if let Some(idea) = args.idea { cmd.arg(format!("--idea={idea}")); }
+    if let Some(title) = args.title { cmd.arg(format!("--title={title}")); }
+    finish(&mut cmd, FACTORY_INTAKE, false)
+}
+
 /// Render explicit voice, music, SFX and room-tone layers into a dialogue-first master.
 #[derive(clap::Args)]
 pub(super) struct ProductionMix {
@@ -206,6 +260,32 @@ pub(super) fn production_mix(args: ProductionMix) -> Result<()> {
     let mut cmd = worker();
     cmd.arg("--plan").arg(args.plan).arg("--out").arg(args.out);
     finish(&mut cmd, PRODUCTION_MIX, false)
+}
+
+/// Render a portable phrase-based score from reviewed local samples or its bounded fallback.
+#[derive(clap::Args)]
+pub(super) struct CinematicScore {
+    #[arg(long)]
+    plan: Option<PathBuf>,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long)]
+    duration: f64,
+    #[arg(long, default_value = "neutral")]
+    mood: String,
+    #[arg(long)]
+    sample_dir: Option<PathBuf>,
+    #[arg(long)]
+    manifest: Option<PathBuf>,
+}
+
+pub(super) fn cinematic_score(args: CinematicScore) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--out").arg(args.out).arg("--duration").arg(args.duration.to_string()).arg("--mood").arg(args.mood);
+    if let Some(path) = args.sample_dir { cmd.arg("--sample-dir").arg(path); }
+    if let Some(path) = args.plan { cmd.arg("--plan").arg(path); }
+    if let Some(path) = args.manifest { cmd.arg("--manifest").arg(path); }
+    finish(&mut cmd, CINEMATIC_SCORE, false)
 }
 
 /// Audit a rendered master for duration, peak, silence, finite samples and mono safety.
@@ -242,6 +322,10 @@ pub(super) fn sound_editorial(args: SoundEditorial) -> Result<()> {
 #[derive(clap::Args)]
 pub(super) struct SoundCritic {
     #[arg(long)]
+    bed: Option<PathBuf>,
+    #[arg(long)]
+    mix_report: Option<PathBuf>,
+    #[arg(long)]
     input: PathBuf,
     #[arg(long)]
     plan: PathBuf,
@@ -251,8 +335,107 @@ pub(super) struct SoundCritic {
 
 pub(super) fn sound_critic(args: SoundCritic) -> Result<()> {
     let mut cmd = worker();
+    if let Some(path) = args.bed {
+        cmd.arg("--bed").arg(path);
+    }
+    if let Some(path) = args.mix_report {
+        cmd.arg("--mix-report").arg(path);
+    }
     cmd.arg("--input").arg(args.input).arg("--plan").arg(args.plan).arg("--out").arg(args.out);
     finish(&mut cmd, SOUND_CRITIC, false)
+}
+
+/// Bind selected reel trims to local production sound candidates.
+#[derive(clap::Args)]
+pub(super) struct SoundReelBridge {
+    #[arg(long)]
+    audition: Option<PathBuf>,
+    /// Keep reviewed production texture automatically, or leave candidates for review.
+    #[arg(long, default_value = "review", value_parser = ["review", "auto-safe", "auto-source-control"])]
+    policy: String,
+    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    mode: String,
+    #[arg(long)]
+    plan: PathBuf,
+    #[arg(long)]
+    word_clock: Option<PathBuf>,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn sound_reel_bridge(args: SoundReelBridge) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--mode").arg(args.mode);
+    cmd.arg("--policy").arg(args.policy);
+    if let Some(path) = args.audition {
+        cmd.arg("--audition").arg(path);
+    }
+    cmd.arg("--plan").arg(args.plan).arg("--out").arg(args.out);
+    if let Some(path) = args.word_clock {
+        cmd.arg("--word-clock").arg(path);
+    }
+    finish(&mut cmd, SOUND_REEL_BRIDGE, false)
+}
+
+/// Export short listenable clips and a multimodal review contract.
+#[derive(clap::Args)]
+pub(super) struct AudioReviewPacket {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    plan: Option<PathBuf>,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    mode: String,
+}
+
+pub(super) fn audio_review_packet(args: AudioReviewPacket) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--input").arg(args.input).arg("--out").arg(args.out).arg("--mode").arg(args.mode);
+    if let Some(path) = args.plan { cmd.arg("--plan").arg(path); }
+    finish(&mut cmd, AUDIO_REVIEW_PACKET, false)
+}
+
+/// Validate the voice performance clock and timed text/GFX contract before rendering.
+#[derive(clap::Args)]
+pub(super) struct CreativeLayers {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub(super) fn creative_layers(args: CreativeLayers) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--input").arg(args.input).arg("--out").arg(args.out);
+    finish(&mut cmd, CREATIVE_LAYERS, false)
+}
+
+/// Re-render and self-critique an editorial mix with bounded safe policy patches.
+#[derive(clap::Args)]
+pub(super) struct QualityLoop {
+    #[arg(long)]
+    plan: PathBuf,
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long)]
+    max_iterations: Option<u8>,
+    #[arg(long, default_value_t = 96.0)]
+    min_score: f64,
+    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    mode: String,
+}
+
+pub(super) fn quality_loop(args: QualityLoop) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--plan").arg(args.plan).arg("--out").arg(args.out)
+        .arg("--min-score").arg(args.min_score.to_string())
+        .arg("--mode").arg(args.mode);
+    if let Some(iterations) = args.max_iterations {
+        cmd.arg("--max-iterations").arg(iterations.to_string());
+    }
+    finish_quality(&mut cmd)
 }
 
 /// Route a completed Studio report to the cheapest safe editorial modes.

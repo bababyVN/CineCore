@@ -52,7 +52,7 @@ def analyze(path: Path) -> dict:
             "schema":1,"input":str(path),"source_is_video":bool(video),
         "source_has_audio":False,"duration_s":round(duration,3),
             "recommended_path":"production_mix","audio_clock":"script_or_approved_voice",
-            "production_path":{"voice":"approved_recording_or_local_voice_model","music":"approved_song_or_local_score","sfx":"observed_or_procedural","room_tone":"source_or_local_room_tone"},
+            "production_path":{"voice":"approved_recording_or_local_voice_model","music":"approved_song_or_local_score","sfx":"observed_or_licensed_event_locked_sample","room_tone":"source_or_local_room_tone"},
             "source_control":{"available":False},"hybrid":{"allowed":False},
             "analysis_quality":"signal_only","human_audition_required":True,
             "coherence_not_established_by_signal":True,
@@ -68,9 +68,11 @@ def analyze(path: Path) -> dict:
         "measured":{"decoded_duration_s":round(measured,3),"rms_dbfs":round(db,2),
                     "silence_ratio":round(silence,4),"stereo_correlation":round(corr,4)},
         "recommended_path":rec,"audio_clock":"source_premix" if rec=="source_control_candidate" else "script_or_approved_voice",
-        "production_path":{"voice":"preserve_approved_source_or_record_local_voice","music":"preserve_approved_source_or_select_local_score","sfx":"preserve_observed_source_or_add_event_locked_sfx","room_tone":"preserve_source_or_fill_from_local_room_tone"},
+        "production_path":{"voice":"preserve_approved_source_or_record_local_voice","music":"preserve_approved_source_or_select_local_score","sfx":"preserve_observed_source_or_add_licensed_event_locked_sfx","room_tone":"preserve_source_or_fill_from_local_room_tone"},
         "source_control":{"available":True,"requires_user_or_project_approval":True,"preserve":["narration","music","effects","room_tone","pauses"],
                           "reason":"A supplied video contains audio, but signal analysis cannot establish that it is an approved premix."},
+        "creative_gate":{"reference_audio":str(path),"max_reference_correlation":0.94,
+                         "max_stereo_correlation":0.98,"min_nonvoice_roles":3,"min_pause_windows":3},
         "txt_independent":{"allowed":True,"reason":"Use for portability or when replacing a missing/approved layer."},
         "hybrid":{"allowed":True,"requires":["explicit layer list","before_after audition","speech headroom check"]},
         "analysis_quality":"signal_only","human_audition_required":True,
@@ -92,4 +94,3 @@ def main() -> int:
 
 if __name__=="__main__":
     raise SystemExit(main())
-

@@ -11,6 +11,8 @@ import time
 
 MODES = {"low": (450, 23, "veryfast"), "medium": (720, 19, "veryfast"), "high": (1080, 16, "fast")}
 STILLS = {".jpg", ".jpeg", ".png", ".webp"}
+SOUND_FIELDS = {"keep_source_audio", "diegetic_dialogue", "dialogue_kind", "source_audio_gain_db",
+                "pre_lap_s", "tail_s", "sound_reason", "audio_from_us", "audio_until_us"}
 FF = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
 LOCAL = ["-protocol_whitelist", "file", "-format_whitelist",
          "mov,matroska,webm,avi,mpeg,mpegts,flv,asf,wav,mp3,flac,ogg,aac,aiff,png_pipe,jpeg_pipe,webp_pipe"]
@@ -121,7 +123,7 @@ def render(plan, out_dir, mode, cache=False):
         n = integer(nxt["at"], 1, frames, "next frame") - integer(c["at"], 0, frames-1, "frame")
         require(n > 0 and "video" in files[a][1], f"Check order and picture at {c['at']}")
         require(isinstance(c["why"], str) and c["why"].strip(), f"Missing edit reason at {c['at']}")
-        require(not set(c) - {"asset","in_us","at","why","inset","overlay","fade_in","fade_out","overlay_fade_out","until_us"},
+        require(not set(c) - SOUND_FIELDS - {"asset","in_us","at","why","inset","overlay","fade_in","fade_out","overlay_fade_out","until_us"},
                 "Unsupported cut field")
         still = files[a][0].suffix.lower() in STILLS
         minimum = integer(assets[a].get("picture_from_us", 0), 0, 86400_000000, "picture_from_us")
@@ -155,7 +157,7 @@ def render(plan, out_dir, mode, cache=False):
             require(pieces.resolve() == pieces and not pieces.is_symlink(), "Invalid cache directory")
         entries, hits, written = [], 0, 0
         for i, (c, n) in enumerate(zip(cuts, sizes)):
-            spec = {k:v for k,v in c.items() if k not in ("at", "why", "until_us")}
+            spec = {k:v for k,v in c.items() if k not in ("at", "why", "until_us") and k not in SOUND_FIELDS}
             hashes = [assets[c[k]]["sha256"] for k in ("asset","overlay") if k in c]
             key = hashlib.sha256(json.dumps([2 if "overlay" in c else 1, mode, MODES[mode], fps, n, spec, hashes],
                                             sort_keys=True).encode()).hexdigest()

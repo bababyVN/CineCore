@@ -41,16 +41,31 @@ const catalog = [
     ["plan", "out"]),
   spec("media_index", "Production only. Index and deduplicate local videos, audio and images. Inventory is independent of timeline coverage.",
     { input: text, out: text }, ["input", "out"], false, true),
+  spec("factory_intake", "Start with an idea or one local input (script, audio, footage or folder). Write a project manifest and return the next editorial decision. Audio in a video is only a candidate. The manifest includes mandatory voice-performance and text/GFX gates.",
+    { input: text, idea: text, out: text, title: text, mode: { ...text, enum: ["low", "medium", "high"] } }, ["out"], false, true),
   spec("audio_strategy", "Measure a local media file and route approved premix to source_control_candidate or new work to production_mix. Signal-level only, no voice or music invention.",
     { input: text, out: text }, ["input", "out"], false, true),
-  spec("production_mix", "Production only. Build a deterministic dialogue-first master from explicit voice, music, SFX and room-tone layers, then write an audio QC report.",
+  spec("production_mix", "Production only. Mix reviewed voice, scene dialogue, production sound, music, Foley and ambience. Writes a WAV, separate backing and measured QC.",
     { plan: text, out: text }, ["plan", "out"], false, true),
+  spec("cinematic_score", "Production only. Render a bounded phrase-based score from reviewed local samples, with a portable fallback when no library is installed.",
+    { out: text, duration: real(0.01, 86400), mood: text, sample_dir: text, manifest: text, plan: text }, ["out", "duration"], false, true),
   spec("audio_audit", "Production only. Audit a rendered master for duration, peak, silence, finite samples and mono safety.",
     { input: text, out: text }, ["input", "out"], false, true),
-  spec("sound_editorial", "Production only. Turn a beat map into a four-stem sound spotting plan with reveal silence, pre-lap, tails and action-locked SFX.",
+  spec("sound_editorial", "Production only. Turn reviewed beats into six stems. Reserve space for character lines, J/L cuts, room tone and timed event-locked effects. Music is optional and never fills empty space by default.",
     { input: text, out: text }, ["input", "out"], false, true),
-  spec("sound_critic", "Production only. Score a rendered master against its editorial sound plan and return concrete revision triggers.",
-    { input: text, plan: text, out: text }, ["input", "plan", "out"], false, true),
+  spec("sound_critic", "Production only. Score a rendered master against its editorial sound plan and return concrete revision triggers. Pass the production-mix report to measure scene-dialogue windows and bed drops. When the plan has transition_gate, reject abrupt bed changes. When the plan has creative_gate, also reject a mix that only separates stems without changing its sound language.",
+    { input: text, plan: text, out: text, bed: text, mix_report: text }, ["input", "plan", "out"], false, true),
+  spec("sound_reel_bridge", "Production only. Bind each selected reel trim to a candidate local video audio offset. Review keeps candidates pending. auto-safe retains audible non-speech texture with evidence. auto-source-control retains reviewed source texture.",
+    { plan: text, out: text, word_clock: text, audition: text, policy: { ...text, enum: ["review", "auto-safe", "auto-source-control"] }, mode: { ...text, enum: ["low", "medium", "high"] } }, ["plan", "out"], false, true),
+  spec("audio_review_packet", "Production only. Export bounded WAV excerpts and a review contract for an agent or multimodal model that can actually listen. No score is inferred from loudness alone.",
+    { input: text, plan: text, out: text, mode: { ...text, enum: ["low", "medium", "high"] } }, ["input", "out"], false, true),
+  spec("creative_layers", "Validate the voice performance and optional overlay-first text/GFX contract before rendering. Text may be absent and defaults to graphics, never automatic captions. When present, it needs an editorial reason, word events, safe area, contrast and motion reason. Captions require explicit captions_allowed=true. Full-frame text needs an additional beat reason.",
+    { input: text, out: text }, ["input", "out"], false, true),
+  spec("reference_compare", "Production only. Compare a rendered candidate with a trusted reference using picture and release-critical audio DNA. Returns prioritized local patch recommendations without AI tokens.",
+    { reference: text, candidate: text, out_json: text, mode: { ...text, enum: ["low", "medium", "high"] } },
+    ["reference", "candidate", "out_json"], false, true),
+  spec("quality_loop", "Production only. Render, listen through measured QC, apply bounded safe mix-policy patches and repeat. Low/Medium/High cap the number of repair passes. Missing sources remain REVIEW.",
+    { plan: text, out: text, mode: { ...text, enum: ["low", "medium", "high"] }, max_iterations: number(1, 6), min_score: real(0, 100) }, ["plan", "out"], false, true),
   spec("studio_reel", "Production only. Render an agent-authored frame-accurate workprint with an optional safe picture cache. This is a review render, not a release gate.",
     { plan: text, out_dir: text, mode: { ...text, enum: ["low", "medium", "high"] }, cache: flag },
     ["plan", "out_dir"], false, true),
@@ -69,7 +84,7 @@ const catalog = [
 
 // Safe default for direct launches. Legacy tools stay opt-in via `all`.
 const mode = process.env.CINECORE_MCP_MODE || "studio";
-export const studioInstructions = "Start with cinecore_studio_guide(project_dir), then cinecore_studio_start. Work only on movie data. Never inspect or edit the engine. Read the ordered chapter map, page the unchanged schedule with next_query_offset, preserve rights and exact trim evidence. For new work build production_mix from voice, music, SFX and room tone. Treat a supplied premix as source_control_candidate until approved, then compare it with txt_independent and hybrid. REVIEW and BLOCK close export. " + (mode === "plan"
+export const studioInstructions = "Start with cinecore_studio_guide(project_dir), then cinecore_studio_start. Work only on movie data. Never inspect or edit the engine. Read the ordered chapter map, page the unchanged schedule with next_query_offset, preserve rights and exact trim evidence. For new work build production_mix from voice, room tone, observed or licensed SFX and music only when it earns the beat. Prefer reviewed recordings and licensed local samples over continuous score or generic procedural SFX. Label every fallback in the plan and require an audio-capable review before promotion. Treat voice as the performance clock for picture, text and sound. Treat text as optional timed editorial layers for graphics, with word events, safe areas and contrast checks. Never infer captions from a transcript. Require explicit captions_allowed=true for a caption layer. Run creative_layers before studio_reel and keep the workprint at REVIEW until its contract passes. Use the existing GFX renderer first. Remotion, GSAP, Anime.js and HyperFrames are optional High adapters, never a substitute for footage, voice performance or sound design. Use cinematic_score with a reviewed local sample bank before its synth fallback. Treat a supplied premix as source_control_candidate until approved, then run sound_reel_bridge with the local word clock and audition before keeping source candidates. Use source_texture=true for an auditioned non-speech source window instead of retaining a complete premix. Use auto-safe only for evidence-backed non-speech texture and auto-source-control only for a reviewed premix. Carry audio_strategy.creative_gate into production plans so stem separation cannot masquerade as a new sound language. Add transition_gate points when bed levels change so abrupt sound edits are rejected. Run audio_review_packet when an audio-capable model is available. It must listen before scoring and return timestamped fixes. Compare it with txt_independent and hybrid. Run quality_loop after the first mix so measured weaknesses get a bounded repair pass. When a trusted reference exists, run reference_compare after every meaningful render. It compares picture DNA and release-critical audio DNA. Apply its first recommendation before promoting a workprint. REVIEW and BLOCK close export. After watch-critic apply, inspect audit_after and keep the rollback result if the score declines. " + (mode === "plan"
   ? "Offline planning only. Local catalog matches are metadata. Public search and media tools require a studio connection."
   : "Use cinecore_studio_discover with sweep for reviewed terms. Check actual requests and pending_requests. Resume incomplete web sweeps. Acquire cleared films and inspect exact trims. Never fill gaps with a slideshow.");
 if (!["plan", "studio", "all"].includes(mode)) throw new Error("Expected CINECORE_MCP_MODE=plan, studio or all");
@@ -114,6 +129,7 @@ export async function studioDispatch(name, args, run) {
     }
     argv.push("--" + key.replaceAll("_", "-") + "=" + String(value));
   }
+  if (name === "cinecore_factory_intake" && Boolean(args.input) === Boolean(args.idea)) return fail("Provide an idea or an input, exactly one.");
   if (name === "cinecore_studio_discover" && !args.online && !args.catalog) return fail("Specify a local catalog.");
   if (name === "cinecore_studio_discover" && ((args.sweep && args.offset) || (args.resume && !(args.online && args.sweep)))) {
     return fail("Use sweep without offset. Resume requires online=true and sweep=true.");

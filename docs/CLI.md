@@ -1,6 +1,6 @@
-# CineCore CLI 0.9.1
+# CineCore CLI 0.10.0
 
-The 90 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
+The 108 commands below come from `cinecore --help`. Use `cinecore <command> --help` for defaults and allowed values.
 
 Regenerate from the repository root after a release build with `python tools/cli_reference.py target/release/cinecore.exe`.
 
@@ -27,6 +27,30 @@ Apply structured critic_patches.json operations (insert_breather, adjust_pause, 
 `cinecore apply-patches [OPTIONS] --patches <PATCHES>`
 
 `--patches` · `--blueprint` · `--solved` · `--gfx-plan` · `--vault` · `--out-blueprint` · `--out-solved` · `--out-gfx-plan`
+
+## audio-audit
+
+Audit a master audio file for loudness-adjacent safety checks.
+
+`cinecore audio-audit --input <INPUT> --out <OUT>`
+
+`--input` · `--out`
+
+## audio-review-packet
+
+Export compact audio clips and a multimodal review prompt for an agent that can listen.
+
+`cinecore audio-review-packet [OPTIONS] --input <INPUT> --out <OUT>`
+
+`--input` · `--plan` · `--out` · `--mode`
+
+## audio-strategy
+
+Recommend a source-control or independent audio path from measured local media.
+
+`cinecore audio-strategy --input <INPUT> --out <OUT>`
+
+`--input` · `--out`
 
 ## audit
 
@@ -59,6 +83,22 @@ List images and video streams loaded by a public web page in Chromium.
 `cinecore cdp-sniff [OPTIONS] --url <URL>`
 
 `--url` · `--timeout` · `--out`
+
+## cinematic-score
+
+Render a phrase-based score from reviewed local samples.
+
+`cinecore cinematic-score [OPTIONS] --out <OUT> --duration <DURATION>`
+
+`--plan` · `--out` · `--duration` · `--mood` · `--sample-dir` · `--manifest`
+
+## creative-layers
+
+Validate voice timing and timed text/GFX constraints before rendering.
+
+`cinecore creative-layers --input <INPUT> --out <OUT>`
+
+`--input` · `--out`
 
 ## critique
 
@@ -218,6 +258,14 @@ Check local InsightFace weights or install a verified research pack.
 
 `--research` · `--home` · `--archive`
 
+## factory-intake
+
+Create a compact route manifest for an idea, script, song, footage file or folder.
+
+`cinecore factory-intake [OPTIONS] --out <OUT>`
+
+`--input` · `--idea` · `--out` · `--mode` · `--title`
+
 ## gfx
 
 Render a named template or HTML scene into a motion graphics asset.
@@ -328,7 +376,15 @@ Sample timestamped frames and a waveform for clip review.
 
 `cinecore inspect-clip [OPTIONS] --input <INPUT> --out <OUT>`
 
-`--input` · `--start` · `--end` · `--fps` · `--out`
+`--input` · `--start` · `--end` · `--fps` · `--out` · `--json`
+
+## install-skill
+
+Install a standalone CineCore Studio operator skill for another agent host.
+
+`cinecore install-skill [OPTIONS]`
+
+`--client` · `--skills-dir`
 
 ## inventory
 
@@ -434,6 +490,14 @@ Evaluate frames from remote MP4 or M3U8 sources in memory.
 
 `--project-dir` · `--topic` · `--title` · `--plugin` · `--plugins-dir` · `--srt` · `--voice` · `--align-voice` · `--word-timings` · `--auto-bgm` · `--premixed` · `--bgm` · `--media-dir` · `--style-dna` · `--auto-hunt` · `--seed-faces` · `--rerank` · `--backend` · `--aspect` · `--theme` · `--master-look` · `--arrange-bgm-stems` · `--export-xml` · `--register-in-capcut` · `--editorial-strict` · `--render-review` · `--review-height`
 
+## production-mix
+
+Mix approved voice, music, SFX and room tone with dialogue ducking and QC.
+
+`cinecore production-mix --plan <PLAN> --out <OUT>`
+
+`--plan` · `--out`
+
 ## promote-internet
 
 Promote Filter-1 winning Internet videos into first-class scdet (threshold=11) + 5-frame 1.0fps Salience sources.
@@ -442,6 +506,14 @@ Promote Filter-1 winning Internet videos into first-class scdet (threshold=11) +
 
 `--vault` · `--blueprint` · `--source-ids` · `--top` · `--in-ram` · `--no-ram` · `--drop-cache` · `--max-shots` · `--no-whisper` · `--out-bible` · `--sheets-dir` · `--cookies` · `--cookies-from-browser`
 
+## quality-loop
+
+Run bounded render, critic and safe audio-policy patches until the mix passes.
+
+`cinecore quality-loop [OPTIONS] --plan <PLAN> --out <OUT>`
+
+`--plan` · `--out` · `--max-iterations` · `--min-score` · `--mode`
+
 ## quote-stem
 
 Extract dialogue from the center channel or use a stereo fallback.
@@ -449,6 +521,14 @@ Extract dialogue from the center channel or use a stereo fallback.
 `cinecore quote-stem [OPTIONS] --input <INPUT> --out <OUT>`
 
 `--input` · `--start-ms` · `--duration-ms` · `--out` · `--reverb`
+
+## reference-compare
+
+Compare a candidate workprint with a local reference Style DNA report (0 AI tokens).
+
+`cinecore reference-compare [OPTIONS] --reference <REFERENCE> --candidate <CANDIDATE> --out <OUT>`
+
+`--reference` · `--candidate` · `--out` · `--mode`
 
 ## refill
 
@@ -538,6 +618,38 @@ Solve optimal shot sequence using Rust Beam Search + CartridgeSpec or Style Plug
 
 `--blueprint` · `--vault` · `--cartridge` · `--plugin` · `--plugins-dir` · `--out` · `--beam-width`
 
+## sound-critic
+
+Score a rendered soundtrack against its editorial sound plan.
+
+`cinecore sound-critic [OPTIONS] --input <INPUT> --plan <PLAN> --out <OUT>`
+
+`--bed` · `--mix-report` · `--input` · `--plan` · `--out`
+
+## sound-editorial
+
+Build an editorial sound spotting plan with intentional drops and action-locked SFX.
+
+`cinecore sound-editorial --input <INPUT> --out <OUT>`
+
+`--input` · `--out`
+
+## sound-reel-bridge
+
+Bind selected reel trims to local production sound candidates.
+
+`cinecore sound-reel-bridge [OPTIONS] --plan <PLAN> --out <OUT>`
+
+`--audition` · `--policy` · `--mode` · `--plan` · `--word-clock` · `--out`
+
+## studio-acquire
+
+Register local video files or fetch individually reviewed discovery picks into a fresh batch.
+
+`cinecore studio-acquire [OPTIONS] --out-dir <OUT_DIR>`
+
+`--local-dir` · `--discovery` · `--picks` · `--online` · `--out-dir` · `--max-file-mib` · `--max-total-mib`
+
 ## studio-check
 
 Recompute the Studio gate from current project metadata. Nonzero on REVIEW or BLOCK.
@@ -552,7 +664,7 @@ Query local catalogs or opt in to public metadata search for reviewed research j
 
 `cinecore studio-discover [OPTIONS] --plan <PLAN> --out <OUT>`
 
-`--plan` · `--out` · `--catalog` · `--online` · `--language` · `--max-requests` · `--offset` · `--batch` · `--limit`
+`--plan` · `--out` · `--catalog` · `--online` · `--language` · `--max-requests` · `--offset` · `--batch` · `--limit` · `--duration-minutes` · `--candidate-target` · `--sweep` · `--resume`
 
 ## studio-export
 
@@ -568,6 +680,14 @@ List the built-in Studio genre policies as JSON.
 
 `cinecore studio-genres`
 
+## studio-guide
+
+Print the machine-readable first-run Studio handoff for an AI agent.
+
+`cinecore studio-guide [OPTIONS]`
+
+`--project-dir` · `--topic`
+
 ## studio-index
 
 Index local JSONL sources for later offline full-text retrieval.
@@ -582,7 +702,15 @@ Attach Studio to a blueprint or start from SRT, without reading media.
 
 `cinecore studio-init [OPTIONS] --project-dir <PROJECT_DIR> --genre <GENRE> --intent <INTENT>`
 
-`--project-dir` · `--genre` · `--mode` · `--intent` · `--srt` · `--title` · `--voice`
+`--project-dir` · `--genre` · `--mode` · `--min-video-percent` · `--intent` · `--srt` · `--title` · `--voice`
+
+## studio-mcp
+
+Expose only Studio tools over an optional local MCP stdio session.
+
+`cinecore studio-mcp [OPTIONS]`
+
+`--workspace` · `--profile`
 
 ## studio-modes
 
@@ -596,7 +724,15 @@ Choose witnessed shots and licensed cues, then write a local agent folder. Metad
 
 `cinecore studio-plan [OPTIONS] --project-dir <PROJECT_DIR>`
 
-`--project-dir` · `--out-dir` · `--strict`
+`--project-dir` · `--out-dir` · `--query-offset` · `--strict`
+
+## studio-reel
+
+Render an agent-authored frame-accurate local workprint with an optional cached picture edit.
+
+`cinecore studio-reel [OPTIONS] --plan <PLAN> --out-dir <OUT_DIR>`
+
+`--plan` · `--out-dir` · `--mode` · `--cache`
 
 ## studio-route
 
@@ -605,6 +741,14 @@ Route a Studio report to Low, Medium, High, XHigh or Max by measured risk.
 `cinecore studio-route [OPTIONS] --report <REPORT>`
 
 `--report` · `--out` · `--escalation-mode` · `--high-fraction` · `--low-fraction`
+
+## studio-start
+
+Start or resume a movie project without exposing CineCore internals.
+
+`cinecore studio-start [OPTIONS] --project-dir <PROJECT_DIR>`
+
+`--project-dir` · `--genre` · `--intent` · `--mode` · `--title` · `--srt` · `--voice` · `--min-video-percent`
 
 ## sync-check
 

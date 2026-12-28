@@ -1,0 +1,34 @@
+{
+  "provider": "Mixkit Free Stock Music",
+  "terms": "Mixkit states free music can be used in commercial and personal projects. Verify current terms before redistribution.",
+  "schema": 1,
+  "assets": [
+    {
+      "title": "Driving-Ambition",
+      "mood": "uplifting-film-score",
+      "id": 32,
+      "author": "Ahjay Stelino"
+    },
+    {
+      "title": "Silent-Descent",
+      "mood": "dark-film-score",
+      "id": 614,
+      "author": "unknown"
+    },
+    {
+      "title": "Deep-Urban",
+      "mood": "urban",
+      "id": 623,
+      "author": "unknown"
+    },
+    {
+      "title": "Discover",
+      "mood": "documentary",
+      "id": 587,
+      "author": "unknown"
+    }
+  ],
+  "catalog_url": "https://mixkit.co/free-stock-music/",
+  "downloaded_utc": "2026-12-28",
+  "license_url": "https://mixkit.co/license/"
+}

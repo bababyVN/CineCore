@@ -52,4 +52,3 @@ def test_video_hunt_keeps_multiple_distinct_candidates(monkeypatch, tmp_path: Pa
     assert [row["title"] for row in found] == ["a", "b"]
     assert len(used) == 2
     assert all(Path(row["path"]).is_file() for row in found)
-

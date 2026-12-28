@@ -4,7 +4,7 @@ import json, subprocess, sys, tempfile
 ROOT=Path(__file__).resolve().parents[1]
 W=ROOT/"workers"/"audio_strategy.py"
 
-def run():
+def test_audio_strategy():
  with tempfile.TemporaryDirectory() as d:
   p=Path(d); src=p/"fixture.mp4"; out=p/"audio.json"
   subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-f","lavfi","-i","color=c=navy:s=320x180:r=24",
@@ -22,5 +22,4 @@ def run():
   assert json.loads(z.read_text())["recommended_path"]=="production_mix"
  print("PASS audio strategy production_mix/source_control_candidate routing")
 
-if __name__=="__main__":run()
-
+if __name__=="__main__":test_audio_strategy()

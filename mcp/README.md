@@ -1,6 +1,6 @@
 # CineCore MCP
 
-CineCore 0.9.1 chạy giao thức MCP qua stdio bằng Node.js, không cần cài gói npm. Dùng `cinecore_doctor` để kiểm tra `mcp.profile` của kết nối thật.
+CineCore 0.10.0 chạy giao thức MCP qua stdio bằng Node.js, không cần cài gói npm. Dùng `cinecore_doctor` để kiểm tra `mcp.profile` của kết nối thật.
 
 | Hồ sơ | Công cụ |
 | --- | --- |

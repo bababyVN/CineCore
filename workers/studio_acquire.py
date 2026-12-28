@@ -147,7 +147,7 @@ def download(url, origin, target, budget, per_file):
         conn = http.client.HTTPSConnection(u.netloc, timeout=30)
         try:
             conn.request("GET", u.path, headers={
-                "User-Agent": "CineCore/0.9.1 (+https://github.com/bababyVN/CineCore)",
+                "User-Agent": "CineCore/0.10.0 (+https://github.com/bababyVN/CineCore)",
                 "Accept-Encoding": "identity",
             })
             response = conn.getresponse()

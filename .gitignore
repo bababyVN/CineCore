@@ -33,6 +33,7 @@ __pycache__/
 /build/
 /scene_sheets/
 /agent-output/
+/outputs/
 /.studio-venv/
 /releases/
 *.safetensors

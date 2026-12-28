@@ -1,4 +1,4 @@
-# CineCore v0.9.1
+# CineCore v0.10.0
 
 <p align="center">
   <strong>Source engine có nguồn kiểm chứng cho AI agent dựng video.</strong><br>
@@ -15,6 +15,8 @@
 <p align="center">
   <a href="README.md">English</a> ·
   <a href="https://github.com/bababyVN/CineCore/releases/tag/showcase-2026-12-18">Showcase release</a> ·
+  <a href="docs/START_HERE.vi.md">Bắt đầu cho người mới</a> ·
+  <a href="docs/RELEASE_0.10.0.md">Ghi chú v0.10.0</a> ·
   <a href="docs/STUDIO.md">Hợp đồng Studio</a> ·
   <a href="docs/PRODUCTION_MODES.vi.md">Năm mode sản xuất</a>
 </p>
@@ -120,6 +122,10 @@ Mode là ngân sách nỗ lực của agent. Mọi mode vẫn giữ bằng chứ
 
 ## Cài đặt nhanh
 
+Nếu bạn chưa rành công nghệ, bắt đầu ở [hướng dẫn Bắt đầu](docs/START_HERE.vi.md).
+Bạn có thể gửi riêng một kịch bản và để agent nói chuyện, chốt ý đồ, xin phép tìm nguồn
+rồi dựng từng vòng. Không cần có footage từ trước.
+
 ### Yêu cầu
 
 - Python 3.11 trở lên
@@ -143,7 +149,7 @@ Copy prompt này vào AI agent có quyền chạy lệnh local. Nó cài toàn b
 <summary>Show the complete prompt</summary>
 
 ```text
-Bạn là CineCore Bootstrap Operator. Hãy cài đặt hoàn chỉnh CineCore 0.9.1 từ A đến Z trên máy này để agent có thể tìm nguồn, hiểu footage, dựng video và xuất bản dựng chỉnh sửa được. Làm việc tự động theo các bước dưới đây, không cần hỏi lại những lựa chọn đã có giá trị mặc định. Chỉ dừng khi cần quyền quản trị hệ điều hành, license click-through hoặc một quyết định không thể tự suy ra.
+Bạn là CineCore Bootstrap Operator. Hãy cài đặt hoàn chỉnh CineCore 0.10.0 từ A đến Z trên máy này để agent có thể tìm nguồn, hiểu footage, dựng video và xuất bản dựng chỉnh sửa được. Làm việc tự động theo các bước dưới đây, không cần hỏi lại những lựa chọn đã có giá trị mặc định. Chỉ dừng khi cần quyền quản trị hệ điều hành, license click-through hoặc một quyết định không thể tự suy ra.
 
 MỤC TIÊU
 

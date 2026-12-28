@@ -1,4 +1,9 @@
 use super::*;
+use std::fs;
+
+fn score_declined(before: f64, after: f64) -> bool {
+    after + 1e-6 < before
+}
 
 #[derive(clap::Args)]
 pub(super) struct Options {
@@ -116,6 +121,14 @@ pub(super) fn run(args: Options) -> Result<()> {
     let raw_p = std::fs::read_to_string(&patches_json)?;
     let ops = parse_critic_patches(&raw_p)?;
     if apply && !ops.is_empty() {
+        let review_queue = solved.with_extension("review_queue.json");
+        let mut originals: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+        for path in [Some(&solved), blueprint.as_ref(), gfx_plan.as_ref(), Some(&review_queue)]
+            .into_iter()
+            .flatten()
+        {
+            originals.push((path.clone(), path.is_file().then(|| fs::read(path)).transpose()?));
+        }
         let mut bp_opt = blueprint
             .as_ref()
             .filter(|p| p.is_file())
@@ -145,8 +158,21 @@ pub(super) fn run(args: Options) -> Result<()> {
         if let (Some(gp), Some(gp_path)) = (gp_opt.as_ref(), gfx_plan.as_ref()) {
             gp.save(gp_path)?;
         }
+        // The patch is not considered evaluated until the picture is rendered
+        // again. The old implementation audited metadata only, which could
+        // report an improvement that never reached the review video.
+        run_preview_render(
+            &solved,
+            &vault,
+            &preview_mp4,
+            gfx_plan.as_deref(),
+            15,
+            480,
+            false,
+            max_seconds,
+        )?;
         let audit_after_dir = out_dir.join("audit_after");
-        let (rep_after, _) = run_audit_verb(
+        let (mut rep_after, _) = run_audit_with_video(
             &solved,
             &vault,
             &plugin,
@@ -155,7 +181,42 @@ pub(super) fn run(args: Options) -> Result<()> {
             None,
             gfx_plan.as_deref(),
             8.5,
+            Some(&preview_mp4),
         )?;
+        let mut reverted = false;
+        if score_declined(rep_before.overall_score, rep_after.overall_score) {
+            for (path, bytes) in &originals {
+                if let Some(bytes) = bytes {
+                    fs::write(path, bytes)?;
+                } else if path.is_file() {
+                    fs::remove_file(path)?;
+                }
+            }
+            run_preview_render(
+                &solved,
+                &vault,
+                &preview_mp4,
+                gfx_plan.as_deref(),
+                15,
+                480,
+                false,
+                max_seconds,
+            )?;
+            let rollback_dir = out_dir.join("audit_rollback");
+            let (rollback, _) = run_audit_with_video(
+                &solved,
+                &vault,
+                &plugin,
+                &plugins_dir,
+                &rollback_dir,
+                None,
+                gfx_plan.as_deref(),
+                8.5,
+                Some(&preview_mp4),
+            )?;
+            rep_after = rollback;
+            reverted = true;
+        }
         if !pat_rep.missing_beats.is_empty() {
             let missing_p = out_dir.join("missing_beats.json");
             let json = serde_json::to_string_pretty(&pat_rep.missing_beats)?;
@@ -167,7 +228,8 @@ pub(super) fn run(args: Options) -> Result<()> {
             );
         }
         println!(
-                    "WatchCritic Applied {}/{} patches | Score Before={:.2} (Grade {}) -> After={:.2} (Grade {})",
+                    "WatchCritic {} {}/{} patches | Score Before={:.2} (Grade {}) -> After={:.2} (Grade {})",
+                    if reverted { "Reverted" } else { "Applied" },
                     pat_rep.applied,
                     pat_rep.total_ops,
                     rep_before.overall_score,
@@ -184,4 +246,16 @@ pub(super) fn run(args: Options) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::score_declined;
+
+    #[test]
+    fn rollback_only_when_score_declines() {
+        assert!(score_declined(8.0, 7.99));
+        assert!(!score_declined(8.0, 8.0));
+        assert!(!score_declined(8.0, 8.01));
+    }
 }

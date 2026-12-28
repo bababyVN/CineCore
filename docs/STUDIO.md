@@ -30,6 +30,8 @@ Sau `studio-plan`, chạy `cinecore studio-route --report PLAN/report.json --esc
 
 studio-check --solved lập lại toàn bộ kế hoạch rồi so sánh JSON serialize chính xác. studio-export kiểm tra SHA, nguồn local, duration, audio stream, cue và graphic. Nó không tự thay asset, không lặp nhạc ngắn, không lấp khoảng trống bằng audio tổng hợp. Nếu một beat chờ quyền, các beat khác có thể tiếp tục nhưng export cuối bị chặn.
 
+Khi có reference đáng tin, chạy `reference-compare` sau mỗi render có ý nghĩa. Cổng này so cả picture DNA và audio DNA rồi trả recommendation có thứ tự ưu tiên. `REVIEW` giữ workprint ở vòng sửa, kể cả score tổng đang cao. Chỉ promote sau khi không còn recommendation actionable.
+
 Trong Director Studio, nút xuất tự nhận timeline Studio và đổi thành `Studio Export (gated)`. Nút `Build CapCut + XML (legacy)` bị khóa trong project Studio để tránh bỏ qua cổng kiểm duyệt. Đường dẫn xuất tương đối được đặt bên trong thư mục project và luôn yêu cầu thư mục mới.
 
 ## Giới hạn

@@ -1,0 +1,40 @@
+{
+  "terms": "Mixkit states free sound effects can be used in commercial and personal projects without attribution. Verify current terms before redistribution.",
+  "assets": [
+    {
+      "title": "wood-hard-hit",
+      "id": 2182,
+      "category": "impact"
+    },
+    {
+      "title": "fast-small-sweep-transition",
+      "id": 166,
+      "category": "transition"
+    },
+    {
+      "title": "cinematic-tunnel-reverb-woosh",
+      "id": 1486,
+      "category": "transition"
+    },
+    {
+      "title": "cinematic-trailer-riser",
+      "id": 790,
+      "category": "riser"
+    },
+    {
+      "title": "low-drone-engine-hum",
+      "id": 2745,
+      "category": "drone"
+    },
+    {
+      "title": "human-single-heart-beat",
+      "id": 490,
+      "category": "impact"
+    }
+  ],
+  "provider": "Mixkit Free Sound Effects",
+  "schema": 1,
+  "license_url": "https://mixkit.co/license/",
+  "catalog_url": "https://mixkit.co/free-sound-effects/",
+  "downloaded_utc": "2026-12-28"
+}

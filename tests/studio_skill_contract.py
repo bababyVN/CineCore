@@ -63,7 +63,7 @@ def run(exe):
             return json.loads(invoke(tool, args, host).stdout)
 
         doctor = cli("doctor")
-        assert doctor["version"] == "0.9.1" and doctor["studio"]["installed_skill"]
+        assert doctor["version"] == "0.10.0" and doctor["studio"]["installed_skill"]
         assert not doctor["studio"]["source_checkout_required"]
         assert cli("studio-guide")["planning_is_offline"]
         for topic in ("start", "search", "evidence", "sound", "delivery"):

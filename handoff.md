@@ -1,0 +1,129 @@
+# CineCore · bàn giao 28/12/2026
+
+## Mục tiêu
+Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chuẩn là nghiên cứu → dựng → tự xem/nghe → sửa → kiểm chứng. CineCore là thành phần ngoài, agent giữ ý đồ và bằng chứng.
+
+## Đã kiểm chứng
+- `python -m pytest -q work/CineCore` đạt **106 passed** ở vòng kiểm chứng mới nhất.
+- Hook control `outputs/CineCore-hook-remake-v20/remake-source-performance-60s.mp4` là 60 giây đầu file người dùng, 1920x1080, 23.98 fps, stereo 48 kHz, −16.4 LUFS, 3.8 LU LRA.
+- Independent cut tốt nhất hiện tại `outputs/CineCore-hook-remake-v24/review.mp4`, 49 picture decisions, audio source-control gốc, 60 giây, 1920x1080, 24 fps, stereo 48 kHz. So sánh ở `outputs/CineCore-hook-remake-v24/compare-v20-v24.mp4`.
+- Benchmark bám mẫu `outputs/CineCore-hook-remake-v27-reference-faithful/review.mp4` và demo tiện mở `outputs/CineCore-hook-demo-60s.mp4`. Đây là benchmark, không gọi là independent remake.
+- `reference_style_compare.py` hiện so picture DNA và audio DNA gồm loudness, true peak, LRA, duration và soundtrack presence. V24 trả `REVIEW 72.10`. V27 trả `PASS 100.0` ở `outputs/CineCore-hook-remake-v27-reference-faithful/reference-compare-audio-final.json`.
+- Picture DNA có thêm `visual_repetition_ratio` để bắt candidate lặp motif quá dày. Đây là proxy hỗ trợ critic, không thay người xem.
+- V26 close-up pass trả 69.01, V28 motif pass 70.26, V29 motif-diverse pass 62.85. Đều giữ làm research artifact, không promote. V30 broadcast-mastered source audio giảm LRA 3.8→2.3 LU và bị gate cảnh báo.
+- Audio packet High có 16 WAV ở `outputs/CineCore-hook-remake-v24/audio-review-packet-v1/`.
+
+## Hệ thống đã nâng
+- Worker, Rust CLI, MCP và hai bản skill có `reference-compare`. MCP tự fallback trực tiếp sang Python worker khi binary cũ chưa có subcommand. Đã gọi thử JSON-RPC thật với binary cũ và nhận đúng `REVIEW 72.10`.
+- Skill yêu cầu chạy gate sau render, dùng recommendation đầu tiên rồi mới promote. Hai bản skill byte-identical.
+- Nghiên cứu ngoài ở `docs/RESEARCH_EXTERNAL_REPOS.vi.md`. WhisperX, audio-separator, PySceneDetect, Remotion, HyperFrames, GSAP, Anime.js và OTIO chỉ là adapter tùy chọn. HyperFrames/GSAP chỉ dành cho High motion graphics, không thay evidence hoặc creative edit gate.
+- Sơ đồ trạng thái CineCore cũ ở `docs/CINECORE_STATE_OLD.vi.md`. Khoảng trống chính là giữa Critic và Patch, nơi trước đây chưa có reference drift gate.
+- `factory-intake` creative seed giờ có explicit blanks cho `first_specific_image`, `expectation_turn`, `emotional_payoff` và `final_button`, để agent phải khóa ý đồ trước khi hunt source.
+
+## Quyết định
+Giữ voice clock làm master. Có source audio thì đo và audition trước khi giữ source-control. Không có source thì dựng production mix sáu bus `voice`, `scene_dialogue`, `diegetic`, `music`, `sfx`, `room_tone`. Silence là lựa chọn. Low/Medium/High khác breadth và review quota, không hạ evidence floor.
+
+## Giới hạn và bước kế tiếp
+MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `cargo +stable-x86_64-pc-windows-gnu check -p cinecore-cli` và release build đã pass. `node --check` và 106 Python tests đã pass. Lần nâng tiếp theo phải thay từng beat yếu bằng footage đã quan sát/rights-checked, chạy `studio-reel` → `reference-compare` → `watch-critic` → `quality-loop` → `studio-check`. Log dài ở `work/handoff/logs/`.
+
+
+
+
+## Latest demo 28/12/2026
+- v33 sample recut: `outputs/CineCore-hook-remake-v33-sample-recut/review.mp4`.
+- Picture uses 45 source-observed shots aligned to `outputs/Hook-60s.en.srt`, preserving the user's source performance audio at -1.2 dB gain.
+- Technical verification: 60.000 s, 1920x1080, 24 fps, stereo 48 kHz. `reference-compare` REVIEW 52.91 is expected for an independent recut. `sound-critic` score 89.4, true peak -1.19 dBFS, with the premix stem warning retained.
+- `outputs/CineCore-hook-remake-v33-sample-recut/contact.jpg` is the visual review sheet.
+
+## Latest selected demo 28/12/2026
+- v34 sample recut: `outputs/CineCore-hook-remake-v34-sample-recut/review.mp4`.
+- Self-critique changed v33's 45 decisions to 36, added purposeful close-ups and reduced pacing drift. Reference compare improved from 52.91 to 58.46.
+- Technical verification: 60.000 s, 1920x1080, 24 fps, stereo 48 kHz. Source performance audio is retained at -1.2 dB gain, true peak -1.19 dBFS, no clipped samples. Sound critic score 89.4. Premix stem warning remains intentional.
+- `outputs/CineCore-hook-remake-v34-sample-recut/contact.jpg` is the visual review sheet.
+
+## Audio audition 28/12/2026
+- v35 source-separated audition: `outputs/CineCore-hook-remake-v35-source-stems/review.mp4`.
+- It keeps v34's 36-shot picture and uses the audited four-bus mix from `work/hook/v19-source-stems.quality-loop.json`.
+- `sound-critic` PASS 95.96, true peak -1.83 dBTP, LRA 4.4 LU, mono-safe. `reference-compare` REVIEW 52.51 because audio DNA intentionally differs from the original premix. High packet is in `outputs/CineCore-hook-remake-v35-source-stems/audio-review-packet-high/`.
+
+## Audio correction after user review 28/12/2026
+- User correctly flagged that v35/v37 still sounded like the source. Diagnosis: those versions kept the original voice performance, source-derived timing and a quiet/failed music bed, so technical stem separation did not create a new creative sound language.
+- v37 is not promoted. Its `bed-side.wav` was silent, so the mix had no real new music.
+- v38 added a procedural score in `work/hook/v36-score.wav` and passed the quality loop at 98.85, but its master remained very close to mono (stereo correlation 0.9984) and the score was still too recessed.
+- v39 was an intermediate audio demo and is superseded by v40. It keeps the original voice performance for intelligibility, while using `work/hook/v39-score.wav`, authored impact/riser/punch cues, wider stereo motion and deliberate all-bed drops. Quality loop PASS 98.14, integrated loudness −16.1 LUFS, true peak −1.8 dBTP, LRA 4.0 LU, stereo correlation 0.9223, speech headroom 7.26 dB.
+- v39 render: `outputs/CineCore-hook-remake-v39-new-production-mix/review.mp4`. Visual contact sheet: `outputs/CineCore-hook-remake-v39-new-production-mix/contact-sheet.jpg`. Reference compare remains REVIEW 52.86 because this is an independent recut, not a copy of the long source.
+- Limitation: this environment has no audio-capable model for human audition. The packet and metrics are evidence for Claude, ChatGPT, Antigravity or a local multimodal reviewer. Do not describe the render as human-listened here.
+
+## Creative audio gate 28/12/2026
+- `workers/sound_critic.py` now accepts optional `creative_gate` in a sound plan. It checks non-voice layer diversity, stereo width, designed pause count and optional correlation against a source reference. This is intentionally separate from loudness and stem checks.
+- The v39 plan enables the gate against `v20-original.wav`. Current report `work/hook/v39-creative-critic.json` passes with roles `music`, `room_tone`, `sfx`, source correlation `0.8036`, stereo correlation `0.9222` and ten pause windows.
+- Both CineCore skill copies and the MCP sound-critic description now require this gate when a production mix is intended to replace a source premix.
+- Regression suite remains **95 passed**.
+
+## Sample-bank score pass 28/12/2026
+- v40 supersedes v39 as the preferred audio demo. It uses the local sample bank at `work/auditions18/Samples` through `cinematic_score.py --sample-dir`, instead of the mallet fallback used in v36/v39.
+- v40 render: `outputs/CineCore-hook-remake-v40-sample-bank/review.mp4`.
+- Quality loop PASS 97.80. Sound critic PASS 97.81. Integrated loudness −16.1 LUFS, true peak −1.8 dBTP, LRA 3.8 LU, stereo correlation 0.9417.
+- Creative gate reports source correlation 0.7891, non-voice roles `music`, `room_tone`, `sfx`, and ten designed pause windows.
+- Reference compare is REVIEW 53.61. That gate is intentionally picture-drift evidence and does not override the audio pass.
+- `work/hook/v40-score-plan.json` records 46 available samples and the selected phrases. The factory should always prefer a reviewed local sample bank before the mallet fallback.
+- `audio_strategy.py` now emits a ready-to-bind `creative_gate` whenever a coherent source premix is detected. The agent can carry that config into a production-mix plan instead of forgetting to test creative distance.
+- The v40 post-render sound-critic now audits the ten baked pause windows and creative gate together. Final `sound-critic.json` is PASS 97.81 with `creative_audio=true`.
+- Regenerated the v40 High audio packet at `outputs/CineCore-hook-remake-v40-sample-bank/audio-review-packet-v2/` after updating the post-render plan with baked silence windows.
+
+- Baseline evidence: applying the v40 creative gate to `v20-original.wav` returns `pass=false`, reference correlation `1.0`, peak failure and missing designed drops. The same gate on v40 returns `pass=true` and correlation `0.7891`. This is the concrete regression test for the user’s “it still sounds like the original” observation.
+- Voice polish experiment v41/v42 was tested and not promoted. The broadcast chain flattened the program to LRA 2.7 LU, and the lighter chain left only 3.89 dB minimum speech headroom. v40 keeps the more stable 3.8 LU LRA and 6.65 dB headroom. This is an example of the loop rejecting a technically passing but lower-ROI change.
+
+## Hybrid source-texture pass 28/12/2026
+- v43 adds a `diegetic` source-separated SFX stem from `work/bandit/hook/sfx.wav`, limited to observed windows with gain automation. It does not retain the entire source premix.
+- v43 render: `outputs/CineCore-hook-remake-v43-hybrid-source-texture/review.mp4`.
+- Quality loop PASS 97.68. Post-render sound critic PASS 97.72. Integrated loudness −16.0 LUFS, true peak −1.8 dBTP, LRA 3.7 LU, stereo correlation 0.9436.
+- Creative gate PASS with roles `diegetic`, `music`, `room_tone`, `sfx` and source correlation 0.8279.
+- `sound_editorial.py` now supports `source_texture=true` for a reviewed non-speech source window. This keeps the useful production texture without silently importing a full premix.
+- v40's creative gate now compares the backing bed with the source reference when a bed file is available. Its reference correlation is 0.0015. v43's is 0.1298. This avoids letting retained voice dominate the creative-distance measurement.
+- Source-texture check: `work/bandit/hook/sfx.wav` is 10.1 dB quieter than the separated speech stem and has speech correlation 0.0136, so v43 uses it as diegetic texture rather than a second narrator. This is signal evidence, not a human audition.
+
+## Vòng v44 dry sound và factory contract 28/12/2026
+- User review xác định v43 hơi awkward khi bed đổi và music/SFX nghe có tính AI. V44 bỏ music hoàn toàn, giữ voice clock, room tone liên tục, source-separated diegetic texture với gain ramp chậm và chỉ hai cue Mixkit có provenance.
+- Demo MP4 High 60 giây ở `outputs/CineCore-hook-remake-v44-dry-sound-final2/review.mp4`.
+- Sound plan ở `outputs/CineCore-hook-remake-v44-dry-sound/v44-dry-sound-plan.json`. Quality loop PASS 97.79, −16.1 LUFS, −1.8 dBTP, LRA 4.4 LU, creative bed correlation 0.1798, bed stereo correlation 0.9413. Audio packet ở `outputs/CineCore-hook-remake-v44-dry-sound-final2/audio-review-packet-high/`, với rubric mới cho voice identity, breath và pause intent.
+- Đã tải một bộ Mixkit free SFX có manifest và license note ở `work/CineCore/assets/sfx/mixkit/MANIFEST.json`. Chỉ dùng `2182-wood-hard-hit.mp3` và `166-fast-small-sweep-transition.mp3` trong v44. Các file còn lại là library cho audition, chưa tự động bind. Bộ music Mixkit được tải riêng ở `work/CineCore/assets/music/mixkit/MANIFEST.json` nhưng cố ý chưa bind vào v44 vì user muốn bỏ nhạc ở vòng này.
+- `sound_critic.py` giờ đo stereo width trên backing bed khi có `--bed`, tránh để voice mono làm hỏng creative gate. Regression suite thêm coverage cho bed stereo. `audio_strategy.py` cũng đổi route mặc định từ procedural SFX sang licensed event-locked sample.
+- `sound_reel_bridge.py` sửa `source_audio_intent=texture` thành `approved_source_texture`, giữ `keep_source_audio=false`, thêm `source_texture=true` và vẫn truyền candidate path. `python -m pytest -q work/CineCore` đạt 96 passed sau các thay đổi này.
+- Hai skill CineCore và MCP instructions đã thêm material provenance, voice performance clock và text/GFX editorial layer. `factory_intake.py` giờ tạo stage bắt buộc `voice` và `text_gfx`, cùng gate voice performance và text safe area/contrast. Sơ đồ hợp đồng nhà máy ở `docs/CREATIVE_PRODUCTION_STACK.vi.md`. GFX smoke demo của title card và word-event ở `outputs/CineCore-hook-remake-v44-dry-sound-final2/gfx/titlecard-reveal.mp4`.
+- Giới hạn vẫn giữ nguyên. Môi trường này chưa có model nghe được audio. Numeric gate và packet là thật, còn đánh giá cảm xúc cần Claude, ChatGPT, Antigravity hoặc listener đa phương thức.
+
+
+
+
+
+
+- Vòng tiếp theo thêm `transition_gate` vào `sound_critic.py`, skill và MCP instructions. Gate đo delta dB hai phía của các điểm đổi bed, chặn đổi quá gấp và cho phép đánh dấu hit/SFX là intentional. V44 có 5 điểm texture, tất cả pass với giới hạn 4 dB.
+- Bản promote mới nhất là `outputs/CineCore-hook-remake-v44-dry-sound-final3/review.mp4`, kèm `sound-critic.json`, `v44-quality-loop.json`, audio packet và GFX demo. `reference_style_compare` v43→v44 PASS 98.25.
+- `factory_intake.py` giờ tạo stage bắt buộc `voice` và `text_gfx`, cùng gate voice performance và text safe area/contrast. Audio review packet mở rộng rubric cho voice identity, breath và pause intent.
+
+
+- MCP contract test thêm kiểm tra instructions có voice performance clock, timed text/GFX layer và transition_gate. `test_mcp_contract.py` đạt 9 passed.
+
+## Creative layer wiring verified 28/12/2026
+- Follow-up audit found and fixed a real portability bug. `creative-layers` was present in the CLI and checkout MCP catalog but missing from the installed Studio skill allowlist, so portable `studio-mcp` rejected it. The allowlist now includes the command.
+- The factory intake stage now names the enforced order `creative-layers → gfx`, and the operator guide tells agents to run it before `studio-reel`.
+- Added the `creative-layers` command to the embedded Rust CLI. It validates the voice performance clock, word events, text safe area, contrast and motion reason before rendering.
+- Rebuilt `target/release/cinecore.exe` with `stable-x86_64-pc-windows-gnu`. CLI smoke on `outputs/CineCore-hook-remake-v44-dry-sound-final3/gfx/creative-layers-input.json` returned `PASS` and wrote `outputs/creative-layers-cli-smoke.json`.
+- MCP JSON-RPC smoke used the rebuilt binary via `CINECORE_BIN`. `tools/list` exposed `cinecore_creative_layers`, and `tools/call` returned `PASS`, writing `outputs/creative-layers-mcp-smoke.json`.
+- Portable operator MCP smoke used `cinecore studio-mcp --profile studio` and returned `PASS` through the installed-skill parser, writing `outputs/creative-layers-portable-mcp-smoke.json`.
+- `install-skill` smoke installed the skill for `claude`, `antigravity` and `codex` into isolated output folders. Each copied executable ran `studio-guide` with schema 1 and `planning_is_offline=true`. The Claude-installed copy also completed the portable MCP creative-layer call, writing `outputs/creative-layers-installed-skill-mcp-smoke.json`.
+- Follow-up audit found `reference-compare` had the same installed-skill gap because its worker was only loaded from a checkout path. The Rust command now embeds `reference_style_compare.py` and `style_dna.py` as a fallback. A fresh installed Claude skill ran `reference-compare` and returned `PASS 98.25`, writing `outputs/reference-compare-installed-skill-smoke.json`.
+- Text/GFX contract is now overlay-first. `render_mode` defaults to `overlay`, and `full_frame` requires `full_frame_reason`. The creative-layer smoke report records `overlay_layers=1`, `full_frame_layers=0` and `overlay_first=true` for the demo input.
+- Regression suite now passes **106 tests**. `node --check work/CineCore/mcp/studio.mjs` passes. `cargo +stable-x86_64-pc-windows-gnu check -p cinecore-cli` and release build pass. The default MSVC toolchain remains unable to link because `link.exe` is absent. Rustfmt check is noisy on pre-existing unformatted files, so no repository-wide formatting rewrite was applied.
+- `docs/CLI.md` was regenerated from the rebuilt binary and now documents all 108 CLI commands, including `creative-layers`.
+- Both installed CineCore skills and the MCP operator instructions now explicitly run `creative-layers` before `studio-reel`, so voice/text/GFX cannot remain an undocumented side pass.
+
+## HyperFrames text audit 28/12/2026
+- Read the external checkout at `external/hyperframes` and recorded the evidence in `docs/HYPERFRAMES_TEXT_AUDIT.vi.md`.
+- HyperFrames keeps captions separate from graphics, uses timed HTML clips with stable IDs, safe-area and fit-text checks, deterministic paused timelines and hard-kill exits. It also says a new video should not add captions unless requested.
+- CineCore keeps the same useful contract at the planning layer: text is optional, overlay-first and requires `editorial_reason`. The current 4-second hook phrase is explicitly marked as an editorial hook, not a subtitle track.
+- Reverified after the patch: **106 passed**, `node --check` PASS, GNU Rust check/build PASS, CLI creative-layer smoke PASS with `text_policy=optional`, `captions_allowed=false`, `graphics_layers=1`, `caption_layers=0`, `overlay_layers=1`, `full_frame_layers=0`, and portable `studio-mcp` JSON-RPC creative-layer smoke PASS. HyperFrames remains a High adapter only, not a core dependency.
+- Negative CLI smoke at `outputs/creative-layers-caption-optin-smoke.json` returns `REVIEW` when a caption layer omits `captions_allowed=true`, proving transcript-derived captions are blocked by default.
+- Đã đọc implementation của GSAP (`5e6c35f`), Anime.js (`271ec67`) và Remotion (`24a6068`). Bằng chứng và quyết định tích hợp nằm ở `docs/MOTION_REPOS_TEXT_AUDIT.vi.md`. Chỉ lấy frame clock cục bộ, seekable timeline, locale-aware split và token grouping cho High adapter. Không thêm React/Node runtime vào core.
+- This gate is structural and numeric. Voice identity, emotional performance, text taste and awkward transitions still require an audio/visual-capable reviewer using the generated MP4 and review packet.

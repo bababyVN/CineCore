@@ -11,6 +11,11 @@ Mục tiêu là tăng chất lượng cảm nhận được trên mỗi token v�
 - `workers/media_extractor.py` tạo một chỉ mục local chung cho video, audio và ảnh, có hash, stream facts và sidecar nhãn. CLI gọi bằng `cinecore media-index`. File không đổi được tái sử dụng.
 - Có thêm XHigh và Max. XHigh dành cho flagship. Max là ngân sách hữu hạn cho beat critical có giá trị thông tin cao và luôn cần duyệt cuối.
 - `cinecore studio-route` đã nối adaptive routing vào CLI. Nó đọc `report.json`, ghi queue mode và ước tính token. Nó không tự đổi cảnh hoặc tự duyệt nguồn.
+- **Production sound loop** đã có sáu bus `voice`, `scene_dialogue`, `diegetic`, `music`, `sfx` và `room_tone`. `sound-reel-bridge` giữ candidate tiếng hiện trường theo đúng source clock. Candidate chỉ vào master sau `keep_source_audio=true` và được đo lại trong mix.
+- **Quality loop** (`quality-loop` hoặc MCP `cinecore_quality_loop`) dựng master, chạy critic, đo speech headroom cùng các cửa sổ scene dialogue, sửa có giới hạn các chính sách ducking/foreground và lặp tối đa sáu vòng ở High. Nó ưu tiên bản PASS trước điểm proxy, ghi lịch sử và để unresolved assets ở `REVIEW`. Đây là vòng tự cải thiện thực thi được, không phải một điểm số trang trí.
+- **Creative layer gate** (`creative-layers` hoặc MCP `cinecore_creative_layers`) khóa voice clock, word events, safe area, contrast và motion reason trước khi render picture. Nó nối agent intent với GFX worker, tránh để text effects trở thành một pass trang trí tách rời.
+- **Combined review order** cho agent là `studio-reel` → `watch-critic` cho hình và nhịp → `quality-loop` cho production mix → `audio-audit` → `studio-check`. Hai critic giữ report riêng để một điểm số âm thanh tốt không che lỗi hình, và ngược lại.
+- `watch-critic --apply` chỉ giữ patch khi preview sau patch không giảm điểm. Nếu giảm, nó phục hồi solved/blueprint/gfx plan và ghi audit rollback.
 
 ## Thứ tự đầu tư tiếp theo
 

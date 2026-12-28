@@ -37,7 +37,7 @@ pub(crate) struct ProduceReq {
 
 pub(crate) fn wizard_html() -> &'static str {
     r#"<div class="local-bar" style="border-color:#f59e0b;background:#0f172a">
-  <span style="font-size:12px;color:#fbbf24;font-weight:700">Legacy 1-Click Produce (v0.9.1):</span>
+  <span style="font-size:12px;color:#fbbf24;font-weight:700">Legacy 1-Click Produce (v0.10.0):</span>
   <span title="This button uses the legacy produce pipeline. For evidence gates, use studio-init → studio-plan → studio-route → studio-check → studio-export." style="font-size:11px;color:#fcd34d">Legacy pipeline · Studio gates are separate</span>
   <input id="wizProjectDir" placeholder="Project Dir (VD: projects\my_docu)" style="min-width:190px;flex:1"/>
   <input id="wizVoice" placeholder="Bản thu giọng hoặc bản phối" style="min-width:180px;flex:1"/>

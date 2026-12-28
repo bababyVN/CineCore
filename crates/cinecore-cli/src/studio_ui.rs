@@ -229,7 +229,7 @@ const STUDIO_HTML: &str = r#"<!doctype html>
 <html lang="vi">
 <head>
 <meta charset="utf-8"/>
-<title>CineCore v0.9.1 Director Studio</title>
+<title>CineCore v0.10.0 Director Studio</title>
 <style>
   :root { --bg:#0d0f14; --panel:#161a23; --card:#1f2430; --accent:#facc15; --cyan:#38bdf8; --red:#f87171; --green:#34d399; --txt:#e5e7eb; --muted:#9ca3af; }
   * { box-sizing:border-box; }
@@ -272,7 +272,7 @@ const STUDIO_HTML: &str = r#"<!doctype html>
 <body>
 <header>
   <div class="brand">
-    <h1 id="title">CineCore v0.9.1 Director Studio</h1>
+    <h1 id="title">CineCore v0.10.0 Director Studio</h1>
     <div class="stats" id="stats"></div>
   </div>
   <div class="actions">
@@ -577,7 +577,7 @@ loadState();
 pub fn serve_director_ui(cfg: &StudioConfig) -> Result<()> {
     let server = tiny_http::Server::http(&cfg.addr)
         .map_err(|e| anyhow!("Failed to bind Studio Web UI at {}: {e}", cfg.addr))?;
-    println!("CineCore v0.9.1 Director Studio listening on http://{} (Ctrl+C to exit)", cfg.addr);
+    println!("CineCore v0.10.0 Director Studio listening on http://{} (Ctrl+C to exit)", cfg.addr);
 
     for mut req in server.incoming_requests() {
         let method = req.method().as_str().to_uppercase();

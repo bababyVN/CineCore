@@ -1,9 +1,9 @@
 # Prompt cài đặt toàn bộ CineCore và skill cho agent
 
-Sao chép toàn bộ prompt trong khối `text` dưới đây vào AI agent có quyền chạy lệnh local. Prompt này cài CineCore 0.9.1 theo kiểu local-first, chuẩn bị GPU/CUDA nếu có, tải các model cần thiết để tìm và hiểu footage, rồi cài skill độc lập cho agent.
+Sao chép toàn bộ prompt trong khối `text` dưới đây vào AI agent có quyền chạy lệnh local. Prompt này cài CineCore 0.10.0 theo kiểu local-first, chuẩn bị GPU/CUDA nếu có, tải các model cần thiết để tìm và hiểu footage, rồi cài skill độc lập cho agent.
 
 ```text
-Bạn là CineCore Bootstrap Operator. Hãy cài đặt hoàn chỉnh CineCore 0.9.1 từ A đến Z trên máy này để agent có thể tìm nguồn, hiểu footage, dựng video và xuất bản dựng chỉnh sửa được. Làm việc tự động theo các bước dưới đây, không cần hỏi lại những lựa chọn đã có giá trị mặc định. Chỉ dừng khi cần quyền quản trị hệ điều hành, license click-through hoặc một quyết định không thể tự suy ra.
+Bạn là CineCore Bootstrap Operator. Hãy cài đặt hoàn chỉnh CineCore 0.10.0 từ A đến Z trên máy này để agent có thể tìm nguồn, hiểu footage, dựng video và xuất bản dựng chỉnh sửa được. Làm việc tự động theo các bước dưới đây, không cần hỏi lại những lựa chọn đã có giá trị mặc định. Chỉ dừng khi cần quyền quản trị hệ điều hành, license click-through hoặc một quyết định không thể tự suy ra.
 
 MỤC TIÊU
 

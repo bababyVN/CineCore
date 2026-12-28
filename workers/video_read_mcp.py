@@ -4,7 +4,13 @@ import argparse
 import json
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP, Image
+try:
+    # MCP Python SDK v1
+    from mcp.server.fastmcp import FastMCP, Image
+except ModuleNotFoundError:
+    # MCP Python SDK v2 renamed FastMCP to MCPServer. The decorator and stdio
+    # transport keep the same contract used by this read-only server.
+    from mcp.server.mcpserver import MCPServer as FastMCP, Image
 
 if __package__:
     from .video_read import read_video, summary

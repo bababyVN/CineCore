@@ -57,7 +57,7 @@ def _sample_visual_dna(video: Path, duration_ms: int, samples: int = 16) -> dict
                 cascade = c
         except Exception:
             cascade = None
-    lumas, sats, warms = [], [], []
+    lumas, sats, warms, thumbs = [], [], [], []
     counts = {"ws": 0, "ms": 0, "cu": 0}
     try:
         for i in range(samples):
@@ -67,6 +67,7 @@ def _sample_visual_dna(video: Path, duration_ms: int, samples: int = 16) -> dict
             if not ok or frame is None:
                 continue
             small = cv2.resize(frame, (320, 180), interpolation=cv2.INTER_AREA)
+            thumbs.append(cv2.resize(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (32, 18), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0)
             hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
             lumas.append(float(hsv[:, :, 2].mean()) / 255.0)
             sats.append(float(hsv[:, :, 1].mean()) / 255.0)
@@ -100,6 +101,8 @@ def _sample_visual_dna(video: Path, duration_ms: int, samples: int = 16) -> dict
     avg_luma = float(np.mean(lumas)) if lumas else 0.45
     avg_sat = float(np.mean(sats)) if sats else 0.35
     warmth = float(np.mean(warms)) if warms else 0.0
+    pairs = [float(np.mean(np.abs(a - b))) for i, a in enumerate(thumbs) for b in thumbs[:i]]
+    repetition = round(sum(d < 0.035 for d in pairs) / len(pairs), 3) if pairs else 0.0
     if warmth >= 0.06 and avg_sat >= 0.32:
         look = "cinematic_warm"
     elif warmth <= -0.03 or avg_luma < 0.32:
@@ -113,6 +116,7 @@ def _sample_visual_dna(video: Path, duration_ms: int, samples: int = 16) -> dict
         "avg_luma": round(avg_luma, 3),
         "avg_saturation": round(avg_sat, 3),
         "warmth_score": round(warmth, 3),
+        "visual_repetition_ratio": repetition,
         "recommended_master_look": look,
     }
 
