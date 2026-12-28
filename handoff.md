@@ -127,3 +127,10 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Negative CLI smoke at `outputs/creative-layers-caption-optin-smoke.json` returns `REVIEW` when a caption layer omits `captions_allowed=true`, proving transcript-derived captions are blocked by default.
 - Đã đọc implementation của GSAP (`5e6c35f`), Anime.js (`271ec67`) và Remotion (`24a6068`). Bằng chứng và quyết định tích hợp nằm ở `docs/MOTION_REPOS_TEXT_AUDIT.vi.md`. Chỉ lấy frame clock cục bộ, seekable timeline, locale-aware split và token grouping cho High adapter. Không thêm React/Node runtime vào core.
 - This gate is structural and numeric. Voice identity, emotional performance, text taste and awkward transitions still require an audio/visual-capable reviewer using the generated MP4 and review packet.
+
+## Stable release push verification 28/12/2026
+- Commit: $commit (Release CineCore v0.10.0 stable factory workflow).
+- Pushed to origin/main, origin/upgrade/edit-room and annotated tag 0.10.0.
+- Remote verification matched $commit for both branches. The annotated tag object resolves to the release commit.
+- Final checks before push: python -m pytest -q → **106 passed**; Node syntax checks pass; GNU Rust check and release build pass; CLI reference check verified 108 commands; Studio and skill contract checks pass; cinecore 0.10.0.
+- Push verified at 2026-12-28 10:50:00 UTC.
