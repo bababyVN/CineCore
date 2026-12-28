@@ -135,3 +135,4 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Remote verification: both branches resolve to `784f766`; `v0.10.0^{}` resolves to `a11c4e777d79d3642961ead6757f5e933ad462a3`.
 - Final checks before release push: `python -m pytest -q` → **106 passed**; Node syntax checks pass; GNU Rust check and release build pass; CLI reference check verified 108 commands; Studio and skill contract checks pass; `cinecore 0.10.0`.
 - Push verified at 2026-12-28 10:50:00 UTC.
+- Post-push installer smoke: python tools/install.py --help lists the portable venv, base install, build, MCP profile and host skill options used by the beginner guides.
