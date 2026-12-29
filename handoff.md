@@ -182,3 +182,4 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Skill now separates director and adversarial-editor passes, requires a compact `director-review.json` per beat, and keeps a render `REVIEW` when the host cannot actually watch/listen. Numeric QC is not treated as emotional or creative certification.
 - Verified at this milestone: Python **116 passed**, GNU Rust Studio **30 passed**, GNU release build passed, Node syntax check passed, and `git diff --check` passed.
 - Long log: `work/handoff/logs/agent-brain-skill-1229.log`.
+- Rebuilt the GNU release binary after the skill patch and installed a fresh standalone Claude skill in `work/skill-brain-smoke-1229-a`; the installed `SKILL.md` contains strongest-model routing, adversarial-editor review and `human_or_multimodal_review_required`.
