@@ -276,6 +276,10 @@ impl Project {
         )?;
         let (chapter_plan, source_budget) = research_handoff(report);
         write_new(&folder.join("chapter-plan.json"), &chapter_plan)?;
+        write_new(&folder.join("minute-plan.json"), &json!({
+            "schema":1, "revision":report.revision, "minutes":report.minutes,
+            "next":"Resolve each beat in beats/<id>.json. Watch picture and listen across each join. For long cuts record minute_reviews in studio.json keyed by minute using cut, anchor_beat, turn, sound, bridge and by. Replan after edits."
+        }))?;
         write_new(&folder.join("source-budget.json"), &source_budget)?;
         write_new(&folder.join("sound.json"), &report.score)?;
         write_new(&folder.join("credits.json"), &report.credits)?;

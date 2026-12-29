@@ -1,6 +1,6 @@
 //! Count the primary picture on the edit clock, never the file extension,
 //! search result count, source duration or number of shots.
-use super::{Picture, StudioBrief, StudioDecision};
+use super::{EditDecision, Picture, Score, SolvedTimeline, Status, StudioBrief, StudioDecision};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -104,4 +104,129 @@ pub(super) fn assess(
         }
     }
     mix
+}
+
+/// The clock owns the boundaries. A shot spanning 00:59–01:02 contributes to both minutes.
+#[derive(Debug, Serialize)]
+pub struct Minute {
+    pub minute: usize,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub beats: Vec<usize>,
+    pub video_ms: u64,
+    pub unresolved_ms: u64,
+    pub cut: String,
+    pub status: Status,
+    pub review_issue: Option<&'static str>,
+}
+
+pub(super) fn minutes(
+    brief: &StudioBrief,
+    rows: &[StudioDecision],
+    timeline: &SolvedTimeline,
+    edits: &[EditDecision],
+    score: &Score,
+) -> anyhow::Result<Vec<Minute>> {
+    let duration = rows.iter().map(|r| r.end_ms).max().unwrap_or_default();
+    let mut turns = BTreeSet::new();
+    let mut minutes = vec![];
+    for start in (0..duration).step_by(60_000) {
+        let end = (start + 60_000).min(duration);
+        let number = minutes.len() + 1;
+        let mut beats = vec![];
+        let mut video_ms = 0;
+        let mut unresolved_ms = 0;
+        let mut status = Status::Pass;
+        let mut pictures = vec![];
+        for (i, row) in rows.iter().enumerate() {
+            let ms = row.end_ms.min(end).saturating_sub(row.start_ms.max(start));
+            if ms == 0 {
+                continue;
+            }
+            beats.push(row.beat);
+            status = status.max(row.status);
+            if let Some(pick) = &row.selected {
+                if pick.picture == Some(Picture::Footage) {
+                    video_ms += ms;
+                }
+            } else if row.graphic.is_none() {
+                unresolved_ms += ms;
+            }
+            let source = row
+                .selected
+                .as_ref()
+                .and_then(|p| brief.sources.get(&p.source));
+            let node = &timeline.nodes[i];
+            pictures.push((
+                &node.node,
+                &node.speed_profile,
+                &row.proposition,
+                &row.selected,
+                &row.graphic,
+                source.map(|s| &s.sha256),
+                edits.get(i),
+            ));
+        }
+        let cues: Vec<_> = score
+            .cues
+            .iter()
+            .filter(|cue| {
+                cue.start_ms < end && cue.start_ms.saturating_add(cue.duration_ms) > start
+            })
+            .collect();
+        let cut = super::fingerprint(&(
+            &brief.project_id,
+            &brief.intent,
+            start,
+            end,
+            pictures,
+            cues,
+            timeline.premixed,
+            &timeline.voice_path,
+            brief.voice.as_ref().map(|v| &v.source.sha256),
+        ))?;
+        let review_issue = if duration < 300_000 || status != Status::Pass {
+            None
+        } else {
+            match brief.minute_reviews.get(&number) {
+                None => Some("watch_minute"),
+                Some(r) if r.cut != cut => Some("cut_changed"),
+                Some(r) if !beats.contains(&r.anchor_beat) => Some("anchor_outside_minute"),
+                Some(r)
+                    if [&r.turn, &r.sound, &r.bridge]
+                        .iter()
+                        .any(|v| v.trim().is_empty()) =>
+                {
+                    Some("incomplete_review")
+                }
+                Some(r)
+                    if !turns.insert(
+                        r.turn
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_lowercase(),
+                    ) =>
+                {
+                    Some("repeated_turn")
+                }
+                Some(_) => None,
+            }
+        };
+        if review_issue.is_some() {
+            status = Status::Review;
+        }
+        minutes.push(Minute {
+            minute: number,
+            start_ms: start,
+            end_ms: end,
+            beats,
+            video_ms,
+            unresolved_ms,
+            cut,
+            status,
+            review_issue,
+        });
+    }
+    Ok(minutes)
 }

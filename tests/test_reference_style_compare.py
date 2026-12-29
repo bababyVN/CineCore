@@ -81,3 +81,44 @@ def test_audio_dna_reads_release_metrics_from_a_local_clip(tmp_path):
     assert dna["has_audio"] and dna["channels"] == 1
     assert dna["sample_rate"] > 0 and dna["duration_s"] > 0
     assert dna["integrated_lufs"] < 0
+
+
+def test_local_drop_crosses_minute_boundary_and_eof(tmp_path):
+    import subprocess
+    from workers.style_dna import extract_style_dna
+    from workers.reference_style_compare import run
+
+    clip = tmp_path / "broken.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "testsrc2=d=55:r=5:s=160x90", "-f", "lavfi", "-i", "sine=frequency=440:duration=55",
+        "-vf", "tpad=stop_mode=clone:stop_duration=12", "-c:v", "libx264", "-c:a", "aac", str(clip)
+    ], check=True)
+    candidate = extract_style_dna(clip)
+    windows = candidate["minute_windows"]
+    assert len(windows) == 2 and windows[-1]["end_ms"] == 67000
+    assert windows[0]["frozen_ms"] >= 5000 and windows[1]["frozen_ms"] == 7000
+    assert sum(w["silent_ms"] for w in windows) == 12000
+    ref = {**candidate, "silence_intervals_ms": [], "freeze_intervals_ms": []}
+    for mode in ("low", "medium", "high"):
+        result = compare_dna(ref, candidate, mode)
+        assert result["status"] == "REVIEW" and result["score"] == 100.0
+        assert result["minutes_to_review"] == [1, 2]
+        assert result["next"]["start_ms"] == 55000 and result["next"]["end_ms"] == 67000
+    other = tmp_path / "source.mp4"
+    other.write_bytes(clip.read_bytes())
+    with pytest.raises(ValueError, match="output"):
+        run(other, clip, clip)
+    assert other.read_bytes() == clip.read_bytes()
+
+
+def test_local_loop_or_quiet_mix_cannot_hide_in_global_average():
+    base = dict(start_ms=0, end_ms=60000, visual_samples=8, cuts=20,
+                visual_repetition_ratio=0.0, median_short_term_lufs=-18)
+    base["frame_hashes"] = ["c0ffeeabcafe0123"] * 8
+    ref = dna(minute_windows=[base])
+    assert compare_dna(ref, ref)["status"] == "PASS"
+    repeated = dict(base, start_ms=60000, end_ms=120000, median_short_term_lufs=-31)
+    result = compare_dna(ref, dna(minute_windows=[base, repeated]))
+    assert result["minutes_to_review"] == [2]
+    assert {r["metric"] for r in result["recommendations"]} == {"minute.loop", "minute.level"}

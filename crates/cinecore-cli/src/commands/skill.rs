@@ -362,6 +362,7 @@ pub(super) fn mcp(args: Mcp) -> Result<()> {
     let mut cmd = Command::new("node");
     cmd.args(["--input-type=module", "--eval", js])
         .env("CINECORE_OPERATOR_SESSION", "1")
+        .env("CINECORE_PYTHON", python_gpu_exe())
         .env("CINECORE_OPERATOR_BIN", std::env::current_exe()?)
         .env("CINECORE_OPERATOR_VERSION", env!("CARGO_PKG_VERSION"))
         .env("CINECORE_MCP_MODE", args.profile)

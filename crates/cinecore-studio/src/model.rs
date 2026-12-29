@@ -503,6 +503,18 @@ pub struct Effect {
     pub mood: String,
 }
 
+/// A local editorial judgement bound to the actual pictures, words, joins and sound cues.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MinuteReview {
+    pub cut: String,
+    pub anchor_beat: usize,
+    pub turn: String,
+    pub sound: String,
+    pub bridge: String,
+    pub by: Reviewer,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct StudioBrief {
@@ -523,6 +535,8 @@ pub struct StudioBrief {
     pub footage_batches: Vec<String>,
     pub observations: Vec<Witness>,
     pub feedback: Vec<Feedback>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub minute_reviews: BTreeMap<usize, MinuteReview>,
     pub voice: Option<VoiceProfile>,
     pub music: Vec<Music>,
     pub effects: Vec<Effect>,

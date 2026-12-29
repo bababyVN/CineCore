@@ -47,8 +47,9 @@ Hãy dùng CineCore Studio 0.10.0 để dựng video từ thư mục tôi đưa.
 - Nếu có thư mục phim được phép dùng, đăng ký tại chỗ. Mỗi lô phải dùng đường dẫn mới.
   cinecore studio-acquire --local-dir "THU_MUC_PHIM" --out-dir "P/acquired/local-01"
 - Nếu cảnh còn thiếu và đã được phép tìm Internet, tự tạo bản sao đã duyệt của F/video-queries.json tại P/queries-01.json, chỉ giữ từ khóa công khai. Chạy thực sự, không thay bằng danh sách URL tự viết.
-  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --duration-minutes 30 --limit 20 --max-requests 4050 --out "P/hits-01.json"
-- Dùng next_offset cho lô sau với --offset và tên tệp mới. Kiểm tra requests, provider_errors, deferred_requests, video.jobs_without_web_request và beats_without_candidates. Nếu requests=0 phải nói chưa truy vấn web. Đổi truy vấn, nguồn hoặc tra bản gốc nếu kết quả yếu. Không tính metadata thành clip. Nếu chỉ được dùng kho cục bộ thì dùng --catalog thay --online, báo đúng phạm vi.
+  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --max-requests 24 --out "P/hits-01.json"
+  cinecore studio-discover --plan "P/queries-01.json" --online --sweep --resume "P/hits-01.json" --max-requests 24 --out "P/hits-02.json"
+- Đọc `web_status`, `minutes_on_page`, `requests`, `provider_errors`, `deferred_requests`, `video.jobs_without_web_request` và `beats_without_candidates`. Nếu requests=0 phải nói chưa truy vấn web. Dùng `--resume` cùng revision cho đến khi lượt hiện tại khỏe, rồi dùng `next_offset` cho trang sau. Không cần chờ một lệnh hàng nghìn request. Đổi truy vấn, nguồn hoặc tra bản gốc nếu kết quả yếu. Không tính metadata thành clip. Nếu chỉ được dùng kho cục bộ thì dùng --catalog thay --online, báo đúng phạm vi.
 
 3. Nhập nguồn và xác minh
 - Đọc video_queue trong từng hits. Đối chiếu trang gốc và quyền. Chọn hàng phù hợp vào mảng JSON P/picks-01.json, giữ đúng id, origin, ghi rights.status, basis, reviewer và attribution nếu cần. Chỉ dùng quyền có căn cứ. Nguồn chưa rõ chờ duyệt riêng. Không chép license_hint làm phê duyệt.

@@ -65,6 +65,7 @@ def run(exe):
         doctor = cli("doctor")
         assert doctor["version"] == "0.10.0" and doctor["studio"]["installed_skill"]
         assert not doctor["studio"]["source_checkout_required"]
+        assert doctor["readiness"]["discovery"] and not doctor["readiness"]["web_checked"]
         assert cli("studio-guide")["planning_is_offline"]
         for topic in ("start", "search", "evidence", "sound", "delivery"):
             assert cli("studio-guide", "--topic", topic)["topic"] == topic
@@ -106,6 +107,9 @@ def run(exe):
         assert first["web_requests_executed_by_planner"] == first["media_mix"]["video_ms"] == 0
         assert first["media_mix"]["unresolved_ms"] == 1_800_000
         folder = Path(first["folder"])
+        minutes = read(folder / "minute-plan.json")["minutes"]
+        assert len(minutes) == 30 and first["minutes_to_review"] == list(range(1, 31))
+        assert all(m["unresolved_ms"] == 60000 for m in minutes)
         chapters = read(folder / "chapter-plan.json")["chapters"]
         assert [c["chapter_index"] for c in chapters] == list(range(1, 7))
         assert [c["start_ms"] for c in chapters] == list(range(0, 1_800_000, 300_000))
@@ -115,6 +119,7 @@ def run(exe):
         assert budget["max_query_jobs"] == 96 and budget["planned_video_queries"] == 96
         assert budget["next_query_offset"] == 96
         assert {r["chapter_index"] for r in read(folder / "video-queries.json")[:6]} == set(range(1, 7))
+        assert {q["start_ms"] // 60_000 for q in read(folder / "video-queries.json")[:30]} == set(range(30))
         second = cli("studio-plan", *args, "--query-offset", 96)
         assert second["revision"] == first["revision"]
         other_folder = Path(second["folder"])
@@ -135,6 +140,7 @@ def run(exe):
                     "--plan", folder / "video-queries.json", "--out", output)
         assert sweep["jobs"] == 96 and sweep["requests"] == 0 and sweep["batches"] == 3
         assert sweep["video"]["chapters_count"] == 6
+        assert sweep["video"]["web_status"] == "LOCAL_ONLY"
         assert len(read(output)["video_queue"]) == 1 and sweep["video"]["materialized"] == 0
         no_media = host / "empty"
         no_media.mkdir()
@@ -186,6 +192,7 @@ def run(exe):
                 assert not (host / "denied.json").exists()
                 result = values[7]["structuredContent"]
                 assert result["requests"] == 0 and result["pending_requests"] > 0
+                assert result["video"]["web_status"] == "NO_REQUESTS"
             return len(names)
 
         counts = {mode:rpc(mode) for mode in ("plan","studio")}

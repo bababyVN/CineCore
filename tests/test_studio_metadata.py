@@ -138,6 +138,8 @@ def test_duration_breadth_merges_search_angles_and_keeps_full_pool():
     calls = []
 
     def responses(host, route, params):
+        if host == "commons.wikimedia.org":
+            return {"query": {"pages": []}}
         calls.append((host, params["q"]))
         query = params["q"]
         return {
@@ -249,3 +251,67 @@ def test_model_selection_never_inherits_cloud_permission(monkeypatch):
         ]
         with pytest.raises(ValueError, match="image input"):
             policy.installed_model("x", vision=True)
+
+
+def test_twenty_minutes_get_original_terms_before_any_variants_and_resume():
+    jobs = [{"kind": "video", "beat": i, "start_ms": i * 20_000,
+             "text": f"harbor platform {i}"} for i in range(60)]
+    calls = []
+
+    def fetch(host, route, params):
+        query = params.get("q") or params["gsrsearch"]
+        calls.append(query)
+        return {"query": {"pages": []}, "response": {"docs": []}}
+
+    kwargs = dict(online=True, sweep=True, duration_minutes=20,
+                  max_requests=20, fetch=fetch, pause=lambda _: None)
+    page = research.discover(jobs, **kwargs)
+    assert len(calls) == page["video"]["minutes_with_response"] == 20
+    assert page["video"]["web_status"] == "PARTIAL"
+    assert not page["video"]["discovery_pool_complete"]
+    assert all("archive footage" not in query for query in calls)
+    assert [r["beat"] for r in page["results"] if r["providers_succeeded"]] == list(range(0, 60, 3))
+    later = research.discover(jobs, resume=page, **kwargs)
+    assert later["reused_requests"] == 20 and len(set(calls)) == 40
+    assert all(m["with_response"] == 2 for m in later["video"]["minutes_on_page"])
+    assert later["video"]["minutes_with_candidates"] == 0
+
+
+def test_failed_search_is_not_coverage_and_generated_words_are_not_evidence():
+    jobs = [{"beat": 7, "kind": "video", "start_ms": 60000, "text": "violinist bows"}]
+    def search(fetch, cap):
+        return research.discover(jobs, online=True, sweep=True, candidate_target=80,
+                                 max_requests=cap, fetch=fetch, pause=lambda _: None)
+    offline = mock.Mock(side_effect=OSError("unavailable"))
+    assert search(offline, 0)["video"]["web_status"] == "NO_REQUESTS"
+    failed = search(offline, 8)
+    assert failed["video"]["web_status"] == "NO_RESPONSE"
+    assert failed["successful_requests"] == 0 and not failed["video"]["discovery_pool_complete"]
+    variants = []
+    def unrelated(host, route, params):
+        variants.append(params.get("q") or params["gsrsearch"])
+        return {"query": {"pages": []}, "response": {"docs": [
+            {"title": "Behind the scenes original quality", "identifier": "wrong"}]}}
+    assert search(unrelated, 20)["video_queue"] == []
+    assert any("behind the scenes" in phrase for phrase in variants)
+    for bad in ({"start_ms": -1}, {"start_ms": True}, {"_source_job_index": 1}):
+        with pytest.raises(ValueError):
+            research.discover([{**jobs[0], **bad}], online=True, fetch=offline)
+
+
+def test_one_paused_provider_cannot_starve_alternating_minutes():
+    jobs = [{"kind": "video", "beat": i, "start_ms": i * 15000, "text": f"steamer arrives {i}"}
+            for i in range(80)]
+    def fetch(host, route, params):
+        if host == "commons.wikimedia.org":
+            raise OSError("busy")
+        return {"response": {"docs": []}}
+
+    result = research.discover(jobs, online=True, sweep=True, duration_minutes=20,
+                               fetch=fetch, pause=lambda _: None)
+    assert result["requests"] == 24 and len(result["provider_errors"]) == 1
+    assert result["successful_requests"] == 23
+    assert result["video"]["minutes_with_response"] == 20
+    assert result["video"]["minutes_with_candidates"] == result["auto_approved"] == 0
+    assert result["pending_requests"] + result["successful_requests"] == result["planned_provider_queries"]
+    assert result["video"]["web_status"] == "PARTIAL"

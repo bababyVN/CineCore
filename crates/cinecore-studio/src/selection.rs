@@ -696,7 +696,17 @@ pub(crate) fn compose(
                 if let Some(prev) = previous {
                     let b = &v.atoms[prev.index];
                     if a.same_source(b) {
-                        run = run.saturating_add(path.run);
+                        // Film analysis can compare distinct scenes in the same film.
+                        // Unknown scenes and custom profiles keep the original source limit.
+                        let new_scene = genres[i].0 == "film_analysis"
+                            && !a.scene_id.trim().is_empty()
+                            && !b.scene_id.trim().is_empty()
+                            && a.scene_id != b.scene_id
+                            && row.picture == Some(Picture::Footage)
+                            && prev.picture == Some(Picture::Footage);
+                        if !new_scene {
+                            run = run.saturating_add(path.run);
+                        }
                         if run > p.max_source_ms {
                             continue;
                         }

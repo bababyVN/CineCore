@@ -110,6 +110,21 @@ pub(super) fn doctor() -> Result<()> {
     let root = cinecore_ir::install_root();
     let py = python_gpu_exe();
     let has_py = py.is_file() || find(&py.to_string_lossy()).is_some();
+    // Use the same isolated environment as the packaged workers. PATH alone
+    // can point at a Windows Store alias or a different Python installation.
+    let runtime = Command::new(&py)
+        .args(["-I", "-B", "-X", "utf8", "-c", r#"import sys,json
+ok = sys.version_info >= (3, 11)
+try:
+    import cv2,numpy
+    vision = True
+except (ImportError, OSError):
+    vision = False
+print(json.dumps(dict(executable=sys.executable,version=sys.version.split()[0],supported=ok,vision=vision)))"#])
+        .output().ok().filter(|p| p.status.success())
+        .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p.stdout).ok())
+        .unwrap_or_default();
+    let metadata_ready = runtime["supported"] == true;
     let node = find("node");
     let has_mcp = node.is_some();
     let tools = ["ffmpeg", "ffprobe", "yt-dlp", "ollama", "node", "cargo"]
@@ -141,15 +156,18 @@ pub(super) fn doctor() -> Result<()> {
         "{}",
         json!({"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,
         "architecture":std::env::consts::ARCH,"home":root,"cli":std::env::current_exe()?,
-        "metadata":true,"mcp_files_and_node":has_mcp,
+        "metadata":true,"mcp_files_and_node":has_mcp,"runtime":runtime,
+        "readiness":{"discovery":metadata_ready,"web_checked":false,
+            "reference_compare":metadata_ready && runtime["vision"] == true &&
+                tools["ffmpeg"].is_some() && tools["ffprobe"].is_some()},
         "studio":{"embedded_workers":true,"source_checkout_required":false,
              "guide":"studio-guide","start":"studio-start","mcp":"studio-mcp",
              "installed_skill":super::skill::installed_root().is_some(),
              "search":{"sweep":true,"resume":true,"online_by_default":false},
-             "can_plan_without_python":true,"chapter_map":true},
+             "can_plan_without_python":true,"chapter_map":true,"minute_map":true},
         "python":py,"python_found":has_py,"workers":components,
         "tools":tools,"studio_cloud_ai":false,"inference_checked":false,
-        "note":"File discovery only. Python package, GPU, codec, rights and media quality checks are separate."})
+        "note":"Local interpreter and package probe only. Network access, provider results, GPU, codecs, rights and media quality require separate checks."})
     );
     Ok(())
 }

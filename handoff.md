@@ -3,6 +3,20 @@
 ## Mục tiêu
 Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chuẩn là nghiên cứu → dựng → tự xem/nghe → sửa → kiểm chứng. CineCore là thành phần ngoài, agent giữ ý đồ và bằng chứng.
 
+## Kiểm tra phim dài · 29/12
+- Đối chứng tại `79e39ff`. Mẫu dài 19:16,96. Bản thử đứng hình và mất tiếng 08:05–08:55 vẫn được `reference-compare` cho PASS 96,38. Báo cáo ở `work/longform-1229/before.json`.
+- Medium, 96 yêu cầu giả lập, 4 phút phủ 4/4, 20 phút phủ 6/20 (9/300 nhịp). Thử riêng API công khai với 2 cụm từ được duyệt có 3 phản hồi thành công, một lần Commons báo bận. Không suy diễn nguyên nhân trên máy khác khi chưa có log.
+
+- Sau sửa lịch, 24 yêu cầu mô phỏng chạm 20/20 phút ở cả ba mức. Medium 96 yêu cầu chạm 96/300 nhịp. Chuyển trang và resume cùng revision bao phủ 300/300 nhịp sau 13/4/2 trang Low/Medium/High. Đây là phản hồi mô phỏng, chưa phải cảnh được chọn. Kiểm thử gói độc lập 30 phút và 9 bài metadata đạt. Dữ liệu ở `work/longform-1229/{plain-coverage-after,all-pages}.json`.
+
+- Đo 20 khoảng trên mẫu 1080p và proxy. So mẫu với proxy sạch PASS 98,53. Bản hỏng chuyển thành REVIEW duy nhất phút 9, mất tiếng 485018–535011 ms, hình giữ 51042 ms. Dựng lại vùng 482–537 s từ nguồn sạch trả PASS 99,67. Xem `work/longform-1229/{control,after,repaired}.json`. Đây là kiểm thử kỹ thuật, chưa phải một tác phẩm độc lập.
+
+- Hoán đổi hình phút 9 và 17, giữ tiếng. Bản đo thuần nhịp PASS 99,27. Thêm đối chiếu dHash cho hai bản có chung đa số khung mẫu, trả REVIEW [9, 17] cùng điểm. Không áp thứ tự cảnh giữa hai tác phẩm khác nhau. Gọi 4 API công khai, 3 thành công, 16 URL, 0 cảnh được duyệt tự động. Mô phỏng mất một kho vẫn phủ 20/20 phút trong 24 yêu cầu. 10 bài metadata, 10 bài đo phim và 38 bài Rust đạt.
+
+- Hợp đồng giả lập 300 nhịp x 4 giây từ một phim với các cảnh khác nhau. Bản cũ để trống 75 nhịp. Bản sửa chọn 300/300 và đợi duyệt đủ 20 phút. Thay trim 9,17 → REVIEW 9,17. Xóa chứng cứ cuối → BLOCK 20. Ghi đè minute-plan.json không qua được. Mốc giả lập ở `work/longform-1229/review-checks.json`. Gói nghe trên proxy lỗi Low/Medium/High có 20/39/58 WAV, đủ 20 khoảng, phát hiện khoảng câm ở phút 9.
+
+- Long-form worker có preflight runtime trong `doctor`, dùng đúng Python `.studio-venv` khi có, và embedded reference worker giống nhau ở CLI/MCP. Tìm web mặc định 24 request mỗi sweep có resume, không tự mở rộng thành hàng nghìn request. Hai bản skill byte-identical và hướng dẫn đã có `minute-plan.json` cùng `minute_reviews`.
+
 ## Cài lần đầu và dùng kịch bản · 29/12
 - Một tin nhắn dùng cho cài mới và thay bản cũ, lấy hướng dẫn trực tiếp từ `main`. Thử với hai bản cùng số 0.10.0 (tag `v0.10.0` và mã tại `e63db04`) trên ba hồ sơ tách biệt. Đã xác nhận xung đột khi ghi đè, cài thử riêng, khôi phục, chuyển gói, đọc TXT, gỡ gói thử cũ và giữ nguyên dữ liệu mẫu. Không đụng bản cài thật. Log `work/handoff/logs/old-install-upgrade-1229.log`.
 - GitHub `v0.10.0` giữ ở `a11c4e7`. Bản tải sạch `9676fcc` trên Windows, Python 3.12 trong venv, `pip install -e .`, GNU build và `doctor` chạy được. `studio-plan` và `studio-check` trên ví dụ đều PASS. Log ở `work/handoff/logs/nontech-*-1229.log`.
@@ -12,7 +26,7 @@ Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chu�
 - Đã đối chiếu hướng dẫn tiếng Việt và tiếng Anh công khai tại `4ac452a`. Đã thử lại cài sạch trên Windows trong `Máy mới` với bản sửa MinGW, Python cp1252 và hồ sơ `Khách mới`. Ví dụ PASS, dự án `Video đầu tiên` nhận TXT. Lỗi sao chép giả lập vẫn giữ tệp chạy cũ. MinGW cần đường dẫn tạm ASCII. Bản chuyển tiếp ở `outputs/CineCore-hai-tin-nhan-cho-nguoi-moi.txt`.
 
 ## Đã kiểm chứng
-- `python -m pytest -q work/CineCore` đạt **107 passed** ở vòng kiểm chứng mới nhất.
+- `python -m pytest -q` đạt **113 passed** ở vòng kiểm chứng cuối. `cargo +stable-x86_64-pc-windows-gnu test --locked -p cinecore-studio` đạt 38 bài, CLI contract và skill contract đều đạt.
 - Hook control `outputs/CineCore-hook-remake-v20/remake-source-performance-60s.mp4` là 60 giây đầu file người dùng, 1920x1080, 23.98 fps, stereo 48 kHz, −16.4 LUFS, 3.8 LU LRA.
 - Independent cut tốt nhất hiện tại `outputs/CineCore-hook-remake-v24/review.mp4`, 49 picture decisions, audio source-control gốc, 60 giây, 1920x1080, 24 fps, stereo 48 kHz. So sánh ở `outputs/CineCore-hook-remake-v24/compare-v20-v24.mp4`.
 - Benchmark bám mẫu `outputs/CineCore-hook-remake-v27-reference-faithful/review.mp4` và demo tiện mở `outputs/CineCore-hook-demo-60s.mp4`. Đây là benchmark, không gọi là independent remake.

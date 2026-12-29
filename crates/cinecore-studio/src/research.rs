@@ -384,6 +384,7 @@ pub(crate) fn graphic(brief: &StudioBrief, c: &EvidenceContract, n: &StoryNode) 
 #[derive(Debug, Clone, Serialize)]
 pub struct Query {
     pub beat: usize,
+    pub start_ms: u64,
     /// Original chapter label and unique position in narration order.
     pub chapter: Option<u32>,
     pub chapter_index: usize,
@@ -546,6 +547,7 @@ pub(super) fn discovery(
             }
             rows.push(Query {
                 beat: n.id,
+                start_ms: decision.start_ms,
                 chapter: n.section_number,
                 chapter_index: decision.chapter_index,
                 kind,
@@ -676,7 +678,17 @@ pub(super) fn discovery(
         offset <= total_jobs,
         "Query offset exceeds the current schedule. Replan from offset 0."
     );
+    // Preserve chapter order within each pass, but give every minute a turn
+    // before a dense passage spends another slot on the same page.
+    let mut rounds = vec![0usize; decisions.len()];
+    let mut visits = BTreeMap::new();
     let mut order = chapter_order(videos);
+    for &i in &order {
+        let count = visits.entry(decisions[i].start_ms / 60_000).or_insert(0);
+        rounds[i] = *count;
+        *count += 1;
+    }
+    order.sort_by_key(|&i| rounds[i]);
     order.extend(chapter_order(other));
     let mut pending: std::collections::VecDeque<_> = order
         .into_iter()

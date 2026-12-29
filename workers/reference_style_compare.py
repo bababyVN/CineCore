@@ -11,6 +11,7 @@ import math
 import re
 import subprocess
 from pathlib import Path
+from statistics import median
 
 try:
     from .style_dna import extract_style_dna
@@ -24,10 +25,10 @@ def _ratio_delta(candidate: dict, reference: dict, key: str) -> float:
     return float(candidate.get(key, 0.0)) - float(reference.get(key, 0.0))
 
 
-def extract_audio_dna(video: Path) -> dict:
+def extract_audio_dna(video: Path, windows: list[dict] | None = None) -> dict:
     """Measure the release-critical audio properties without an AI listener."""
     probe = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a:0",
         "-show_entries", "stream=sample_rate,channels,duration",
         "-of", "json", str(video)
     ], text=True, timeout=30))
@@ -35,12 +36,26 @@ def extract_audio_dna(video: Path) -> dict:
     if not streams:
         return {"has_audio": False}
     stream = streams[0]
-    log = subprocess.run([
-        "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(video),
-        "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=verbose",
+    proc = subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-protocol_whitelist", "file,pipe",
+        "-i", str(video), "-map", "0:a:0", "-af",
+        r"ebur128=peak=true:framelog=verbose:metadata=1,aselect=not(mod(n\,10)),"
+        "ametadata=mode=print:key=lavfi.r128.S:file=-",
         "-f", "null", "-"
-    ], capture_output=True, text=True, check=True, timeout=180).stderr
-    summary = log.rsplit("Summary:", 1)[-1]
+    ], capture_output=True, check=True, timeout=max(180, float(stream.get("duration") or 0)))
+    summary = proc.stderr.decode("utf-8", "replace").rsplit("Summary:", 1)[-1]
+    if windows:
+        levels = [[] for _ in windows]
+        for timestamp, level in re.findall(rb"pts_time:(\S+)\s+lavfi\.r128\.S=([-.\d]+)", proc.stdout):
+            # The first complete 3 s measurement is available at t=3.
+            t = float(timestamp)
+            if 3 <= t < 60 * len(levels):
+                levels[int(t // 60)].append(float(level))
+        for window, values in zip(windows, levels):
+            # ebur128 may omit finite readings on digital silence.
+            expected = (window["end_ms"] - window["start_ms"]) / 1000
+            if values and len(values) >= expected / 2:
+                window["median_short_term_lufs"] = round(median(values), 1)
 
     def metric(label: str, fallback: float) -> float:
         match = re.search(rf"{re.escape(label)}:\s*(-?[0-9.]+)", summary)
@@ -55,6 +70,64 @@ def extract_audio_dna(video: Path) -> dict:
         "true_peak_dbtp": metric("Peak", -120.0),
         "lra_lu": metric("LRA", 0.0),
     }
+
+
+def _same_sequence(a: dict, b: dict) -> bool:
+    x, y = a.get("frame_hashes", []), b.get("frame_hashes", [])
+    return len(x) == len(y) == 8 and sum(
+        (int(i, 16) ^ int(j, 16)).bit_count() <= 6 for i, j in zip(x, y)
+    ) >= 7
+
+
+def _local_issues(reference: dict, candidate: dict) -> list[dict]:
+    """Find local outliers without requiring aligned films or a fixed cutting rate."""
+    windows = candidate.get("minute_windows", [])
+    if not windows:
+        return []
+    source = reference.get("minute_windows", [])
+    full = [w for w in source if w["end_ms"] - w["start_ms"] == 60000]
+    issues = []
+    for key, floor, action in [
+        ("silence", 4000, "listen for lost dialogue, ambience or a deliberate pause"),
+        ("freeze", 8000, "inspect the held frame and verify its editorial purpose"),
+    ]:
+        field = key + "_intervals_ms"
+        longest = max((b - a for a, b in reference.get(field, [])), default=0)
+        for a, b in candidate.get(field, []):
+            if b - a > max(floor, longest * 1.25):
+                issues.append({"metric": key, "start_ms": a, "end_ms": b, "action": action})
+
+    levels = [w["median_short_term_lufs"] for w in full if "median_short_term_lufs" in w]
+    cuts = [w["cuts"] for w in full]
+    # A different production may have a different structure. Only check a re-order
+    # against the source when most of the workprint demonstrably shares its timeline.
+    aligned = (len(source) == len(windows) >= 4 and
+               sum(_same_sequence(a, b) for a, b in zip(source, windows)) > len(windows) / 2)
+    for index, w in enumerate(windows):
+        span = w["end_ms"] - w["start_ms"]
+        def flag(metric, action):
+            issues.append({"metric": metric, "start_ms": w["start_ms"], "end_ms": w["end_ms"],
+                           "action": action})
+
+        if span >= 5000 and not w["visual_samples"]:
+            flag("missing_samples", "check that the workprint can be decoded on this machine")
+        prior = next((i + 1 for i in range(index) if _same_sequence(w, windows[i])), None)
+        if prior:
+            flag("loop", f"compare the repeated sequence with minute {prior}")
+        if aligned and not _same_sequence(w, source[index]):
+            moved = next((i + 1 for i, src in enumerate(source) if _same_sequence(src, w)), None)
+            if moved:
+                flag("order", f"check the picture from reference minute {moved} against the current dialogue")
+        if span < 15000:
+            continue
+        if w["visual_repetition_ratio"] > max(0.35, max((v["visual_repetition_ratio"] for v in full), default=0) + 0.1):
+            flag("repetition", "check whether a repeated image advances the narration")
+        if span == 60000 and cuts and (w["cuts"] < min(cuts) * 0.5 or w["cuts"] > max(cuts) * 1.75):
+            flag("pace", "check the change of pace against the argument and reaction shots")
+        level = w.get("median_short_term_lufs")
+        if levels and level is not None and not min(levels) - 6 <= level <= max(levels) + 6:
+            flag("level", "audition the level change against both neighbouring passages")
+    return issues
 
 
 def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
@@ -92,6 +165,11 @@ def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
     def add(priority: str, metric: str, message: str, action: str) -> None:
         recommendations.append({"priority": priority, "metric": metric, "message": message, "action": action})
 
+    local = _local_issues(reference, candidate)
+    minutes = sorted({m for i in local for m in range(i["start_ms"] // 60000 + 1, (i["end_ms"] - 1) // 60000 + 2)})
+    for issue in local:
+        add("high", "minute." + issue["metric"], "local outlier, verify intent before repair", issue["action"])
+        recommendations[-1].update(start_ms=issue["start_ms"], end_ms=issue["end_ms"])
     if abs(drift["cuts_per_min"]) > 8:
         add("high", "cuts_per_min", "pacing drift is large", "revisit shot boundaries before adding motion effects")
     elif abs(drift["cuts_per_min"]) > 4:
@@ -142,24 +220,28 @@ def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
         "status": "PASS" if not recommendations and score >= 85 else "REVIEW",
         "mode": mode,
         "iteration_ceiling": MODE_LIMITS[mode],
+        "minutes_checked": len(candidate.get("minute_windows", [])),
+        "minutes_to_review": minutes,
         "score": score,
         "reference": reference,
         "candidate": candidate,
         "drift": drift,
         "recommendations": recommendations,
-        "next": recommendations[0] if recommendations else {"action": "release or run a human creative review"},
+        "next": recommendations[0] if recommendations else {"action": "review scene meaning, transitions and sound before release"},
     }
 
 
 def run(reference_video: Path, candidate_video: Path, out: Path, mode: str = "medium") -> dict:
     reference_video = reference_video.resolve(strict=True)
     candidate_video = candidate_video.resolve(strict=True)
-    if reference_video == candidate_video:
+    if any(out.resolve() == path or (out.exists() and out.samefile(path)) for path in (reference_video, candidate_video)):
+        raise ValueError("Choose an output different from both input videos")
+    if reference_video.samefile(candidate_video):
         raise ValueError("reference and candidate must be different videos")
     reference_dna = extract_style_dna(reference_video)
     candidate_dna = extract_style_dna(candidate_video)
-    reference_dna["audio"] = extract_audio_dna(reference_video)
-    candidate_dna["audio"] = extract_audio_dna(candidate_video)
+    reference_dna["audio"] = extract_audio_dna(reference_video, reference_dna["minute_windows"])
+    candidate_dna["audio"] = extract_audio_dna(candidate_video, candidate_dna["minute_windows"])
     result = compare_dna(reference_dna, candidate_dna, mode)
     result["reference_video"] = str(reference_video)
     result["candidate_video"] = str(candidate_video)
@@ -176,7 +258,8 @@ def main() -> int:
     ap.add_argument("--mode", choices=tuple(MODE_LIMITS), default="medium")
     args = ap.parse_args()
     result = run(args.reference, args.candidate, args.out, args.mode)
-    print(json.dumps({"out": str(args.out), "status": result["status"], "score": result["score"]}, ensure_ascii=False))
+    print(json.dumps({"out": str(args.out), **{k: result[k] for k in
+                      ("status", "score", "minutes_checked", "minutes_to_review", "next")}}, ensure_ascii=False))
     return 0
 
 

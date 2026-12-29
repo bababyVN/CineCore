@@ -14,7 +14,7 @@ use cinecore_ir::{
     SolvedTimeline, StoryNode, StudioBinding, VaultStore,
 };
 pub use emotional_timing::{TimingAdjustment, TimingReport};
-pub use footage::MediaMixReport;
+pub use footage::{MediaMixReport, Minute};
 pub use model::*;
 pub use project::*;
 pub use research::{hunt_queries, inspect_claims, ClaimReview, Query, SearchWindow};
@@ -86,6 +86,7 @@ pub struct StudioReport {
     pub score: Score,
     pub timing: TimingReport,
     pub media_mix: MediaMixReport,
+    pub minutes: Vec<Minute>,
     pub discovery: Vec<Query>,
     pub search_window: SearchWindow,
     pub credits: BTreeMap<String, String>,
@@ -106,6 +107,8 @@ impl StudioReport {
             "video_queries":self.discovery.iter().filter(|q| q.kind == "video").count(),
             "beats_with_video_queries":video_jobs.len(),
             "chapter_count":chapters,
+            "minute_count":self.minutes.len(),
+            "minutes_to_review":self.minutes.iter().filter(|m|m.status != Status::Pass).map(|m|m.minute).collect::<Vec<_>>(),
             "query_offset":window.offset,
             "next_query_offset":window.next_offset,
             "query_limit":window.max_queries,
@@ -122,9 +125,11 @@ impl StudioReport {
             } else if window.max_queries == 0 && window.total_jobs > 0 {
                 "Search is disabled by max_queries. Preserve that limit, use authorized local material or ask the agent to review the budget."
             } else if !video_jobs.is_empty() {
-                "Review chapter-plan.json and video-queries.json. Run studio-discover --sweep on reviewed queries. Check pending requests and next_query_offset before claiming coverage. Acquire and inspect actual clips."
+                "Read minute-plan.json. Sweep reviewed video queries in small batches. Verify web_status and coverage. Continue on the same revision with next_query_offset. Acquire and inspect actual clips."
             } else if window.next_offset.is_some() {
                 "Review research.json and continue the same revision with studio-plan --query-offset using next_query_offset."
+            } else if self.minutes.iter().any(|m| m.review_issue.is_some()) {
+                "Watch and listen to the flagged minutes and joins. Record minute_reviews in studio.json against the current cut in minute-plan.json. Replan and check."
             } else if self.status == Status::Pass {
                 "Check solved.json and verify local assets before Studio export."
             } else {
@@ -765,9 +770,10 @@ pub fn plan_at(
     }
     let (discovery, search_window) =
         research::discovery(b, &nodes, bp.premixed, &decisions, &missing, query_offset)?;
+    let minutes = footage::minutes(b, &decisions, &tl, &edits, &score)?;
     let status = if !global.is_empty() || !blocked.is_empty() {
         Status::Block
-    } else if !review.is_empty() {
+    } else if !review.is_empty() || minutes.iter().any(|m| m.review_issue.is_some()) {
         Status::Review
     } else if policy.requires_final_review {
         // Flagship and research modes may produce a clean technical plan, but
@@ -793,7 +799,7 @@ pub fn plan_at(
     });
     let report=StudioReport{schema:1,project_id:b.project_id.clone(),intent:b.intent.clone(),mode:b.mode,mode_policy:policy,status,revision,
         scope:"Metadata plan only. Requires local materialization and editorial viewing for quality assessment.",
-        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,media_mix,discovery,search_window,credits,
+        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,media_mix,minutes,discovery,search_window,credits,
         questions:vec!["What will the intended viewer understand from these pictures alone?".into(),
             "Where does the intended emotional turn land, and is there enough time to register it?".into(),
             "Which next question keeps the viewer watching? Use only local user/agent feedback.".into()]};

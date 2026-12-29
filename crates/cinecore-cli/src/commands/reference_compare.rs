@@ -24,7 +24,6 @@ pub(super) struct Options {
 
 pub(super) fn run(args: Options) -> Result<()> {
     let py = python_gpu_exe();
-    let script = worker_script_path().with_file_name("reference_style_compare.py");
     let argv = [
         "--reference",
         &args.reference.to_string_lossy(),
@@ -35,17 +34,8 @@ pub(super) fn run(args: Options) -> Result<()> {
         "--mode",
         &args.mode,
     ];
-    let output = if script.is_file() {
-        std::process::Command::new(&py)
-            .env("PYTHONUTF8", "1")
-            .arg(&script)
-            .args(argv)
-            .output()
-            .with_context(|| format!("Failed to run {}", script.display()))?
-    } else {
-        // Installed Studio skills intentionally contain one executable and no
-        // checkout workers. Keep the audit available by executing the signed,
-        // embedded worker and its one stdlib-only dependency from stdin.
+    // Keep Studio, portable MCP and checkout CLI on the exact same worker build.
+    let output = {
         let mut child = std::process::Command::new(&py)
             .env("PYTHONUTF8", "1")
             .args(["-I", "-B", "-X", "utf8", "-"])
@@ -60,10 +50,7 @@ pub(super) fn run(args: Options) -> Result<()> {
             writeln!(input, "import types, sys")?;
             writeln!(input, "m = sys.modules['style_dna'] = types.ModuleType('style_dna')")?;
             writeln!(input, "exec(compile({}, 'style_dna', 'exec'), m.__dict__)", json!(STYLE_DNA))?;
-            let source = REFERENCE_STYLE_COMPARE
-                .replace("from __future__ import annotations\r\n", "")
-                .replace("from __future__ import annotations\n", "");
-            input.write_all(source.as_bytes())?;
+            writeln!(input, "exec(compile({}, 'reference_style_compare', 'exec'))", json!(REFERENCE_STYLE_COMPARE))?;
         }
         child.wait_with_output()?
     };
@@ -73,10 +60,6 @@ pub(super) fn run(args: Options) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    println!(
-        "Reference compare -> {} ({})",
-        args.out.display(),
-        String::from_utf8_lossy(&output.stdout).trim()
-    );
+    println!("{}", String::from_utf8_lossy(&output.stdout).trim());
     Ok(())
 }
