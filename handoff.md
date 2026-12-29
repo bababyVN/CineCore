@@ -208,3 +208,10 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - All five required local models are `ready`: SigLIP2, GroundingDINO tiny, SAM2.1 Hiera tiny, Depth Anything V2 Small and faster-whisper small. Extras and `pip check` passed. The model report is `work/CineCore/.local/model-warmup-report.json`.
 - SFX, doctor, example plan/check and text-only factory intake passed. F5-TTS was skipped after its separate research resolver was interrupted. The active personalized skill was preserved and the new skill remains staged, so `install-report.json` correctly says `DEGRADED` rather than claiming a complete host switch.
 - Long log: `work/handoff/logs/full-model-warm-1229.log`.
+
+## Stable old-prompt contract · 29/12/2026
+- Added `_old_prompt_contract` to `tools/install.py`. `--full` now refuses to proceed when the public beginner prompts, full extras, local model warmup, MCP files, packaged skill or mirrored `.agent` skill are missing or inconsistent.
+- Added `tests/test_beginner_install_contract.py::test_full_installer_is_the_only_release_path_for_the_old_prompt` and `docs/STABLE_OLD_PROMPT_CONTRACT.vi.md`. Future features must be reachable from the unchanged beginner prompt and must be fast-forwarded to `main` before being described as installable.
+- Verified targeted installer and prompt tests **8 passed**, full Python suite **126 passed**, `git diff --check` passed, and the old-prompt bootstrap command completed its contract, CUDA, MCP, SFX, plan/check and text-only intake steps.
+- The latest local smoke report is `DEGRADED` only because the active personalized skill was preserved and this verification used `--skip-models --skip-f5`. CUDA runtime is `ready` with tensor sum `4.0`; the replacement skill is staged under `.local/staged-skills/codex`.
+- Long log: `work/handoff/logs/stable-old-prompt-contract-1229.log`.

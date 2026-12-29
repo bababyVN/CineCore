@@ -87,6 +87,66 @@ def build_release(root: Path, command: list[str], binary: Path, env: dict[str, s
 EXTRAS = "vision-gpu,crawler,audio-pro,review,scale,stems,test"
 
 
+def _old_prompt_contract(root: Path) -> dict:
+    """Refuse a full install when the one beginner prompt cannot carry the release.
+
+    The public beginner prompt is the compatibility boundary for new machines.
+    Keep this check deliberately boring and local so a feature cannot land only
+    in a checkout while the prompt-driven installer silently omits it.
+    """
+    required_files = (
+        "docs/BEGINNER_INSTALL_PROMPT.vi.md",
+        "docs/BEGINNER_INSTALL_PROMPT.md",
+        "tools/install.py",
+        "requirements.txt",
+        "mcp/studio.mjs",
+        "mcp/cinecore-mcp.mjs",
+        "skills/cinecore-studio/SKILL.md",
+        "skills/cinecore-studio/agents/openai.yaml",
+        ".agent/skills/cinecore-studio/SKILL.md",
+        ".agent/skills/cinecore-studio/agents/openai.yaml",
+    )
+    errors: list[str] = [str(path) for path in required_files if not (root / path).is_file()]
+    if errors:
+        return {"name": "old_prompt_contract", "status": "failed", "errors": errors}
+
+    vi = (root / "docs/BEGINNER_INSTALL_PROMPT.vi.md").read_text(encoding="utf8")
+    en = (root / "docs/BEGINNER_INSTALL_PROMPT.md").read_text(encoding="utf8")
+    vi_markers = (
+        "https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.vi.md",
+        "python tools/install.py --full --client <HOST>",
+        "gồm GPU/CUDA, extras, model local, SFX, MCP, skill và smoke test bằng kịch bản chữ.",
+        "vision-gpu,crawler,audio-pro,review,scale,stems,test",
+        "warm_models.py",
+        "install-report.json",
+    )
+    en_markers = (
+        "https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.md",
+        "python tools/install.py --full --client <HOST>",
+        "including GPU/CUDA, all extras, local models, SFX, MCP, the skill and a text-only smoke test.",
+        "vision-gpu,crawler,audio-pro,review,scale,stems,test",
+        "warm_models.py",
+        "install-report.json",
+    )
+    errors.extend(f"vi prompt missing: {marker}" for marker in vi_markers if marker not in vi)
+    errors.extend(f"en prompt missing: {marker}" for marker in en_markers if marker not in en)
+    installer = (root / "tools/install.py").read_text(encoding="utf8")
+    installer_markers = (
+        "def full_install(", "--full", "--client", "warm_models.py",
+        "install-skill", "mcp_profile", "text_intake_smoke", "binary_sha256",
+    )
+    errors.extend(f"installer missing: {marker}" for marker in installer_markers if marker not in installer)
+    if f"-e .[{EXTRAS}]" not in (root / "requirements.txt").read_text(encoding="utf8"):
+        errors.append("requirements.txt does not expose the full extras set")
+    for left, right in (
+        ("skills/cinecore-studio/SKILL.md", ".agent/skills/cinecore-studio/SKILL.md"),
+        ("skills/cinecore-studio/agents/openai.yaml", ".agent/skills/cinecore-studio/agents/openai.yaml"),
+    ):
+        if (root / left).read_bytes() != (root / right).read_bytes():
+            errors.append(f"packaged skill copies differ: {left} != {right}")
+    return {"name": "old_prompt_contract", "status": "ready" if not errors else "failed", "errors": errors}
+
+
 def venv_python(root: Path) -> Path:
     return root / (".studio-venv/Scripts/python.exe" if os.name == "nt" else ".studio-venv/bin/python")
 
@@ -210,6 +270,17 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
     """
     report_path = root / "install-report.json"
     steps: list[dict] = []
+    contract = _old_prompt_contract(root)
+    steps.append(contract)
+    if contract["status"] != "ready":
+        report_path.write_text(json.dumps({
+            "schema": 1,
+            "full_install": True,
+            "status": "FAILED",
+            "steps": steps,
+            "git_revision": _git_revision(root),
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+        return 1
     py = venv_python(root)
     if not py.is_file():
         steps.append(_step(root, "python_venv", [sys.executable, "-m", "venv", str(root / ".studio-venv")]))
@@ -307,7 +378,7 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
             base = json.loads(report_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, TypeError):
             base = {}
-    critical = {"python_venv", "pip_bootstrap", "extras", "torch_cuda_install", "pip_check", "torch_runtime", "mcp_profile",
+    critical = {"old_prompt_contract", "python_venv", "pip_bootstrap", "extras", "torch_cuda_install", "pip_check", "torch_runtime", "mcp_profile",
                 "local_models", "rust_binary", "skill_and_mcp", "plan_smoke", "check_smoke",
                 "text_intake_smoke"}
     critical_rows = [row for row in steps if row.get("name") in critical]

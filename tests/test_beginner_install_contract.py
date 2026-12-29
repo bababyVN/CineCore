@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from tools import install
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -28,3 +30,8 @@ def test_skill_routes_creative_review_to_the_strongest_available_brain():
     assert 'adversarial editor' in skill
     assert 'human_or_multimodal_review_required' in skill
     assert 'strongest available multimodal model' in interface
+
+
+def test_full_installer_is_the_only_release_path_for_the_old_prompt():
+    result = install._old_prompt_contract(ROOT)
+    assert result['status'] == 'ready', result.get('errors')
