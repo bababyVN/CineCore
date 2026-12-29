@@ -19,3 +19,12 @@ def test_beginner_install_is_full_capability_and_matches_english_intent():
         text = (ROOT / path).read_text(encoding='utf8')
         assert 'BEGINNER_INSTALL_PROMPT' in text and ('toàn bộ luồng cài' in text or 'complete installation flow' in text)
         assert 'GPU/CUDA' in text
+
+
+def test_skill_routes_creative_review_to_the_strongest_available_brain():
+    skill = (ROOT / 'skills/cinecore-studio/SKILL.md').read_text(encoding='utf8')
+    interface = (ROOT / 'skills/cinecore-studio/agents/openai.yaml').read_text(encoding='utf8')
+    assert 'strongest model available' in skill
+    assert 'adversarial editor' in skill
+    assert 'human_or_multimodal_review_required' in skill
+    assert 'strongest available multimodal model' in interface

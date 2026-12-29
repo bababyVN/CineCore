@@ -34,6 +34,15 @@ A good result has a purposeful picture for every visual beat, real footage where
 - **B-roll discipline.** Do not leave a long narration sentence on one generic shot when the meaning changes. Break the visual plan at changes of subject, action, place, time, cause or reaction. Use a purposeful hold when the performance needs stillness. Otherwise use a varied sequence of relevant shots with continuity. Never add zoom, shake, glitch, slideshow or transition merely to disguise missing footage.
 - **Creator's first minute.** Open with a specific image, action or line and an unanswered question. Give context only after attention is earned. Build a turn, a counterpoint and a payoff before the title or explanation settles. Let one shot or sound carry a thought when that is stronger than adding another cut.
 
+## Agent brain and review routing
+
+- Use the strongest model available in the host for creative decisions. A local or small model may parse files, transcribe, index and rank a large candidate pool, but it must not be the final judge of story, irony, performance, image specificity, sound taste or emotional timing when a stronger multimodal model is available.
+- Split the work into two roles even inside one session. The **director** proposes the promise, beat map, shot and sound choices. The **adversarial editor** tries to reject each choice for generic imagery, wrong action, weak cause/reaction, repeated framing, dead sound, awkward text or an unsupported claim. Promote only choices that survive both passes.
+- Use three review passes after every meaningful render. Check source evidence and rights, then picture logic and rhythm, then audio and voice performance. Patch the weakest beat first. Do not spend another search or render pass on a beat that already passes while a visible mismatch remains elsewhere.
+- Keep a compact `director-review.json` beside the latest plan or render. For every beat record the proposition, selected source and observed window, what the viewer should notice, the failure risk, the critic's decision and the next patch. A score without this evidence is a lead, not a promotion.
+- If the host cannot see and hear the rendered work, generate `audio-review-packet` and the visual contact sheet, mark `human_or_multimodal_review_required`, and keep the result REVIEW. Loudness, hashes, embeddings and metadata cannot certify emotion, sarcasm, acting, visual taste or natural pauses.
+- Never let a weaker fallback model silently replace a requested High/XHigh/Max review. Record the actual model or reviewer, the missing modality and the downgrade in the handoff. Resource modes change breadth and time, while the evidence floor and adversarial review remain intact.
+
 ## Search and acquisition loop
 
 ## Reference improvement loop

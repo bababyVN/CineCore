@@ -176,3 +176,9 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - New script-first projects now default to `no_photos=true`. Photos require explicit `--allow-photos` in CLI/MCP. This blocks the silent image-slideshow fallback when footage is missing.
 - Verified at this milestone: Python **115 passed**, GNU Rust Studio **30 passed**, GNU release build passed, Node syntax check passed, and `git diff --check` passed. No real multi-GB model download was run in this workspace. Dry-run model contracts remain green.
 - Long log: `work/handoff/logs/full-install-video-first-1229.log`.
+
+## Agent brain routing · 29/12/2026
+- Synced packaged and installed Studio skills and added an explicit agent-brain contract. Creative decisions use the strongest available multimodal model. A local/small model may parse/index/rank candidates but cannot silently be the final judge of story, irony, performance, image specificity, sound taste or emotional timing.
+- Skill now separates director and adversarial-editor passes, requires a compact `director-review.json` per beat, and keeps a render `REVIEW` when the host cannot actually watch/listen. Numeric QC is not treated as emotional or creative certification.
+- Verified at this milestone: Python **116 passed**, GNU Rust Studio **30 passed**, GNU release build passed, Node syntax check passed, and `git diff --check` passed.
+- Long log: `work/handoff/logs/agent-brain-skill-1229.log`.
