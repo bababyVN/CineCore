@@ -16,6 +16,7 @@ Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chu�
 - Hợp đồng giả lập 300 nhịp x 4 giây từ một phim với các cảnh khác nhau. Bản cũ để trống 75 nhịp. Bản sửa chọn 300/300 và đợi duyệt đủ 20 phút. Thay trim 9,17 → REVIEW 9,17. Xóa chứng cứ cuối → BLOCK 20. Ghi đè minute-plan.json không qua được. Mốc giả lập ở `work/longform-1229/review-checks.json`. Gói nghe trên proxy lỗi Low/Medium/High có 20/39/58 WAV, đủ 20 khoảng, phát hiện khoảng câm ở phút 9.
 
 - Long-form worker có preflight runtime trong `doctor`, dùng đúng Python `.studio-venv` khi có, và embedded reference worker giống nhau ở CLI/MCP. Tìm web mặc định 24 request mỗi sweep có resume, không tự mở rộng thành hàng nghìn request. Hai bản skill byte-identical và hướng dẫn đã có `minute-plan.json` cùng `minute_reviews`.
+- Commit ổn định đã push lên `main` và `upgrade/edit-room`: `e00dfb0` (`Gate long-form coverage and source discovery by minute`). Báo cáo dễ đọc ở `outputs/CineCore-20p-1229/README.vi.md`.
 
 ## Cài lần đầu và dùng kịch bản · 29/12
 - Một tin nhắn dùng cho cài mới và thay bản cũ, lấy hướng dẫn trực tiếp từ `main`. Thử với hai bản cùng số 0.10.0 (tag `v0.10.0` và mã tại `e63db04`) trên ba hồ sơ tách biệt. Đã xác nhận xung đột khi ghi đè, cài thử riêng, khôi phục, chuyển gói, đọc TXT, gỡ gói thử cũ và giữ nguyên dữ liệu mẫu. Không đụng bản cài thật. Log `work/handoff/logs/old-install-upgrade-1229.log`.
