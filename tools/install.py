@@ -97,6 +97,8 @@ def _old_prompt_contract(root: Path) -> dict:
     required_files = (
         "docs/BEGINNER_INSTALL_PROMPT.vi.md",
         "docs/BEGINNER_INSTALL_PROMPT.md",
+        "docs/START_HERE.vi.md",
+        "docs/START_HERE.md",
         "tools/install.py",
         "requirements.txt",
         "mcp/studio.mjs",
@@ -130,6 +132,18 @@ def _old_prompt_contract(root: Path) -> dict:
     )
     errors.extend(f"vi prompt missing: {marker}" for marker in vi_markers if marker not in vi)
     errors.extend(f"en prompt missing: {marker}" for marker in en_markers if marker not in en)
+
+    def first_text_block(text: str) -> str:
+        start = text.find("```text\n")
+        if start < 0:
+            return ""
+        start += len("```text\n")
+        end = text.find("\n```", start)
+        return text[start:end] if end >= 0 else ""
+
+    for source, copy in ((vi, root / "docs/START_HERE.vi.md"), (en, root / "docs/START_HERE.md")):
+        if first_text_block(source) != first_text_block(copy.read_text(encoding="utf8")):
+            errors.append(f"START_HERE prompt copy differs from BEGINNER_INSTALL_PROMPT: {copy.name}")
     installer = (root / "tools/install.py").read_text(encoding="utf8")
     installer_markers = (
         "def full_install(", "--full", "--client", "warm_models.py",
