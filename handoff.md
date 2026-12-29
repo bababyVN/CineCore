@@ -16,7 +16,7 @@ Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chu�
 - Hợp đồng giả lập 300 nhịp x 4 giây từ một phim với các cảnh khác nhau. Bản cũ để trống 75 nhịp. Bản sửa chọn 300/300 và đợi duyệt đủ 20 phút. Thay trim 9,17 → REVIEW 9,17. Xóa chứng cứ cuối → BLOCK 20. Ghi đè minute-plan.json không qua được. Mốc giả lập ở `work/longform-1229/review-checks.json`. Gói nghe trên proxy lỗi Low/Medium/High có 20/39/58 WAV, đủ 20 khoảng, phát hiện khoảng câm ở phút 9.
 
 - Long-form worker có preflight runtime trong `doctor`, dùng đúng Python `.studio-venv` khi có, và embedded reference worker giống nhau ở CLI/MCP. Tìm web mặc định 24 request mỗi sweep có resume, không tự mở rộng thành hàng nghìn request. Hai bản skill byte-identical và hướng dẫn đã có `minute-plan.json` cùng `minute_reviews`.
-- Commit ổn định đã push lên `main` và `upgrade/edit-room`: `e00dfb0` (`Gate long-form coverage and source discovery by minute`). Báo cáo dễ đọc ở `outputs/CineCore-20p-1229/README.vi.md`.
+- Commit ổn định hiện tại đã push lên `main` và `upgrade/edit-room`: `7837dd2` (`Shorten beginner install prompt`). Các commit nền tảng trước đó gồm `bccbe37` và `e00dfb0`. Báo cáo dễ đọc ở `outputs/CineCore-20p-1229/README.vi.md`.
 
 ## Cài đầy đủ cho máy mới · 29/12
 - Máy mới trước đây chỉ cài lõi vì `BEGINNER_INSTALL_PROMPT` nói thư viện nặng chỉ bổ sung khi cần. Đã hợp nhất luồng beginner với full install. Prompt mới cài toàn bộ extras `vision-gpu,crawler,audio-pro,review,scale,stems,test`, warm model local bằng `tools/warm_models.py`, tạo F5-TTS venv riêng, rồi build MCP và skill.
@@ -33,7 +33,7 @@ Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chu�
 - Đã đối chiếu hướng dẫn tiếng Việt và tiếng Anh công khai tại `4ac452a`. Đã thử lại cài sạch trên Windows trong `Máy mới` với bản sửa MinGW, Python cp1252 và hồ sơ `Khách mới`. Ví dụ PASS, dự án `Video đầu tiên` nhận TXT. Lỗi sao chép giả lập vẫn giữ tệp chạy cũ. MinGW cần đường dẫn tạm ASCII. Bản chuyển tiếp ở `outputs/CineCore-hai-tin-nhan-cho-nguoi-moi.txt`.
 
 ## Đã kiểm chứng
-- `python -m pytest -q` đạt **113 passed** ở vòng kiểm chứng cuối. `cargo +stable-x86_64-pc-windows-gnu test --locked -p cinecore-studio` đạt 38 bài, CLI contract và skill contract đều đạt.
+- `python -m pytest -q` đạt **115 passed** ở vòng kiểm chứng cuối. `cargo +stable-x86_64-pc-windows-gnu test --locked -p cinecore-studio` đạt 38 bài, CLI contract và skill contract đều đạt.
 - Hook control `outputs/CineCore-hook-remake-v20/remake-source-performance-60s.mp4` là 60 giây đầu file người dùng, 1920x1080, 23.98 fps, stereo 48 kHz, −16.4 LUFS, 3.8 LU LRA.
 - Independent cut tốt nhất hiện tại `outputs/CineCore-hook-remake-v24/review.mp4`, 49 picture decisions, audio source-control gốc, 60 giây, 1920x1080, 24 fps, stereo 48 kHz. So sánh ở `outputs/CineCore-hook-remake-v24/compare-v20-v24.mp4`.
 - Benchmark bám mẫu `outputs/CineCore-hook-remake-v27-reference-faithful/review.mp4` và demo tiện mở `outputs/CineCore-hook-demo-60s.mp4`. Đây là benchmark, không gọi là independent remake.
