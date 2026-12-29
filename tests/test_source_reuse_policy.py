@@ -46,3 +46,11 @@ def test_contiguous_source_intervals_are_rejected_even_after_another_origin():
 
 def test_disabled_policy_preserves_existing_local_reels():
     assert validate_plan({"schema": 1, "fps": 24, "cuts": [], "assets": {}})["enabled"] is False
+
+
+def test_explicit_source_until_is_checked_too():
+    with pytest.raises(ValueError, match="source interval"):
+        validate_plan(plan([
+            {"at": 0, "asset": "a.mp4", "in_us": 0, "until_us": 11_000_000},
+            {"at": 60, "asset": "b.mp4", "in_us": 20_000_000},
+        ]))

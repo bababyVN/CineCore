@@ -81,6 +81,12 @@ def validate_plan(data):
         source_end = int(cut.get("until_us", source_start + round(seconds * 1_000_000)))
         if source_end <= source_start:
             raise ValueError(f"source_reuse_policy invalid source interval at cut {i}")
+        source_seconds = (source_end - source_start) / 1_000_000.0
+        if source_seconds < min_seconds - 1e-6 or source_seconds > max_seconds + 1e-6:
+            raise ValueError(
+                f"public source interval at cut {i} is {source_seconds:.3f}s, "
+                f"expected {min_seconds:g}-{max_seconds:g}s"
+            )
         spans.append((i, origin, source_start, source_end))
     previous = None
     last_by_origin = defaultdict(list)
