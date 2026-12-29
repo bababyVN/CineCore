@@ -3,17 +3,12 @@
 Open [Codex, Claude Code or Antigravity](START_HERE.md#where-do-i-paste-this) on your computer. Choose a folder for the video, then **copy only this box into chat**. Keep your real script for later.
 
 ```text
-Install the latest CineCore for the app I'm using. Follow the guide at
+Install the latest CineCore for this app using the detailed prompt at
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.md
-This is a new machine. Install the strongest complete local setup automatically,
-including GPU/CUDA when supported, every Python extra, local vision and speech models,
-SFX, MCP and the skill for this app. Do not choose a lightweight core install and do not
-ask whether I want heavy libraries or models. Detect hardware, disk space and permissions.
-Test with a text-only script. Once the app runs the new version, remove
-all older copies of CineCore for this app. Roll back if the upgrade fails.
-Preserve my projects, media and settings. No paid services or private uploads.
-Handle setup for me. Explain any clicks one at a time.
-When you're done, show me how to send my script.
+This is a new machine. Read and run the complete installation flow in that file,
+including GPU/CUDA, all extras, local models, SFX, MCP, the skill and a text-only smoke test.
+No paid services or private uploads. Work automatically and ask only for mandatory admin or license approval.
+When done, report the status, paths and how to send my script.
 ```
 
 **Already installed?** Leave the old folders in place. The assistant should check the replacement first, preserve your files and tell you what it removed. Use the same message in each app you want to update.

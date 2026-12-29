@@ -17,16 +17,12 @@ The app needs local file and command access to install and run CineCore. A web c
 Copy this box into the app's **chat** and send it. Keep your real script for the next step.
 
 ```text
-Install the latest CineCore for the app I'm using. Follow the guide at
+Install the latest CineCore for this app using the detailed prompt at
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.md
-This is a new machine. Install the strongest complete local setup with every extra,
-GPU/CUDA when supported, local vision and speech models, SFX, MCP and the skill.
-Do not choose a lightweight core install or ask whether I want heavy libraries or models.
-Detect hardware, disk space and permissions. Test with a text-only script.
-Once the app runs the new version, remove all older copies of CineCore for this app.
-Roll back if the upgrade fails. Preserve my projects, media and settings.
-No paid services or private uploads. Handle setup for me and explain any clicks one at a time.
-When you're done, show me how to send my script.
+This is a new machine. Read and run the complete installation flow in that file,
+including GPU/CUDA, all extras, local models, SFX, MCP, the skill and a text-only smoke test.
+No paid services or private uploads. Work automatically and ask only for mandatory admin or license approval.
+When done, report the status, paths and how to send my script.
 ```
 
 If asked to grant access, have the assistant explain the action before accepting. Keep passwords and login codes out of chat. Wait for confirmation that the sample script worked. Reopen the app only if asked.

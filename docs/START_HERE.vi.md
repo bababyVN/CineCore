@@ -17,16 +17,12 @@
 Bấm nút sao chép ở góc khung dưới, dán vào **ô chat** rồi gửi. Chưa cần gửi kịch bản thật.
 
 ```text
-Cài CineCore mới nhất cho ứng dụng mình đang mở theo hướng dẫn tại
+Cài CineCore mới nhất cho ứng dụng này theo prompt chi tiết trong
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.vi.md
-Đây là máy mới. Cài bản đầy đủ mạnh nhất bằng toàn bộ tính năng local miễn phí,
-GPU/CUDA nếu máy hỗ trợ, toàn bộ extras, model hình và giọng, SFX, MCP và skill.
-Đừng chọn bản lõi gọn nhẹ và đừng hỏi mình có muốn cài thư viện nặng hay model hay không.
-Tự dò phần cứng, dung lượng và quyền. Thử bằng một kịch bản mẫu chỉ có chữ.
-Khi ứng dụng chạy đúng bản mới, hãy gỡ hết các bản CineCore cũ của ứng dụng này.
-Nếu lỗi, khôi phục bản cũ. Giữ nguyên dự án, tư liệu và cài đặt riêng.
-Không dùng dịch vụ trả phí hay upload dữ liệu. Tự làm giúp mình, hướng dẫn bằng tiếng Việt
-khi cần mình bấm gì. Xong thì chỉ mình cách gửi kịch bản.
+Đây là máy mới. Hãy tự đọc và chạy toàn bộ luồng cài đầy đủ trong file đó,
+gồm GPU/CUDA, extras, model local, SFX, MCP, skill và smoke test bằng kịch bản chữ.
+Không dùng dịch vụ trả phí hay upload dữ liệu. Tự làm, chỉ hỏi quyền admin hoặc license bắt buộc.
+Xong báo trạng thái, đường dẫn và cách gửi kịch bản.
 ```
 
 Khi máy hỏi cấp quyền, hãy nhờ AI giải thích thao tác đó trước khi đồng ý. Không gửi mật khẩu hay mã đăng nhập vào chat. Khi cài xong, AI sẽ báo đã thử đọc được kịch bản mẫu và cho biết có cần mở lại ứng dụng không.

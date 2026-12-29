@@ -3,17 +3,12 @@
 Mở [Codex, Claude Code hoặc Antigravity](START_HERE.vi.md#dán-tin-nhắn-ở-đâu) trên máy tính. Chọn thư mục cho video rồi **sao chép duy nhất khung này vào ô chat**. Bạn chưa cần gửi kịch bản hay tải phần mềm dựng phim.
 
 ```text
-Cài CineCore mới nhất cho ứng dụng mình đang mở theo hướng dẫn tại
+Cài CineCore mới nhất cho ứng dụng này theo prompt chi tiết trong
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.vi.md
-Đây là máy mới. Hãy cài bản đầy đủ mạnh nhất bằng toàn bộ tính năng local miễn phí,
-gồm GPU/CUDA nếu máy hỗ trợ, toàn bộ Python extras, model hiểu hình và nhận dạng giọng,
-SFX, MCP và skill cho ứng dụng hiện tại. Đừng chọn bản lõi gọn nhẹ và đừng hỏi mình
-có muốn cài thư viện nặng hay model hay không. Tự dò phần cứng, dung lượng và quyền.
-Thử bằng một kịch bản mẫu chỉ có chữ. Khi ứng dụng chạy đúng bản mới,
-hãy gỡ hết các bản CineCore cũ của ứng dụng này. Nếu lỗi, khôi phục bản cũ.
-Giữ nguyên dự án, tư liệu và cài đặt riêng. Không dùng dịch vụ trả phí hay upload dữ liệu.
-Tự làm giúp mình, hướng dẫn bằng tiếng Việt khi cần mình bấm gì.
-Xong thì chỉ mình cách gửi kịch bản.
+Đây là máy mới. Hãy tự đọc và chạy toàn bộ luồng cài đầy đủ trong file đó,
+gồm GPU/CUDA, extras, model local, SFX, MCP, skill và smoke test bằng kịch bản chữ.
+Không dùng dịch vụ trả phí hay upload dữ liệu. Tự làm, chỉ hỏi quyền admin hoặc license bắt buộc.
+Xong báo trạng thái, đường dẫn và cách gửi kịch bản.
 ```
 
 **Nếu đã cài trước đây**, đừng tự xóa thư mục CineCore. AI cần kiểm tra bản mới trước, giữ lại dữ liệu của bạn rồi báo đã gỡ bản nào. Nếu dùng nhiều ứng dụng, hãy gửi lại tin nhắn này trong từng ứng dụng muốn cập nhật.
