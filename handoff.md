@@ -169,3 +169,10 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Cách sửa được giữ là truyền `integrated_lufs` từ `production_mix` sang `quality_loop` và `sound_critic`, dùng LUFS cho chương trình từ 8 giây trở lên, giữ RMS cho audition ngắn vì integrated LUFS không ổn định ở clip rất ngắn.
 - Regression sau sửa: **115 passed**. GNU release build đạt. Apollo quality loop High `PASS 94`, −16,5 LUFS, −1,8 dBTP. Workprint ghép audio pass ở `work/creative-apollo/review-v3.mp4`.
 - Đây vẫn là pilot độc lập 60 giây, chưa phải phim 20 phút và chưa được mô tả là đã nghe bằng người trong môi trường này. Log ở `work/handoff/logs/creative-apollo-quality-loop-v4-1229.log` và `work/handoff/logs/reentry-pytest-after-integrated-lufs3-1229.log`.
+
+## Fresh-machine bootstrap and video-first default · 29/12/2026
+- Added `python tools/install.py --full --client <HOST>` as the deterministic full-local install path. It creates the venv, installs all extras, runs `pip check`, probes torch/CUDA, warms local models, builds the binary, installs the selected skill and Studio MCP, builds SFX, runs doctor and example plan/check, and records every step in `install-report.json`. F5-TTS remains isolated in `.f5-venv` and is recorded as unavailable when incompatible.
+- Beginner install prompts, README and release notes now point to this full bootstrap. The prompt remains short for new users while the detailed procedure lives in GitHub.
+- New script-first projects now default to `no_photos=true`. Photos require explicit `--allow-photos` in CLI/MCP. This blocks the silent image-slideshow fallback when footage is missing.
+- Verified at this milestone: Python **115 passed**, GNU Rust Studio **30 passed**, GNU release build passed, Node syntax check passed, and `git diff --check` passed. No real multi-GB model download was run in this workspace. Dry-run model contracts remain green.
+- Long log: `work/handoff/logs/full-install-video-first-1229.log`.

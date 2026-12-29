@@ -25,9 +25,7 @@ Lệnh tối thiểu:
 ```bash
 git clone https://github.com/bababyVN/CineCore.git
 cd CineCore
-python tools/install.py --python-venv
-python tools/install.py --install-base
-python tools/install.py --build
+python tools/install.py --full --client codex
 ```
 
 Sau đó dùng `bin/cinecore` trên macOS/Linux hoặc `bin\\cinecore.cmd` trên Windows.

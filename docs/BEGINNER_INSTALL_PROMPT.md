@@ -39,21 +39,15 @@ Once the sample works, [send your script](START_HERE.md#2-send-your-script).
 
 ### Setup commands
 
-Work in the CineCore checkout. This is a **full local installation**, not the lightweight core flow. Use `python3` or `py -3.12` where appropriate. Use the new checkout’s own environment. If an existing install uses offline `plan`, pass `--mcp-mode plan` on both installer calls until a change is authorized. Replace `<PY>` with `.studio-venv/Scripts/python.exe` on Windows or `.studio-venv/bin/python` on macOS/Linux. Replace `<HOST>` with the current app only, one of `codex`, `claude` or `antigravity`.
+Work in the CineCore checkout. This is a **full local installation**, not the lightweight core flow. The bootstrap command below is the standard path for a new machine. It creates the venv, installs every extra, warms local models, builds the binary, installs the skill/MCP, creates SFX and runs smoke checks. Long steps stay visible so an agent cannot mistake a core-only install for a complete setup. Replace `<HOST>` with the current app only, one of `codex`, `claude` or `antigravity`.
 
 ```text
-python tools/install.py --python-venv
-<PY> -m pip install --upgrade pip setuptools wheel
-<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"
-<PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json
-<PY> -m venv .f5-venv
-<F5PY> -m pip install -r requirements-f5.txt
-On Windows replace `<F5PY>` with `.f5-venv\Scripts\python.exe`, and on macOS/Linux use `.f5-venv/bin/python`. If the F5-TTS wheel is incompatible, record `unavailable` and continue without claiming it is installed.
-<PY> tools/install.py --build --mcp-mode studio --install-skill <HOST>
-<PY> -m pip check
+python tools/install.py --full --client <HOST>
 ```
 
-This is the full installation flow. After extras, run the warm-up steps in `INSTALL_ALL_PROMPT.md` for SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 and Depth Anything V2 in `CineCore/.local/models/huggingface`. Use CUDA when `torch.cuda.is_available()` is true, otherwise record a CPU fallback. Install F5-TTS, InsightFace and Ollama packages from official sources. If the Ollama executable is missing, install it from the OS vendor source and rerun `doctor`. When RAM/VRAM and disk allow it, pull one local model such as `qwen3:8b` or `qwen3:4b`, recording its ID and license. Do not silently enable research-restricted weights or background services. Record `ready`, `fallback_cpu`, `blocked_license` or `unavailable` for each component in `install-report.json`. No paid services, private uploads, voice cloning or unlicensed research-weight use.
+This command installs `vision-gpu,crawler,audio-pro,review,scale,stems,test`, runs `pip check`, `warm_models.py` for SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 and Depth Anything V2 in `CineCore/.local/models/huggingface`, builds the binary, creates the `studio` MCP profile, installs the skill for the selected host, creates SFX and checks the example. It attempts F5-TTS in a separate `.f5-venv`. If F5-TTS or an optional model is incompatible, the report records `unavailable` and the verified core install continues. CUDA is used when `torch.cuda.is_available()` is true, otherwise the report records a CPU fallback. `install-report.json` records `ready`, `failed`, `skipped` or `unavailable` for every step and never contains tokens or media.
+
+To rerun after models are already cached, use `python tools/install.py --full --client <HOST> --skip-models`. Use `--skip-f5` only when the user has explicitly chosen to omit the separate research voice environment. Do not use these flags to hide a failure without recording the reason. No paid services, private uploads, voice cloning or unlicensed research-weight use.
 
 ### Test sample data
 

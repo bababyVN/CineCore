@@ -611,6 +611,9 @@ impl StudioBrief {
             intent: bp.video_title.clone(),
             genre,
             mode: ProductionMode::Medium,
+            // A script-first project is video-first. A still is an explicit
+            // editorial choice, never the silent fallback for missing footage.
+            no_photos: true,
             beats,
             max_queries: ProductionMode::Medium.policy().max_web_queries,
             ..Default::default()

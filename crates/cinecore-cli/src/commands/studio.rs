@@ -29,6 +29,9 @@ pub(super) struct Init {
     /// Relative to project-dir. Only records a reference.
     #[arg(long)]
     pub(super) voice: Option<String>,
+    /// Opt in to still images. The default for script-first projects is video-only.
+    #[arg(long)]
+    pub(super) allow_photos: bool,
 }
 
 #[derive(clap::Args)]
@@ -133,6 +136,7 @@ pub(super) fn initialize(args: Init) -> Result<serde_json::Value> {
     let mut b = StudioBrief::new(&bp, id.clone(), args.genre);
     b.mode = mode;
     b.footage.min_video_percent = args.min_video_percent;
+    b.no_photos = !args.allow_photos;
     b.max_queries = mode.policy().max_web_queries;
     b.intent = args.intent;
     write_new(&studio, &b)?;

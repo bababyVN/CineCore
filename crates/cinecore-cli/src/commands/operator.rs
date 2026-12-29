@@ -37,6 +37,9 @@ pub(super) struct Start {
     voice: Option<String>,
     #[arg(long,value_parser=clap::value_parser!(u8).range(0..=100))]
     min_video_percent: Option<u8>,
+    /// Opt in to still images for a new project. Default is video-only.
+    #[arg(long)]
+    allow_photos: bool,
 }
 
 #[derive(Default)]
@@ -218,7 +221,7 @@ pub(super) fn start(args: Start) -> Result<()> {
     let dir = std::path::absolute(args.project_dir)?;
     if dir.join("studio.json").exists() {
         ensure!(args.srt.is_none() && args.voice.is_none() && args.genre.is_none() && args.intent.is_none()
-            && args.mode.is_none() && args.title.is_none() && args.min_video_percent.is_none(),
+            && args.mode.is_none() && args.title.is_none() && args.min_video_percent.is_none() && !args.allow_photos,
             "Existing movie preserved. Resume with only --project-dir. Change approved project data separately.");
     } else {
         let mut srt = args.srt;
@@ -236,6 +239,7 @@ pub(super) fn start(args: Start) -> Result<()> {
             intent: args.intent.context("Describe the approved intent")?,
             mode: args.mode.unwrap_or_else(|| "medium".into()),
             min_video_percent: args.min_video_percent.unwrap_or(80),
+            allow_photos: args.allow_photos,
             title: args.title,
             srt,
             voice: args.voice,

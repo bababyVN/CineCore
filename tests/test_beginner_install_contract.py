@@ -7,6 +7,9 @@ def test_beginner_install_is_full_capability_and_matches_english_intent():
     vi = (ROOT / 'docs/BEGINNER_INSTALL_PROMPT.vi.md').read_text(encoding='utf8')
     en = (ROOT / 'docs/BEGINNER_INSTALL_PROMPT.md').read_text(encoding='utf8')
     for text in (vi, en):
+        assert 'tools/install.py --full --client <HOST>' in text
+        assert 'pip check' in text
+        assert 'install-report.json' in text
         assert 'vision-gpu,crawler,audio-pro,review,scale,stems,test' in text
         assert 'warm_models.py' in text
         assert ('BEGINNER_INSTALL_PROMPT' in text and 'đầy đủ' in text) or 'complete installation flow' in text

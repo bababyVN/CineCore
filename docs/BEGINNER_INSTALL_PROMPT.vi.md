@@ -39,21 +39,15 @@ Nếu bị gián đoạn, mở lại đúng thư mục và nhắn **“Kiểm tr
 
 ### Các lệnh cài đặt
 
-Chạy tại thư mục CineCore. Đây là cài đặt **full local**, không dùng luồng lõi gọn nhẹ. Dùng `python3` hoặc `py -3.12` khi phù hợp. Dùng môi trường riêng của bản mới. Nếu máy đang dùng chế độ ngoại tuyến `plan`, truyền `--mcp-mode plan` cho cả hai lần chạy trình cài cho đến khi được phép chuyển. Thay `<PY>` bằng `.studio-venv/Scripts/python.exe` trên Windows hoặc `.studio-venv/bin/python` trên macOS/Linux, `<HOST>` bằng đúng một trong `codex`, `claude`, `antigravity`.
+Chạy tại thư mục CineCore. Đây là cài đặt **full local**, không dùng luồng lõi gọn nhẹ. Lệnh bootstrap bên dưới là đường chuẩn cho máy mới. Nó tạo venv, cài toàn bộ extras, warm model local, build binary, cài skill/MCP, tạo SFX và chạy smoke test. Các bước dài vẫn hiện tiến trình để agent không nhầm là đã xong khi mới cài lõi. Thay `<HOST>` bằng đúng một trong `codex`, `claude`, `antigravity`.
 
 ```text
-python tools/install.py --python-venv
-<PY> -m pip install --upgrade pip setuptools wheel
-<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"
-<PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json
-<PY> -m venv .f5-venv
-<F5PY> -m pip install -r requirements-f5.txt
-Windows thay `<F5PY>` bằng `.f5-venv\Scripts\python.exe`, macOS/Linux bằng `.f5-venv/bin/python`. Nếu wheel F5-TTS không tương thích, ghi `unavailable` vào report và tiếp tục, không giả vờ đã cài.
-<PY> tools/install.py --build --mcp-mode studio --install-skill <HOST>
-<PY> -m pip check
+python tools/install.py --full --client <HOST>
 ```
 
-Đây là luồng cài đầy đủ. Sau khi cài extras, chạy các bước warm-up trong `INSTALL_ALL_PROMPT.vi.md` cho SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong `CineCore/.local/models/huggingface`. Tự chọn CUDA nếu `torch.cuda.is_available()` đúng, nếu không thì dùng CPU fallback và ghi rõ. Cài package của F5-TTS, InsightFace và Ollama khi nguồn chính thức khả dụng. Nếu thiếu chương trình Ollama, tự cài từ nguồn chính thức của hệ điều hành rồi chạy lại `doctor`; nếu đủ RAM/VRAM và dung lượng, tải một model local phù hợp như `qwen3:8b` hoặc `qwen3:4b`. Ghi rõ model và license. Không tự bật weights research bị giới hạn giấy phép hoặc dịch vụ nền. Ghi `ready`, `fallback_cpu`, `blocked_license` hoặc `unavailable` cho từng thành phần vào `install-report.json`. Không dùng dịch vụ trả phí, không upload dữ liệu riêng, không nhân bản giọng và không coi model đã tải là đã được phép dùng thương mại.
+Lệnh này cài toàn bộ extras `vision-gpu,crawler,audio-pro,review,scale,stems,test`, chạy `pip check`, `warm_models.py` cho SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong `CineCore/.local/models/huggingface`, build binary, tạo profile MCP `studio`, cài skill cho host hiện tại, tạo SFX và kiểm tra ví dụ. Nó thử F5-TTS trong `.f5-venv` riêng. Nếu F5-TTS hoặc model tùy chọn không tương thích, report ghi `unavailable` và vẫn hoàn tất phần lõi đã kiểm chứng. CUDA được dùng khi `torch.cuda.is_available()` đúng, nếu không report ghi CPU fallback. `install-report.json` ghi từng bước `ready`, `failed`, `skipped` hoặc `unavailable`, không chứa token hay media.
+
+Nếu cần chạy lại sau khi đã tải model, dùng `python tools/install.py --full --client <HOST> --skip-models`. Chỉ dùng `--skip-f5` khi người dùng đã quyết định không cần voice local nghiên cứu. Không thay các cờ này để né lỗi mà không ghi lý do vào report. Không dùng dịch vụ trả phí, không upload dữ liệu riêng, không nhân bản giọng và không coi weights nghiên cứu là được phép thương mại.
 
 ### Kiểm tra bằng dữ liệu mẫu
 

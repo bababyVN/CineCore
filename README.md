@@ -226,8 +226,7 @@ Do not claim to have searched the entire Internet or guarantee a masterpiece. A 
 ```bash
 git clone https://github.com/bababyVN/CineCore.git
 cd CineCore
-python tools/install.py --python-venv
-python tools/install.py --build
+python tools/install.py --full --client codex
 <CINECORE_BIN> doctor
 ```
 

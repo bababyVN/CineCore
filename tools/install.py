@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -82,12 +83,125 @@ def build_release(root: Path, command: list[str], binary: Path, env: dict[str, s
             Path(shutil.copy2(exe, staging)).replace(binary)
 
 
+EXTRAS = "vision-gpu,crawler,audio-pro,review,scale,stems,test"
+
+
+def venv_python(root: Path) -> Path:
+    return root / (".studio-venv/Scripts/python.exe" if os.name == "nt" else ".studio-venv/bin/python")
+
+
+def _step(root: Path, name: str, command: list[str], *, env: dict[str, str] | None = None,
+          optional: bool = False) -> dict:
+    started = time.monotonic()
+    try:
+        # Keep long downloads visible to the operator. A silent bootstrap looks
+        # like a stalled lightweight install on a fresh machine.
+        subprocess.run(command, cwd=root, env=env, check=True)
+        return {"name": name, "status": "ready", "seconds": round(time.monotonic() - started, 2)}
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = str(exc)
+        return {"name": name, "status": "unavailable" if optional else "failed",
+                "seconds": round(time.monotonic() - started, 2), "error": detail[-1000:]}
+
+
+def full_install(root: Path, client: str, *, skip_models: bool = False,
+                 skip_f5: bool = False) -> int:
+    """Run the complete local install once, retaining a machine-readable receipt.
+
+    This is intentionally an orchestrator, not a second installer. The ordinary
+    flags remain useful for recovery, while --full gives a new machine one
+    deterministic path that cannot silently stop after the lightweight core.
+    """
+    report_path = root / "install-report.json"
+    steps: list[dict] = []
+    py = venv_python(root)
+    if not py.is_file():
+        steps.append(_step(root, "python_venv", [sys.executable, "-m", "venv", str(root / ".studio-venv")]))
+    if not py.is_file():
+        report_path.write_text(json.dumps({"schema": 1, "full_install": True, "steps": steps}, indent=2) + "\n", encoding="utf8")
+        return 1
+
+    steps.append(_step(root, "pip_bootstrap", [str(py), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"]))
+    steps.append(_step(root, "extras", [str(py), "-m", "pip", "install", "-e", f".[{EXTRAS}]"]))
+    steps.append(_step(root, "pip_check", [str(py), "-m", "pip", "check"]))
+    steps.append(_step(root, "torch_runtime", [str(py), "-c",
+                                                 "import torch; print({'version':torch.__version__,'cuda':torch.cuda.is_available(),'runtime':torch.version.cuda,'devices':torch.cuda.device_count()})"],
+                                      optional=True))
+    if not skip_models:
+        steps.append(_step(root, "local_models", [str(py), "tools/warm_models.py", "--root", str(root),
+                                                   "--model-cache", str(root / ".local/models/huggingface"),
+                                                   "--out", str(root / ".local/model-warmup-report.json")], optional=True))
+    else:
+        steps.append({"name": "local_models", "status": "skipped"})
+
+    build_result = _step(root, "rust_binary", [sys.executable, str(root / "tools/install.py"),
+                                                "--root", str(root), "--build"])
+    steps.append(build_result)
+    binary = None
+    if build_result["status"] == "ready":
+        try:
+            current = json.loads(report_path.read_text(encoding="utf-8-sig"))
+            candidate = Path(current.get("binary", ""))
+            if candidate.is_file():
+                binary = candidate
+        except (OSError, ValueError, TypeError):
+            pass
+
+    if binary:
+        steps.append(_step(root, "skill_and_mcp", [sys.executable, str(root / "tools/install.py"),
+                                                   "--root", str(root), "--mcp-mode", "studio",
+                                                   "--install-skill", client]))
+        steps.append(_step(root, "sfx_pack", [str(binary), "build-sfx-pack", "--out-dir", str(root / ".local/sfx_pack")], optional=True))
+        steps.append(_step(root, "doctor", [str(binary), "doctor"], optional=True))
+        smoke = root / ".local" / "install-smoke-full"
+        steps.append(_step(root, "plan_smoke", [str(binary), "studio-plan", "--project-dir", str(root / "examples/studio"), "--out-dir", str(smoke)]))
+        steps.append(_step(root, "check_smoke", [str(binary), "studio-check", "--project-dir", str(root / "examples/studio"), "--solved", str(smoke / "solved.json")]))
+    else:
+        steps.append({"name": "skill_and_mcp", "status": "blocked", "error": "binary build did not complete"})
+
+    if skip_f5:
+        steps.append({"name": "f5_tts", "status": "skipped"})
+    elif (root / "requirements-f5.txt").is_file():
+        f5 = root / ".f5-venv"
+        if not f5.exists():
+            steps.append(_step(root, "f5_venv", [sys.executable, "-m", "venv", str(f5)], optional=True))
+        f5py = f5 / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if f5py.is_file():
+            steps.append(_step(root, "f5_tts", [str(f5py), "-m", "pip", "install", "-r", str(root / "requirements-f5.txt")], optional=True))
+        else:
+            steps.append({"name": "f5_tts", "status": "unavailable", "error": "F5 venv could not be created"})
+    else:
+        steps.append({"name": "f5_tts", "status": "unavailable", "error": "requirements-f5.txt is absent"})
+
+    base = {}
+    if report_path.is_file():
+        try:
+            base = json.loads(report_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            base = {}
+    base.update({"schema": 1, "full_install": True, "extras": EXTRAS.split(","),
+                 "steps": steps, "f5_venv": str(root / ".f5-venv"),
+                 "next": "cinecore studio-guide --project-dir PROJECT_DIR"})
+    warm_report = root / ".local/model-warmup-report.json"
+    if warm_report.is_file():
+        try:
+            base["model_warmup"] = json.loads(warm_report.read_text(encoding="utf8"))
+        except (OSError, ValueError, TypeError):
+            base["model_warmup"] = {"status": "unreadable"}
+    report_path.write_text(json.dumps(base, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+    return 0 if all(row["status"] not in {"failed", "blocked"} for row in steps) else 1
+
+
 def main() -> int:
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root",type=Path,default=Path(__file__).resolve().parents[1])
     ap.add_argument("--build",action="store_true")
     ap.add_argument("--python-venv",action="store_true")
     ap.add_argument("--install-base",action="store_true")
+    ap.add_argument("--full", action="store_true", help="Install and verify the complete local Studio stack")
+    ap.add_argument("--client", choices=("codex", "antigravity", "claude"), default="codex")
+    ap.add_argument("--skip-models", action="store_true", help="Skip model downloads during --full")
+    ap.add_argument("--skip-f5", action="store_true", help="Skip the optional separate F5-TTS environment")
     ap.add_argument("--mcp-mode", choices=("plan", "studio", "all"),
                     help="Generated MCP profile. Defaults to the production studio profile.")
     ap.add_argument("--install-skill", choices=("codex", "antigravity", "claude"),
@@ -96,6 +210,8 @@ def main() -> int:
     args=ap.parse_args(); root=args.root.resolve()
     if not (root/"Cargo.toml").is_file() or not (root/"mcp/cinecore-mcp.mjs").is_file():
         raise SystemExit(f"Not a CineCore checkout: {root}")
+    if args.full:
+        return full_install(root, args.client, skip_models=args.skip_models, skip_f5=args.skip_f5)
     if args.python_venv: run(root,[sys.executable,"-m","venv",str(root/".studio-venv")])
     if args.install_base:
         py=root/(".studio-venv/Scripts/python.exe" if os.name=="nt" else ".studio-venv/bin/python")

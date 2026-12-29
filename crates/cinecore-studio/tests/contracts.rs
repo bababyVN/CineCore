@@ -17,6 +17,13 @@ fn inputs() -> (StudioBrief, DirectorBlueprint, VaultStore, CartridgeSpec) {
     )
 }
 #[test]
+fn new_script_projects_are_video_first() {
+    let bp: DirectorBlueprint = serde_json::from_str(include_str!("../../../examples/studio/blueprint.json")).unwrap();
+    let brief = StudioBrief::new(&bp, "video-first".into(), "documentary".into());
+    assert!(brief.no_photos);
+    assert_eq!(brief.footage.min_video_percent, 80);
+}
+#[test]
 fn anchored_edit_uses_source_origin_and_word_clock() {
     let (b, bp, v, style) = inputs();
     let r = plan(&b, &bp, &v, &style).unwrap();
