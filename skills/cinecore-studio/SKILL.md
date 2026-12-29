@@ -57,6 +57,19 @@ When a trusted reference exists, run `reference-compare --reference R --candidat
 5. Inspect every selected trim with `inspect-clip` and a local frame/audio review when available. Record the exact source interval, visible subject, action, performance, image quality, sound and SHA-256. Reject low-resolution, juddering, watermarked, repeated, irrelevant or unverifiable footage. A candidate is not a selected shot until its trim is observed.
 6. Bind the verified batch path in the project brief, replan, and repeat the loop for every chapter gap. Continue other chapters while a rights or evidence decision is pending, but never hide the gap.
 
+### Public clip reuse policy
+
+For YouTube or social-platform footage used transformatively, keep the source
+reach layer separate from editorial judgement. The optional local
+`workers/agent_reach_adapter.py` can search channels and subtitles with a
+structured JSON envelope, cache and resume. Transcript hits are leads only.
+Inspect exact frames and record the witness before selection. In a reel plan,
+set `source_reuse_policy.enabled=true` with 5 and 10 second bounds. Adjacent
+public-platform cuts must switch origin, and a repeated origin must use a
+non-contiguous source interval. `studio_reel` rejects the plan before rendering
+if any rule is broken. Keep rights as a per-source decision. A user's
+transformative-workprint authorization is provenance, not a legal guarantee.
+
 ## Editorial and sound decisions
 
 - Use the voice word clock as the master timeline. Cut on a change of meaning or emotion, not on a fixed timer. Keep cause before reaction, establish place and era before detail, and leave enough hold for a performance or consequence.

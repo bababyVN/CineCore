@@ -16,6 +16,7 @@ ngày nghiên cứu. Repo ngoài chỉ là thành phần tùy chọn.
 | [Anime.js](https://github.com/juliangarnier/anime) | animation CSS/SVG/Canvas/WebGL/WebGPU | MIT, 76k stars trong GitHub API. Nhẹ và có visual editor, nhưng trùng vai trò GSAP và thêm một runtime. | Không thêm. Chọn một motion runtime theo project, ưu tiên HyperFrames native hoặc GSAP khi có timing phức tạp. |
 | [EVA Video Style](https://github.com/RoverEva/eva-video-style) | tham khảo template → preview → QA | MIT, 173 stars. Talking-head oriented, dễ làm video đồng dạng. | Chỉ học contract, không nhập template. |
 | [OmniEdit Pro](https://github.com/NishidhJasani1605/OmniEdit-Pro-Video-Editing-Skill) | tham khảo skill caption, cutout, layout | MIT, repo nhỏ, thiên về short-form talking head và cài từ Git. | Không cài. Trích nguyên tắc word-sync và QA vào skill nội bộ. |
+| [Agent Reach](https://github.com/Panniantong/agent-reach) | registry kênh, search, subtitle/transcript, cache/resume, mã lỗi JSON | MIT, chạy cục bộ, YouTube dùng yt-dlp. Có thể bị rate-limit hoặc cần setup. Transcript không chứng minh khung hình hay quyền. | Dùng adapter tùy chọn `workers/agent_reach_adapter.py` cho source reach. Không dùng cloud/paid route và không để nó quyết định cảnh. |
 
 ## Thứ tự ROI
 

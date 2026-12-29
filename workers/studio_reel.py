@@ -9,6 +9,11 @@ import subprocess as sp
 import tempfile
 import time
 
+try:
+    from .source_reuse_policy import validate_plan as validate_source_reuse
+except ImportError:
+    from source_reuse_policy import validate_plan as validate_source_reuse
+
 MODES = {"low": (450, 23, "veryfast"), "medium": (720, 19, "veryfast"), "high": (1080, 16, "fast")}
 STILLS = {".jpg", ".jpeg", ".png", ".webp"}
 SOUND_FIELDS = {"keep_source_audio", "diegetic_dialogue", "dialogue_kind", "source_audio_gain_db",
@@ -108,6 +113,7 @@ def render(plan, out_dir, mode, cache=False):
     require(plan.stat().st_size < 8 << 20, "Plan too large")
     data = json.loads(plan.read_text("utf-8-sig"))
     require(data["schema"] == 1, "Expected schema 1")
+    reuse_report = validate_source_reuse(data)
     fps = integer(data["fps"], 12, 60, "fps")
     frames = integer(data["frames"], 1, fps * 14400, "frames")
     cuts, sound, assets = data["cuts"], data["sound"], data["assets"]
@@ -196,6 +202,7 @@ def render(plan, out_dir, mode, cache=False):
         verify(movie, frames, fps, sound is not None)
         status = {"status": "WORKPRINT", "mode": mode, "sound_mode": sound_mode,
                   "frames": frames, "fps": fps, "cuts": len(cuts),
+                  "source_reuse_policy": reuse_report,
                   "reused": hits, "encoded_bytes": written, "movie_bytes": movie.stat().st_size,
                   "seconds": round(time.monotonic()-start, 3), "out_dir": str(out_dir.resolve())}
         (result/"decisions.json").write_text(json.dumps({"review": status, "plan": data},

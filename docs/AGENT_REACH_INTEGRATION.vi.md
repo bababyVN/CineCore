@@ -1,0 +1,45 @@
+# Agent Reach trong CineCore
+
+`agent-reach` là lớp tiếp cận nguồn cục bộ tùy chọn. Nó cung cấp registry kênh,
+search, metadata, transcript/subtitle, cache, resume và lỗi có mã. CineCore vẫn
+giữ ba việc quyết định cuối là xem đúng khung hình, chọn trim và kiểm tra quyền.
+
+## Luồng được dùng
+
+1. Agent Reach tìm nhiều kênh bằng JSON envelope `ok`, `result`, `error`, `hint`.
+2. CineCore ghi lại provider, query revision, request count, cache hit/miss và
+   các URL ứng viên.
+3. Transcript chỉ là chìa khóa tìm khoảng thời gian. Nó không chứng minh nhân
+   vật, hành động, ánh sáng hay chất lượng hình.
+4. CineCore tải từng nguồn đã được người dùng cho phép, chạy `inspect-clip`,
+   rồi mới ghi witness exact trim.
+5. Rights vẫn mang trạng thái `unknown` nếu chưa có căn cứ riêng cho nguồn đó.
+   Workprint do người dùng cho phép dùng biến đổi không phải là bảo đảm pháp lý.
+
+Adapter tùy chọn nằm ở `workers/agent_reach_adapter.py`. Nó chỉ gọi executable
+cục bộ `agent-reach`, không gọi Agent Reach Cloud, không gửi media, cookie hay
+credential và cache kết quả tối đa 24 giờ.
+
+## Chính sách dùng lại clip công khai
+
+Khi reel có `source_reuse_policy.enabled=true`, mỗi đoạn từ YouTube, TikTok,
+Instagram, Facebook, X, Vimeo, Bilibili hoặc URL nền tảng tương tự phải dài từ
+5 đến 10 giây. Hai đoạn liên tiếp không được cùng origin. Nếu một origin xuất
+hiện lại, khoảng source time của nó cũng không được nối hoặc chồng lên đoạn
+trước. Renderer dừng trước khi tạo MP4 nếu vi phạm.
+
+```json
+{
+  "source_reuse_policy": {
+    "enabled": true,
+    "public_only": true,
+    "min_seconds": 5,
+    "max_seconds": 10,
+    "max_consecutive_from_origin": 1
+  }
+}
+```
+
+Quy tắc này không làm cho việc dùng lại trở thành hợp pháp ở mọi nơi. Người
+dùng vẫn chịu trách nhiệm về quyền, attribution và mục đích xuất bản. CineCore
+giữ nguyên provenance để có thể thay nguồn hoặc gỡ nguồn sau này.
