@@ -169,6 +169,9 @@ def test_mcp_instructions_carry_voice_text_and_transition_contract():
     assert "voice as the performance clock" in text
     assert "timed editorial layers" in text
     assert "transition_gate" in text
+    assert "strongest available multimodal model" in text
+    assert "adversarial-editor" in text
+    assert "human_or_multimodal_review_required" in text
 
 
 def test_mcp_exposes_creative_layers_and_forwards_contract():
