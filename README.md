@@ -1,6 +1,6 @@
 # CineCore v0.10.0
 
-**[Tiếng Việt · Cài và làm video chỉ từ kịch bản](docs/START_HERE.vi.md)** · [Install once](docs/BEGINNER_INSTALL_PROMPT.md) · [Send your script](docs/BEGINNER_PRODUCTION_PROMPT.md)
+**[Tiếng Việt · Cài và làm video chỉ từ kịch bản](docs/START_HERE.vi.md)** · [Install or upgrade](docs/BEGINNER_INSTALL_PROMPT.md) · [Send your script](docs/BEGINNER_PRODUCTION_PROMPT.md)
 
 <p align="center">
   <strong>Source-grounded video production for AI agents.</strong><br>

@@ -1,6 +1,6 @@
 # CineCore v0.10.0
 
-**Chỉ có kịch bản?** [Xem hai tin nhắn mẫu](docs/START_HERE.vi.md) · [1. Cài trên máy](docs/BEGINNER_INSTALL_PROMPT.vi.md) · [2. Gửi kịch bản](docs/BEGINNER_PRODUCTION_PROMPT.vi.md)
+**Chỉ có kịch bản?** [Xem hai tin nhắn mẫu](docs/START_HERE.vi.md) · [1. Cài mới hoặc thay bản cũ](docs/BEGINNER_INSTALL_PROMPT.vi.md) · [2. Gửi kịch bản](docs/BEGINNER_PRODUCTION_PROMPT.vi.md)
 
 <p align="center">
   <strong>Source engine có nguồn kiểm chứng cho AI agent dựng video.</strong><br>

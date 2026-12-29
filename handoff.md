@@ -4,6 +4,7 @@
 Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chuẩn là nghiên cứu → dựng → tự xem/nghe → sửa → kiểm chứng. CineCore là thành phần ngoài, agent giữ ý đồ và bằng chứng.
 
 ## Cài lần đầu và dùng kịch bản · 29/12
+- Một tin nhắn dùng cho cài mới và thay bản cũ, lấy hướng dẫn trực tiếp từ `main`. Thử với hai bản cùng số 0.10.0 (tag `v0.10.0` và mã tại `e63db04`) trên ba hồ sơ tách biệt. Đã xác nhận xung đột khi ghi đè, cài thử riêng, khôi phục, chuyển gói, đọc TXT, gỡ gói thử cũ và giữ nguyên dữ liệu mẫu. Không đụng bản cài thật. Log `work/handoff/logs/old-install-upgrade-1229.log`.
 - GitHub `v0.10.0` giữ ở `a11c4e7`. Bản tải sạch `9676fcc` trên Windows, Python 3.12 trong venv, `pip install -e .`, GNU build và `doctor` chạy được. `studio-plan` và `studio-check` trên ví dụ đều PASS. Log ở `work/handoff/logs/nontech-*-1229.log`.
 - Chỉ có TXT tiếng Việt, không media, `studio-guide` trả `prepare_script`, `factory-intake` trả `READY_FOR_PLAN`. Agent phải đọc lời, đề xuất cách kể trước khi có mốc lời thật. Không chạy `studio-start` trên TXT chưa có mốc.
 - Hai tin nhắn và hội thoại mẫu ở `docs/START_HERE.vi.md` cùng bản tiếng Anh, liên kết ở đầu README. Đã thử cài tách biệt cho Claude, Codex và Antigravity. CLI và MCP tiếp nhận TXT không cần phim hay giọng, chỉ dẫn agent hỏi từng câu. Chưa thử trực tiếp giao diện của ba ứng dụng.

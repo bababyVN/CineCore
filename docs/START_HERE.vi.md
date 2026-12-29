@@ -1,6 +1,6 @@
 # Từ kịch bản đến video đầu tiên
 
-**Bạn chỉ cần kịch bản.** Dán lời vào cuộc trò chuyện hoặc đính kèm tệp văn bản. Chưa có phim, ảnh, giọng đọc hay nhạc cũng bắt đầu được. Nếu đã cài CineCore, [đến thẳng bước 2](#2-gửi-kịch-bản).
+**Bạn chỉ cần kịch bản.** Dán lời vào cuộc trò chuyện hoặc đính kèm tệp văn bản. Chưa có phim, ảnh, giọng đọc hay nhạc cũng bắt đầu được. Nếu đã có bản mới nhất, [đến thẳng bước 2](#2-gửi-kịch-bản).
 
 ### Dán tin nhắn ở đâu?
 
@@ -10,16 +10,20 @@
 
 Ứng dụng cần có quyền đọc tệp và chạy chương trình trên máy. Nếu chỉ chat trên web và không có quyền này, bạn vẫn có thể dùng tin nhắn số 2 để bàn cách kể và nhận bản chia cảnh. Để cài và dựng, hãy mở ứng dụng trên máy tính.
 
-## 1. Cài một lần
+## 1. Cài mới hoặc thay bản cũ
+
+**Đã từng dùng CineCore?** Dùng chung tin nhắn này. Bạn không cần nhớ phiên bản hay tự xóa thư mục nào. AI sẽ thử bản mới trước khi gỡ bản cũ.
 
 Bấm nút sao chép ở góc khung dưới, dán vào **ô chat** rồi gửi. Chưa cần gửi kịch bản thật.
 
 ```text
-Mình mới dùng. Hãy cài CineCore từ https://github.com/bababyVN/CineCore
-theo docs/BEGINNER_INSTALL_PROMPT.vi.md cho ứng dụng mình đang mở.
-Tự làm giúp mình, nói tiếng Việt và chỉ dẫn từng bước nếu cần mình bấm gì.
-Không mua dịch vụ, không xóa dữ liệu. Hãy thử bằng một kịch bản mẫu
-không có hình hay tiếng. Chạy được rồi thì chỉ mình cách gửi kịch bản.
+Cài CineCore mới nhất cho ứng dụng mình đang mở theo hướng dẫn tại
+https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.vi.md
+Thử bằng một kịch bản mẫu chỉ có chữ. Khi ứng dụng chạy đúng bản mới,
+hãy gỡ hết các bản CineCore cũ của ứng dụng này. Nếu lỗi, khôi phục bản cũ.
+Giữ nguyên dự án, tư liệu và cài đặt riêng. Không dùng dịch vụ trả phí.
+Tự làm giúp mình, hướng dẫn bằng tiếng Việt khi cần mình bấm gì.
+Xong thì chỉ mình cách gửi kịch bản.
 ```
 
 Khi máy hỏi cấp quyền, hãy nhờ AI giải thích thao tác đó trước khi đồng ý. Không gửi mật khẩu hay mã đăng nhập vào chat. Khi cài xong, AI sẽ báo đã thử đọc được kịch bản mẫu và cho biết có cần mở lại ứng dụng không.

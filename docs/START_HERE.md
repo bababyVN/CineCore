@@ -1,6 +1,6 @@
 # Your first video from a script
 
-**A script is enough to start.** You can paste it or attach a text file. No footage, photos, voice recording or music required. Already set up? [Skip to step 2](#2-send-your-script). [Tiếng Việt](START_HERE.vi.md)
+**A script is enough to start.** You can paste it or attach a text file. No footage, photos, voice recording or music required. Already on the latest version? [Skip to step 2](#2-send-your-script). [Tiếng Việt](START_HERE.vi.md)
 
 ### Where do I paste this?
 
@@ -10,16 +10,20 @@
 
 The app needs local file and command access to install and run CineCore. A web chat without that access can still help with the story and shot plan using message 2.
 
-## 1. Install once
+## 1. Install or replace an older version
+
+**Used CineCore before?** Use the same message. You do not need to know your version or delete any folders. The assistant will test the replacement first.
 
 Copy this box into the app's **chat** and send it. Keep your real script for the next step.
 
 ```text
-I'm new to this. Install CineCore from https://github.com/bababyVN/CineCore
-for the app I'm using. Follow docs/BEGINNER_INSTALL_PROMPT.md.
-Handle setup for me. If you need a click, explain one step at a time.
-Don't spend money or delete files. Test with a sample script and no media.
-When it works, show me where to send my script.
+Install the latest CineCore for the app I'm using. Follow the guide at
+https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.md
+Test with a text-only script. Once the app runs the new version, remove
+all older copies of CineCore for this app. Roll back if the upgrade fails.
+Preserve my projects, media and settings. No paid services.
+Handle setup for me. Explain any clicks one at a time.
+When you're done, show me how to send my script.
 ```
 
 If asked to grant access, have the assistant explain the action before accepting. Keep passwords and login codes out of chat. Wait for confirmation that the sample script worked. Reopen the app only if asked.
