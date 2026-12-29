@@ -5,9 +5,13 @@ Open [Codex, Claude Code or Antigravity](START_HERE.md#where-do-i-paste-this) on
 ```text
 Install the latest CineCore for the app I'm using. Follow the guide at
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.md
+This is a new machine. Install the strongest complete local setup automatically,
+including GPU/CUDA when supported, every Python extra, local vision and speech models,
+SFX, MCP and the skill for this app. Do not choose a lightweight core install and do not
+ask whether I want heavy libraries or models. Detect hardware, disk space and permissions.
 Test with a text-only script. Once the app runs the new version, remove
 all older copies of CineCore for this app. Roll back if the upgrade fails.
-Preserve my projects, media and settings. No paid services.
+Preserve my projects, media and settings. No paid services or private uploads.
 Handle setup for me. Explain any clicks one at a time.
 When you're done, show me how to send my script.
 ```
@@ -40,16 +44,21 @@ Once the sample works, [send your script](START_HERE.md#2-send-your-script).
 
 ### Setup commands
 
-Work in the CineCore checkout. Use `python3` or `py -3.12` where appropriate. Use the new checkout’s own environment. If an existing install uses offline `plan`, pass `--mcp-mode plan` on both installer calls until a change is authorized. Replace `<PY>` with `.studio-venv/Scripts/python.exe` on Windows or `.studio-venv/bin/python` on macOS/Linux. Replace `<HOST>` with the current app only, one of `codex`, `claude` or `antigravity`.
+Work in the CineCore checkout. This is a **full local installation**, not the lightweight core flow. Use `python3` or `py -3.12` where appropriate. Use the new checkout’s own environment. If an existing install uses offline `plan`, pass `--mcp-mode plan` on both installer calls until a change is authorized. Replace `<PY>` with `.studio-venv/Scripts/python.exe` on Windows or `.studio-venv/bin/python` on macOS/Linux. Replace `<HOST>` with the current app only, one of `codex`, `claude` or `antigravity`.
 
 ```text
 python tools/install.py --python-venv
-<PY> -m pip install -e .
+<PY> -m pip install --upgrade pip setuptools wheel
+<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"
+<PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json
+<PY> -m venv .f5-venv
+<F5PY> -m pip install -r requirements-f5.txt
+On Windows replace `<F5PY>` with `.f5-venv\Scripts\python.exe`, and on macOS/Linux use `.f5-venv/bin/python`. If the F5-TTS wheel is incompatible, record `unavailable` and continue without claiming it is installed.
 <PY> tools/install.py --build --mcp-mode studio --install-skill <HOST>
 <PY> -m pip check
 ```
 
-Add heavy optional packages, voice models, recognition or search extras only when needed after checking size, cost and licensing. No paid services, private uploads, voice cloning or research model downloads by default.
+This is the full installation flow. After extras, run the warm-up steps in `INSTALL_ALL_PROMPT.md` for SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 and Depth Anything V2 in `CineCore/.local/models/huggingface`. Use CUDA when `torch.cuda.is_available()` is true, otherwise record a CPU fallback. Install F5-TTS, InsightFace and Ollama packages from official sources. If the Ollama executable is missing, install it from the OS vendor source and rerun `doctor`. When RAM/VRAM and disk allow it, pull one local model such as `qwen3:8b` or `qwen3:4b`, recording its ID and license. Do not silently enable research-restricted weights or background services. Record `ready`, `fallback_cpu`, `blocked_license` or `unavailable` for each component in `install-report.json`. No paid services, private uploads, voice cloning or unlicensed research-weight use.
 
 ### Test sample data
 

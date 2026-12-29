@@ -5,9 +5,13 @@ Mở [Codex, Claude Code hoặc Antigravity](START_HERE.vi.md#dán-tin-nhắn-�
 ```text
 Cài CineCore mới nhất cho ứng dụng mình đang mở theo hướng dẫn tại
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.vi.md
+Đây là máy mới. Hãy cài bản đầy đủ mạnh nhất bằng toàn bộ tính năng local miễn phí,
+gồm GPU/CUDA nếu máy hỗ trợ, toàn bộ Python extras, model hiểu hình và nhận dạng giọng,
+SFX, MCP và skill cho ứng dụng hiện tại. Đừng chọn bản lõi gọn nhẹ và đừng hỏi mình
+có muốn cài thư viện nặng hay model hay không. Tự dò phần cứng, dung lượng và quyền.
 Thử bằng một kịch bản mẫu chỉ có chữ. Khi ứng dụng chạy đúng bản mới,
 hãy gỡ hết các bản CineCore cũ của ứng dụng này. Nếu lỗi, khôi phục bản cũ.
-Giữ nguyên dự án, tư liệu và cài đặt riêng. Không dùng dịch vụ trả phí.
+Giữ nguyên dự án, tư liệu và cài đặt riêng. Không dùng dịch vụ trả phí hay upload dữ liệu.
 Tự làm giúp mình, hướng dẫn bằng tiếng Việt khi cần mình bấm gì.
 Xong thì chỉ mình cách gửi kịch bản.
 ```
@@ -40,16 +44,21 @@ Nếu bị gián đoạn, mở lại đúng thư mục và nhắn **“Kiểm tr
 
 ### Các lệnh cài đặt
 
-Chạy tại thư mục CineCore. Dùng `python3` hoặc `py -3.12` khi phù hợp. Dùng môi trường riêng của bản mới. Nếu máy đang dùng chế độ ngoại tuyến `plan`, truyền `--mcp-mode plan` cho cả hai lần chạy trình cài cho đến khi được phép chuyển. Thay `<PY>` bằng `.studio-venv/Scripts/python.exe` trên Windows hoặc `.studio-venv/bin/python` trên macOS/Linux, `<HOST>` bằng đúng một trong `codex`, `claude`, `antigravity`.
+Chạy tại thư mục CineCore. Đây là cài đặt **full local**, không dùng luồng lõi gọn nhẹ. Dùng `python3` hoặc `py -3.12` khi phù hợp. Dùng môi trường riêng của bản mới. Nếu máy đang dùng chế độ ngoại tuyến `plan`, truyền `--mcp-mode plan` cho cả hai lần chạy trình cài cho đến khi được phép chuyển. Thay `<PY>` bằng `.studio-venv/Scripts/python.exe` trên Windows hoặc `.studio-venv/bin/python` trên macOS/Linux, `<HOST>` bằng đúng một trong `codex`, `claude`, `antigravity`.
 
 ```text
 python tools/install.py --python-venv
-<PY> -m pip install -e .
+<PY> -m pip install --upgrade pip setuptools wheel
+<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"
+<PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json
+<PY> -m venv .f5-venv
+<F5PY> -m pip install -r requirements-f5.txt
+Windows thay `<F5PY>` bằng `.f5-venv\Scripts\python.exe`, macOS/Linux bằng `.f5-venv/bin/python`. Nếu wheel F5-TTS không tương thích, ghi `unavailable` vào report và tiếp tục, không giả vờ đã cài.
 <PY> tools/install.py --build --mcp-mode studio --install-skill <HOST>
 <PY> -m pip check
 ```
 
-Chỉ cài cho ứng dụng đang dùng. Thư viện nặng, mô hình giọng đọc, nhận dạng và bộ tìm kiếm chuyên sâu chỉ bổ sung khi cần, sau khi kiểm tra dung lượng, chi phí và quyền sử dụng. Không tự dùng dịch vụ trả phí, tải dữ liệu cá nhân lên nơi khác, nhân bản giọng hay tải mô hình nghiên cứu.
+Đây là luồng cài đầy đủ. Sau khi cài extras, chạy các bước warm-up trong `INSTALL_ALL_PROMPT.vi.md` cho SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong `CineCore/.local/models/huggingface`. Tự chọn CUDA nếu `torch.cuda.is_available()` đúng, nếu không thì dùng CPU fallback và ghi rõ. Cài package của F5-TTS, InsightFace và Ollama khi nguồn chính thức khả dụng. Nếu thiếu chương trình Ollama, tự cài từ nguồn chính thức của hệ điều hành rồi chạy lại `doctor`; nếu đủ RAM/VRAM và dung lượng, tải một model local phù hợp như `qwen3:8b` hoặc `qwen3:4b`. Ghi rõ model và license. Không tự bật weights research bị giới hạn giấy phép hoặc dịch vụ nền. Ghi `ready`, `fallback_cpu`, `blocked_license` hoặc `unavailable` cho từng thành phần vào `install-report.json`. Không dùng dịch vụ trả phí, không upload dữ liệu riêng, không nhân bản giọng và không coi model đã tải là đã được phép dùng thương mại.
 
 ### Kiểm tra bằng dữ liệu mẫu
 

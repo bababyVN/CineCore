@@ -18,6 +18,11 @@ Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chu�
 - Long-form worker có preflight runtime trong `doctor`, dùng đúng Python `.studio-venv` khi có, và embedded reference worker giống nhau ở CLI/MCP. Tìm web mặc định 24 request mỗi sweep có resume, không tự mở rộng thành hàng nghìn request. Hai bản skill byte-identical và hướng dẫn đã có `minute-plan.json` cùng `minute_reviews`.
 - Commit ổn định đã push lên `main` và `upgrade/edit-room`: `e00dfb0` (`Gate long-form coverage and source discovery by minute`). Báo cáo dễ đọc ở `outputs/CineCore-20p-1229/README.vi.md`.
 
+## Cài đầy đủ cho máy mới · 29/12
+- Máy mới trước đây chỉ cài lõi vì `BEGINNER_INSTALL_PROMPT` nói thư viện nặng chỉ bổ sung khi cần. Đã hợp nhất luồng beginner với full install. Prompt mới cài toàn bộ extras `vision-gpu,crawler,audio-pro,review,scale,stems,test`, warm model local bằng `tools/warm_models.py`, tạo F5-TTS venv riêng, rồi build MCP và skill.
+- `tools/warm_models.py --dry-run` kiểm tra đủ 5 mục SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2, ghi trạng thái từng model và không upload media. `tests/test_beginner_install_contract.py` và `tests/test_warm_models.py` đạt. Toàn bộ Python test hiện **115 passed**.
+- `BEGINNER_INSTALL_PROMPT.vi.md`, bản tiếng Anh, `START_HERE`, README và `INSTALL_ALL_PROMPT` đã đồng bộ. Gói optional research vẫn ghi license, không tự giả vờ thương mại-ready.
+
 ## Cài lần đầu và dùng kịch bản · 29/12
 - Một tin nhắn dùng cho cài mới và thay bản cũ, lấy hướng dẫn trực tiếp từ `main`. Thử với hai bản cùng số 0.10.0 (tag `v0.10.0` và mã tại `e63db04`) trên ba hồ sơ tách biệt. Đã xác nhận xung đột khi ghi đè, cài thử riêng, khôi phục, chuyển gói, đọc TXT, gỡ gói thử cũ và giữ nguyên dữ liệu mẫu. Không đụng bản cài thật. Log `work/handoff/logs/old-install-upgrade-1229.log`.
 - GitHub `v0.10.0` giữ ở `a11c4e7`. Bản tải sạch `9676fcc` trên Windows, Python 3.12 trong venv, `pip install -e .`, GNU build và `doctor` chạy được. `studio-plan` và `studio-check` trên ví dụ đều PASS. Log ở `work/handoff/logs/nontech-*-1229.log`.

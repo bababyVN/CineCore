@@ -73,8 +73,9 @@ Nếu CUDA không chạy, thử lại bằng wheel CPU chính thức hoặc phi�
 Cài toàn bộ extras CineCore trong cùng venv:
 
     <PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"
+    <PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json
 
-Hoặc chạy `python tools/install.py --install-base` rồi bổ sung các extras còn thiếu. Không cài `requirements-f5.txt` vào venv chính.
+`warm_models.py` tải và kiểm tra SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong cache local, rồi ghi trạng thái từng model. Hoặc chạy `python tools/install.py --install-base` rồi bổ sung các extras còn thiếu. Không cài `requirements-f5.txt` vào venv chính.
 
 BƯỚC 4 — CÀI FFMPEG, NODE VÀ RUST
 
@@ -131,7 +132,7 @@ Khi `transformers` hỗ trợ các class tương ứng, chạy từng model vớ
   - Không fine-tune hoặc dùng reference voice nếu chưa có quyền và transcript chính xác.
 - OmniVoice không có gói tải tự động trong CineCore. Nếu người dùng đã có model local, chạy `cinecore voice-omni --check`; nếu chưa có, ghi `not_installed`, không tự lấy weights không rõ nguồn.
 - Tự warm-up GroundingDINO `IDEA-Research/grounding-dino-tiny`, SAM2.1 `facebook/sam2.1-hiera-tiny` và Depth Anything V2 `depth-anything/Depth-Anything-V2-Small-hf` bằng `transformers` khi GPU/VRAM đủ. Nếu package không hỗ trợ model đó, ghi `optional_unavailable`, không làm hỏng phần cài đặt chính.
-- Ollama và VLM lớn là tùy chọn. Chỉ cài khi project cần, ghi model ID/license/size trước khi pull và không tự gửi media riêng tư lên endpoint.
+- Ollama và VLM lớn được cài local mặc định khi nguồn chính thức và dung lượng cho phép. Dùng `qwen3:8b` từ registry chính thức khi máy có đủ RAM/VRAM, chuyển `qwen3:4b` khi thấp hơn. Ghi model ID, license, size và endpoint local trước khi pull. Không tự gửi media riêng tư lên endpoint.
 
 BƯỚC 6 — CÀI SKILL CHO MỌI AGENT
 

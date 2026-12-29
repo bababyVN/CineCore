@@ -19,10 +19,13 @@ Copy this box into the app's **chat** and send it. Keep your real script for the
 ```text
 Install the latest CineCore for the app I'm using. Follow the guide at
 https://github.com/bababyVN/CineCore/blob/main/docs/BEGINNER_INSTALL_PROMPT.md
-Test with a text-only script. Once the app runs the new version, remove
-all older copies of CineCore for this app. Roll back if the upgrade fails.
-Preserve my projects, media and settings. No paid services.
-Handle setup for me. Explain any clicks one at a time.
+This is a new machine. Install the strongest complete local setup with every extra,
+GPU/CUDA when supported, local vision and speech models, SFX, MCP and the skill.
+Do not choose a lightweight core install or ask whether I want heavy libraries or models.
+Detect hardware, disk space and permissions. Test with a text-only script.
+Once the app runs the new version, remove all older copies of CineCore for this app.
+Roll back if the upgrade fails. Preserve my projects, media and settings.
+No paid services or private uploads. Handle setup for me and explain any clicks one at a time.
 When you're done, show me how to send my script.
 ```
 

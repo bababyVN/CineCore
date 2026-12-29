@@ -135,9 +135,9 @@ search, build a grounded plan and iterate on a workprint without requiring a foo
 - Node.js for the MCP server
 - FFmpeg for media stages
 
-### Optional full installation for advanced projects
+### Full installation for every new machine
 
-For a new machine, copy the complete [all-in-one installation prompt](docs/INSTALL_ALL_PROMPT.md) into an AI agent with local command access. It checks GPU/CUDA, installs the isolated Python environment and CineCore extras, warms the local vision and ASR models, builds CineCore, creates procedural SFX, configures the Studio MCP profile and installs the standalone skill for Codex, Antigravity and Claude.
+For a new machine, use the [beginner installation prompt](docs/BEGINNER_INSTALL_PROMPT.md). It now runs the complete local installation by default. It checks GPU/CUDA, installs every CineCore extra, warms the local vision and ASR models, builds CineCore, creates procedural SFX, configures the Studio MCP profile and installs the standalone skill for Codex, Antigravity and Claude. The [all-in-one prompt](docs/INSTALL_ALL_PROMPT.md) remains available as the detailed procedure.
 
 The prompt uses official model sources and records model status, license and checksums. It keeps project media local and uses CPU fallback when CUDA is unavailable. It does not render a video during installation.
 
@@ -181,7 +181,8 @@ PYTHON, CUDA AND TOOLS
 
     <PY> -c "import torch; print({'torch':torch.__version__,'cuda':torch.cuda.is_available(),'runtime':torch.version.cuda,'gpus':torch.cuda.device_count()})"
 
-- Install all extras with `<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"`. Keep F5-TTS in a separate venv.
+- Install all extras with `<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"`.
+- Run `<PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json`. Keep F5-TTS in a separate venv.
 - Check `ffmpeg -version`, `ffprobe -version`, `node --version`, `cargo --version` and `rustc --version`. Install missing tools only from official OS package managers or rustup.
 - Build with `python tools/install.py --build`. The installer selects MSVC or GNU on Windows based on the available linker and uses Cargo normally elsewhere. Set `<CINECORE_BIN>` to the `binary` path in `install-report.json`, or use `bin/cinecore.cmd` on Windows.
 

@@ -33,7 +33,8 @@ PYTHON, CUDA AND TOOLS
 
     <PY> -c "import torch; print({'torch':torch.__version__,'cuda':torch.cuda.is_available(),'runtime':torch.version.cuda,'gpus':torch.cuda.device_count()})"
 
-- Install all extras with `<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"`. Keep F5-TTS in a separate venv.
+- Install all extras with `<PY> -m pip install -e ".[vision-gpu,crawler,audio-pro,review,scale,stems,test]"`.
+- Run `<PY> tools/warm_models.py --root . --model-cache .local/models/huggingface --out .local/model-warmup-report.json`. It downloads and checks SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 and Depth Anything V2, then records each model status. Keep F5-TTS in a separate venv.
 - Check `ffmpeg -version`, `ffprobe -version`, `node --version`, `cargo --version` and `rustc --version`. Install missing tools only from official OS package managers or rustup.
 - Build with `python tools/install.py --build`. The installer chooses MSVC or GNU on Windows based on the available linker, and uses Cargo normally elsewhere. Use the path reported by `install-report.json` for the binary.
 - Set `<CINECORE_BIN>` to that reported path, or use `bin/cinecore.cmd` on Windows. Do not hard-code `target/release` because GNU builds use a target-specific folder.
@@ -46,7 +47,7 @@ Set `HF_HOME` and `TRANSFORMERS_CACHE` to a cache such as `.local/models/hugging
 - When the installed Transformers version supports them, warm GroundingDINO `IDEA-Research/grounding-dino-tiny`, SAM2.1 `facebook/sam2.1-hiera-tiny` and Depth Anything V2 `depth-anything/Depth-Anything-V2-Small-hf`, then verify local-only loading. If an optional class is unavailable, record `optional_unavailable` and continue.
 - Run `cinecore face-model --research` for buffalo_l when personal non-commercial research is intended. Record terms and checksum. Do not use it for commercial release without licensed weights.
 - Create `.f5-venv`, install the matching official torch/torchaudio/torchvision wheel and `requirements-f5.txt`, set `CINECORE_F5_PYTHON` and run `cinecore voice-f5 --research --check`. Use only an authorized reference voice and exact transcript.
-- OmniVoice has no automatic download. Run `cinecore voice-omni --check` only for a user-supplied local model directory. Do not pull an Ollama or VLM model by a guessed name.
+- OmniVoice has no automatic download. Run `cinecore voice-omni --check` only for a user-supplied local model directory. Install Ollama and a local VLM by default when the official source and available disk permit it. Use `qwen3:8b` when RAM/VRAM is sufficient and `qwen3:4b` below that threshold. Record the model ID, license, size and local endpoint before pulling. Never send private media to the endpoint.
 
 SKILL, MCP AND SFX
 - Run `<CINECORE_BIN> install-skill --client codex`, `--client antigravity` and `--client claude`.
