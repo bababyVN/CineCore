@@ -202,3 +202,9 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Existing personalized skills are preserved. The verified replacement is staged under `.local/staged-skills/<HOST>` and the report says `DEGRADED` until the host switches. This avoids overwriting user edits while keeping the old prompt usable on upgrade.
 - Verified in this workspace: 125 Python tests, GNU Rust check/release build, Node syntax check, diff check, full extras install, real CUDA tensor `4.0`, SFX pack, doctor, example plan/check and text-only intake smoke. Model downloads were intentionally skipped for this local smoke, so it is not a full model readiness proof.
 - Long log: `work/handoff/logs/full-install-cuda-staged-1229.log`.
+
+## Full local model warm · 29/12/2026
+- A real full install with model warm completed on the workspace. Torch is `2.14.1+cu126`, CUDA 12.6, RTX 3070, tensor probe `4.0`.
+- All five required local models are `ready`: SigLIP2, GroundingDINO tiny, SAM2.1 Hiera tiny, Depth Anything V2 Small and faster-whisper small. Extras and `pip check` passed. The model report is `work/CineCore/.local/model-warmup-report.json`.
+- SFX, doctor, example plan/check and text-only factory intake passed. F5-TTS was skipped after its separate research resolver was interrupted. The active personalized skill was preserved and the new skill remains staged, so `install-report.json` correctly says `DEGRADED` rather than claiming a complete host switch.
+- Long log: `work/handoff/logs/full-model-warm-1229.log`.
