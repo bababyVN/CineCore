@@ -32,6 +32,8 @@ def run():
         assert compact["pass"] and compact["score"] >= 90
         music_led = sound_critic.critique(audio, {"duration_s": 1, "stems": {"voice": [], "scene_dialogue": [], "music": [{}]}, "silence_windows": []})
         assert music_led["checks"]["loudness"] and music_led["program_type"] == "music_or_ambience"
+        dialogue = sound_critic.critique(audio, {"duration_s": 1, "stems": {"voice": [{}], "music": [{}]}, "integrated_lufs": -16.5, "silence_windows": []})
+        assert dialogue["integrated_lufs"] == dialogue["rms_dbfs"]
         creative = {"duration_s": 1, "stems": {"voice": [{}], "music": [{}], "sfx": [{}], "room_tone": [{}]},
                     "silence_windows": [{"start_s": 0, "end_s": .1}] * 3,
                     "creative_gate": {"min_nonvoice_roles": 3, "max_stereo_correlation": 1.0, "min_pause_windows": 3}}

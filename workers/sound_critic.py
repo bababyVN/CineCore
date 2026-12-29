@@ -76,7 +76,13 @@ def critique(path: Path, plan: dict, bed_mode=False, bed_path: Path | None = Non
     dialogue_program = bool(stems.get("voice") or stems.get("scene_dialogue"))
     # Music-led and ambience-led pieces need a wider program window. Applying
     # the dialogue-first gate to them rejects valid source types before review.
-    loud_ok = (-30 <= rms <= -10) if (bed_mode or not dialogue_program) else (-20 <= rms <= -13)
+    integrated_lufs = plan.get("integrated_lufs")
+    # EBU R128 integrated loudness is unstable on very short audition clips.
+    # Keep the RMS proxy for those clips and use the measured LUFS on real reels.
+    measured_loudness = (float(integrated_lufs)
+                         if duration >= 8 and isinstance(integrated_lufs, (int, float))
+                         else rms)
+    loud_ok = (-30 <= measured_loudness <= -10) if (bed_mode or not dialogue_program) else (-20 <= measured_loudness <= -13)
     scores.append(15 if loud_ok else 8)
     if not loud_ok: issues.append("program level outside dialogue-first review range")
     mono_ok = corr > -0.25
@@ -156,7 +162,7 @@ def critique(path: Path, plan: dict, bed_mode=False, bed_path: Path | None = Non
             issues.append("creative audio has too few designed pause windows")
         if not creative_checks["source_distance"]:
             issues.append("creative audio remains too correlated with the source reference")
-    return {"schema": 1, "duration_s": round(duration, 3), "rms_dbfs": round(rms, 2), "peak_dbfs": round(peak, 2), "dynamic_range_db": round(dynamic, 2), "stereo_correlation": round(corr, 4), "program_type": "dialogue" if dialogue_program else "music_or_ambience", "silence_windows": len(windows), "scene_dialogue_cues": scene_dialogue, "scene_windows_measured": len(scene_ok), "scene_windows_foreground": sum(scene_ok), "speech_windows_measured": len(headroom), "min_speech_headroom_db": round(min(headroom), 2) if headroom else None, "score": round(sum(scores), 2), "checks": {"duration": duration_ok, "peak": peak_ok, "loudness": loud_ok, "mono_safe": mono_ok, "stems": beds > 0, "scene_dialogue": (not scene_dialogue) or bool(scene_ok and all(scene_ok)), "speech_headroom": speech_headroom_ok, "transition_continuity": transition_ok, "editorial_drops": protected == len(windows), "creative_audio": creative_report is None or creative_report["pass"]}, "creative_audio": creative_report, "transition_checks": transition_rows, "issues": issues, "pass": not issues}
+    return {"schema": 1, "duration_s": round(duration, 3), "rms_dbfs": round(rms, 2), "integrated_lufs": round(measured_loudness, 2), "peak_dbfs": round(peak, 2), "dynamic_range_db": round(dynamic, 2), "stereo_correlation": round(corr, 4), "program_type": "dialogue" if dialogue_program else "music_or_ambience", "silence_windows": len(windows), "scene_dialogue_cues": scene_dialogue, "scene_windows_measured": len(scene_ok), "scene_windows_foreground": sum(scene_ok), "speech_windows_measured": len(headroom), "min_speech_headroom_db": round(min(headroom), 2) if headroom else None, "score": round(sum(scores), 2), "checks": {"duration": duration_ok, "peak": peak_ok, "loudness": loud_ok, "mono_safe": mono_ok, "stems": beds > 0, "scene_dialogue": (not scene_dialogue) or bool(scene_ok and all(scene_ok)), "speech_headroom": speech_headroom_ok, "transition_continuity": transition_ok, "editorial_drops": protected == len(windows), "creative_audio": creative_report is None or creative_report["pass"]}, "creative_audio": creative_report, "transition_checks": transition_rows, "issues": issues, "pass": not issues}
 
 def main():
     ap = argparse.ArgumentParser()
@@ -169,7 +175,7 @@ def main():
             gate["reference_audio"] = str((args.plan.resolve().parent / reference).resolve())
     if args.mix_report:
         report = json.loads(args.mix_report.read_text("utf-8-sig")); data = dict(data)
-        for key in ("scene_windows", "speech_windows", "bed_output"):
+        for key in ("scene_windows", "speech_windows", "bed_output", "integrated_lufs"):
             if key in report: data[key] = report[key]
     if bed_path is None and data.get("bed_output"):
         candidate = Path(data["bed_output"])

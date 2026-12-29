@@ -97,6 +97,7 @@ def run(plan_path: Path, out: Path, max_iterations: int | None = None, min_score
             # report here would make the protection metric decorative.
             measured["speech_windows"] = report.get("speech_windows", [])
             measured["bed_output"] = str(bed) if bed.is_file() else None
+            measured["integrated_lufs"] = report.get("integrated_lufs")
             critic = critique(wav, measured, False, bed if bed.is_file() else None)
             if unresolved_assets or plan_review in {"REVIEW", "BLOCK"}:
                 critic = copy.deepcopy(critic)

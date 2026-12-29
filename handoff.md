@@ -162,3 +162,10 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Kết quả giữ đúng cổng an toàn: `BLOCK`, với `footage_below_target:need_960000_more_ms_of_1200000` và `stale_or_modified_timeline:run_studio_plan_again`. Không có phim 20 phút độc lập nào được promote từ fixture này.
 - Log đầy đủ ở `work/handoff/logs/reentry-studio-check-1229.log`. Bước tiếp theo là materialize nguồn đã được quan sát/quyền sử dụng, chạy lại `studio-plan`, rồi nối `studio-reel → watch-critic → quality-loop → studio-check`.
 - Chạy lại `studio-plan --strict` tạo `work/longform-1229/reentry-plan-20261229-0539`. Plan mới bỏ lỗi stale revision nhưng vẫn `BLOCK` vì `video_ms=0`, `video_percent=0`, `distinct_video_origins=0`, thiếu `960000 ms` video và cả 20 phút cần review. Đây là bằng chứng hệ thống đang chặn đúng ở tầng materialization, không phải lỗi promote. Log `work/handoff/logs/reentry-studio-plan-1229.log`, tóm tắt `work/longform-1229/reentry-plan-20261229-0539/summary.json`.
+
+## Audio critic correction · 29/12/2026
+- Apollo pilot ở `work/creative-apollo` ban đầu bị `REVIEW 87` vì `sound_critic` dùng RMS −20,47 dBFS cho một reel dài đã có đo EBU R128 −16,5 LUFS. Đây là false negative của gate.
+- Đã thử patch tăng `voice_gain_db`, nhưng quality loop cho thấy normalization giữ LUFS và RMS không cải thiện. Patch đó đã được loại bỏ.
+- Cách sửa được giữ là truyền `integrated_lufs` từ `production_mix` sang `quality_loop` và `sound_critic`, dùng LUFS cho chương trình từ 8 giây trở lên, giữ RMS cho audition ngắn vì integrated LUFS không ổn định ở clip rất ngắn.
+- Regression sau sửa: **115 passed**. GNU release build đạt. Apollo quality loop High `PASS 94`, −16,5 LUFS, −1,8 dBTP. Workprint ghép audio pass ở `work/creative-apollo/review-v3.mp4`.
+- Đây vẫn là pilot độc lập 60 giây, chưa phải phim 20 phút và chưa được mô tả là đã nghe bằng người trong môi trường này. Log ở `work/handoff/logs/creative-apollo-quality-loop-v4-1229.log` và `work/handoff/logs/reentry-pytest-after-integrated-lufs3-1229.log`.
