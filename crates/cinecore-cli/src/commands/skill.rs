@@ -373,6 +373,17 @@ pub(super) fn mcp(args: Mcp) -> Result<()> {
     if let Some(path) = args.workspace {
         ensure!(path.is_dir(), "Choose an existing movie workspace");
         let root = path.canonicalize()?;
+        // Python resolves ordinary input paths without Rust's Windows verbatim prefix.
+        // Use the ordinary spelling only when it resolves to the same workspace.
+        #[cfg(windows)]
+        let root = root.to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .map(|s| match s.strip_prefix(r"UNC\") {
+                Some(share) => PathBuf::from(format!(r"\\{share}")),
+                None => PathBuf::from(s),
+            })
+            .filter(|p| p.is_absolute() && p.canonicalize().is_ok_and(|v| v == root))
+            .unwrap_or(root);
         cmd.env("CINECORE_PROJECT_ROOT", &root).current_dir(&root);
     }
     let status = cmd.status().context(

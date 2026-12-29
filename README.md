@@ -1,5 +1,7 @@
 # CineCore v0.10.0
 
+**[Tiếng Việt · Cài và làm video chỉ từ kịch bản](docs/START_HERE.vi.md)** · [Install once](docs/BEGINNER_INSTALL_PROMPT.md) · [Send your script](docs/BEGINNER_PRODUCTION_PROMPT.md)
+
 <p align="center">
   <strong>Source-grounded video production for AI agents.</strong><br>
   A local-first source engine for choosing footage, timing cuts, shaping sound and keeping every decision reviewable.
@@ -133,7 +135,7 @@ search, build a grounded plan and iterate on a workprint without requiring a foo
 - Node.js for the MCP server
 - FFmpeg for media stages
 
-### One-shot installation prompt
+### Optional full installation for advanced projects
 
 For a new machine, copy the complete [all-in-one installation prompt](docs/INSTALL_ALL_PROMPT.md) into an AI agent with local command access. It checks GPU/CUDA, installs the isolated Python environment and CineCore extras, warms the local vision and ASR models, builds CineCore, creates procedural SFX, configures the Studio MCP profile and installs the standalone skill for Codex, Antigravity and Claude.
 

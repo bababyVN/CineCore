@@ -107,7 +107,8 @@ fn state(project: &Path) -> Result<Value> {
         (_,n) if n>1 => ("select_srt","Choose the subtitle matching the approved narration and supply its absolute path with --srt."),
         _ if files.srt.is_empty() && files.video>0 && files.audio>0 => ("review_media","Index the supplied films and audio, transcribe or import an aligned SRT, then let the agent build a witnessed reel plan."),
         _ if files.srt.is_empty() && files.audio>0 => ("align_voice","Create and verify a timed SRT using the authorized local aligner or obtain one. Never estimate a word clock from audio duration."),
-        _ if files.text>0 || files.video>0 || files.images>0 => ("prepare_script","Treat TXT, films and images as creative inputs. Scope the story and sources, create an aligned word clock when speech exists, then build a witnessed reel plan."),
+        _ if files.text>0 && files.video==0 && files.images==0 => ("prepare_script","Read the script and use factory-intake on the file when available. Pitch an opening picture and sound in the user's language. Ask one question at a time. Offer a shot plan even offline. Get permission before web research or downloads. Wait for verified timing before studio-start."),
+        _ if files.video>0 || files.images>0 => ("prepare_script","Treat TXT, films and images as creative inputs. Scope the story and sources, create an aligned word clock when speech exists, then build a witnessed reel plan."),
         _ => ("need_input","Supply an idea, script, song, film or aligned SRT. The agent can turn any of these into a reviewed picture plan."),
     };
     Ok(json!({
@@ -197,7 +198,7 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "example":"studio-reel --plan P/reel.json --out-dir P/review-01 --mode medium --cache"
         }),
         _ => json!({
-            "first":"Use studio-start with a dedicated movie folder. New projects need genre and approved intent. Existing projects need only project_dir.",
+            "first":"Follow the project stage. For a script alone, plan shots before timing. Use studio-start to resume, or with a blueprint or aligned SRT, genre and approved intent.",
             "example":"studio-start --project-dir P --genre history --intent \"approved audience and purpose\"",
             "genre_ids":cinecore_studio::profiles().keys().collect::<Vec<_>>(),
             "defaults":{"mode":"medium","min_video_percent":80,"online":false},

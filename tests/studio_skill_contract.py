@@ -83,7 +83,13 @@ def run(exe):
             return cli("studio-guide", *args)["project"]["stage"]
         assert stage() == "need_input"
         (host / "script.txt").write_text("Ga tàu.", encoding="utf-8")
-        assert stage() == "prepare_script"
+        guide = cli("studio-guide", *args)["project"]
+        assert guide["stage"] == "prepare_script" and guide["next_tool"] is None
+        assert "factory-intake" in guide["next"]
+        intake = cli("factory-intake", "--input", host / "script.txt", "--out", host / "factory.json")
+        assert intake["kind"] == "script_or_text" and intake["status"] == "READY_FOR_PLAN"
+        assert intake["route"] == "production_mix" and intake["assets"] == 1
+        assert not (host / "studio.json").exists() and (host / "script.txt").read_text(encoding="utf-8") == "Ga tàu."
         (host / "lời.srt").write_text(story(180), encoding="utf-8")
         other = host / "second.srt"
         other.write_text(story(4), encoding="utf-8")
@@ -149,6 +155,11 @@ def run(exe):
             call("studio_discover", online=True, sweep=True, max_requests=0,
                  plan=str(folder / "video-queries.json"), out=str(host / ("web-" + profile + ".json")))
             call("produce")
+            if profile == "studio":
+                call("factory_intake", input=str(host / "script.txt"), out=str(host / "intake.json"))
+                outside = base / "thư mục phim khác.txt"
+                outside.write_text("External script", encoding="utf-8")
+                call("factory_intake", input=str(outside), out=str(host / "denied.json"))
             lines = "".join(json.dumps({"jsonrpc":"2.0", "method":m, "params":v, "id":i}) + "\n"
                             for i,(m,v) in enumerate(calls))
             out = invoke(tool, ["studio-mcp","--workspace",host,"--profile",profile],base,stdin=lines)
@@ -157,6 +168,9 @@ def run(exe):
             values = [frame["result"] for frame in frames]
             names = {t["name"] for t in values[1]["tools"]}
             assert values[0]["serverInfo"]["version"] == info["version"]
+            instructions = values[0]["instructions"]
+            assert "one short question at a time" in instructions
+            assert ("cinecore_factory_intake" in instructions) == (profile == "studio")
             assert "cinecore_studio_start" in names and "cinecore_studio_guide" in names
             assert "cinecore_produce" not in names and values[8]["isError"]
             assert ("cinecore_studio_acquire" in names) == (profile == "studio")
@@ -167,6 +181,9 @@ def run(exe):
             assert values[6].get("structuredContent", {}).get("jobs") == 96, values[6]
             assert values[7]["isError"] == (profile == "plan")
             if profile == "studio":
+                assert values[9]["structuredContent"]["status"] == "READY_FOR_PLAN", values[9]
+                assert values[10]["isError"] and "outside" in values[10]["content"][0]["text"]
+                assert not (host / "denied.json").exists()
                 result = values[7]["structuredContent"]
                 assert result["requests"] == 0 and result["pending_requests"] > 0
             return len(names)

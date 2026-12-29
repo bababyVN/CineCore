@@ -1,75 +1,62 @@
-# Start with CineCore
+# Your first video from a script
 
-This is for a first-time operator. You do not need editing knowledge, a footage library
-or command-line experience.
+**A script is enough to start.** You can paste it or attach a text file. No footage, photos, voice recording or music required. Already set up? [Skip to step 2](#2-send-your-script). [Tiếng Việt](START_HERE.vi.md)
 
-## What you can provide
+### Where do I paste this?
 
-Start with an idea, a `.txt`/`.md`/`.srt` script, a `.wav`/`.mp3` narration, or a folder
-of footage, images, music and SFX. A script-only project is valid. The agent will turn
-it into a creative brief, list the shots it needs and ask permission before public source
-search. If no voice exists, it will ask whether you want to record one or use a permitted
-local voice. It will keep missing sources or rights as visible `REVIEW` items.
+1. Open one desktop app. If you need one, try [Codex](https://openai.com/codex/) for ChatGPT users, [Claude Code](https://code.claude.com/docs/en/desktop) or [Antigravity](https://antigravity.google/download).
+2. Sign in and select a folder for your film. An empty **My First Video** folder in Documents works.
+3. Start a chat in that folder and send message 1 below.
 
-## First install
+The app needs local file and command access to install and run CineCore. A web chat without that access can still help with the story and shot plan using message 2.
 
-1. Install Python 3.11+, Rust/Cargo, Node.js and FFmpeg from official sources.
-2. Open Claude, ChatGPT/Codex or Antigravity with local command access.
-3. Paste [`BEGINNER_INSTALL_PROMPT.md`](BEGINNER_INSTALL_PROMPT.md) into the agent.
-4. Accept the default install path and decline research-only weights and Ollama on the
-   first run unless you already need them.
-5. Wait for `doctor`, `studio-plan` and `studio-check`. Install the skill for the host
-   you are using and reload the agent session if it asks.
+## 1. Install once
 
-The installer keeps project media local, creates an isolated environment, builds the
-binary, configures the Studio MCP profile and writes a secret-free `install-report.json`.
-
-For a manual install:
-
-```bash
-git clone https://github.com/bababyVN/CineCore.git
-cd CineCore
-python tools/install.py --python-venv
-python tools/install.py --install-base
-python tools/install.py --build
-```
-
-Use `bin\\cinecore.cmd` on Windows or `bin/cinecore` on macOS/Linux.
-
-## Copy this into the agent for a script-only project
+Copy this box into the app's **chat** and send it. Keep your real script for the next step.
 
 ```text
-I am new to video production. Use CineCore to turn the script I provide into a cinematic
-video plan. I have no footage, music or SFX.
-
-Speak plainly and ask at most three easy questions. Default to Medium, 16:9, 1080p,
-local processing and no paid services when I do not know what to choose. Read the script
-as an editor, propose the hook/turn/payoff, identify the required shots and sounds, ask
-whether public-source search and downloads with clear rights are allowed, then research
-and verify candidates if I approve. If I have no narration, offer an authorized local
-voice or ask me to record one.
-
-Do not auto-generate subtitles. Add a title, callout, lower-third or phrase only when it
-has an editorial reason. Do not fill silence with generic music or SFX. Keep missing
-footage, rights and voice decisions visible as REVIEW. Render a workprint, review it,
-repair the highest-ROI weakness and report what changed before export.
+I'm new to this. Install CineCore from https://github.com/bababyVN/CineCore
+for the app I'm using. Follow docs/BEGINNER_INSTALL_PROMPT.md.
+Handle setup for me. If you need a click, explain one step at a time.
+Don't spend money or delete files. Test with a sample script and no media.
+When it works, show me where to send my script.
 ```
 
-## What the agent will ask
+If asked to grant access, have the assistant explain the action before accepting. Keep passwords and login codes out of chat. Wait for confirmation that the sample script worked. Reopen the app only if asked.
 
-Expect plain questions about the intended feeling, permission to search public sources and
-the voice choice. “Choose for me” is a valid answer. The agent records the decision and
-continues with Medium.
+## 2. Send your script
 
-## Input cases
+Paste this message in the same chat and add your words below it, or attach a `.txt` file. If the script is already in the chat, point to it.
 
-- **Script only** runs `factory-intake`, creates a creative seed and source budget, then
-  researches authorized public sources after approval.
-- **Script plus narration** uses the narration as the picture, text and sound clock and
-  preserves breath and pauses.
-- **Script plus footage** inspects exact frames and treats embedded audio as a candidate
-  until auditioned. It does not silently retain a complete premix or burn in a transcript.
+```text
+Use CineCore to make a video from my script. I only have the words.
+Keep them intact and handle the visuals and sound. Tell me what we'd see
+and hear first and why. Ask one short question at a time and recommend
+an option. Ask before searching for or downloading material online.
+No spending, automatic subtitles or publishing.
+Show me a rough cut when ready. If anything is missing, share a shot plan first.
+```
 
-The result is a source-aware plan, receipts, a review workprint and an editable export
-when the release gates pass. See [`BEGINNER_PRODUCTION_PROMPT.md`](BEGINNER_PRODUCTION_PROMPT.md)
-for the detailed production flow.
+For private scripts, use a local file and check how your AI app handles content before granting access. Pasted text goes to the chat service you use.
+
+## What the conversation might sound like
+
+> **You** · Mum always set an extra bowl. Last night I turned up unannounced. All she said was “Grab some chopsticks.”
+>
+> **Assistant** · I'd open on the clink of a bowl against the table. Stay on her hands until that last line reveals who's come home. Should it feel warm or sad? I'd go with warm. She's been expecting you.
+>
+> **You** · Warm. You decide the rest.
+>
+> **Assistant** · I'll let the kitchen go quiet around her last line. May I search for and download free footage licensed for your project?
+>
+> **You** · Yes. It's for a monetized YouTube channel.
+>
+> **Assistant** · I'll check commercial rights too. Would you like to record the narration on your phone or hear a licensed local voice if one is available?
+
+“You decide” covers creative choices. You control web access, voices and spending. Offline, you can still get a shot plan, sound ideas and tips on what to film with a phone.
+
+## Watch and revise
+
+Expect a shot plan first, with sights, sounds and missing pieces for each scene. Once footage, permissions and any required narration are ready, ask for a link to the rough cut. Give feedback in your own words, such as **“Let the bowl ring longer. Drop the music on the last line. Save a new version so I can compare.”**
+
+[Setup help](BEGINNER_INSTALL_PROMPT.md) · [Working with existing media](BEGINNER_PRODUCTION_PROMPT.md)

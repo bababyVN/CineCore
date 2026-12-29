@@ -56,6 +56,7 @@ cookies.txt
 /.local/
 /bin/
 /cinecore-mcp.json
+/install-report.json
 /studio-plans/
 **/studio-plans/
 *.sqlite

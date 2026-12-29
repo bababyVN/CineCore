@@ -1,5 +1,7 @@
 # CineCore v0.10.0
 
+**Chỉ có kịch bản?** [Xem hai tin nhắn mẫu](docs/START_HERE.vi.md) · [1. Cài trên máy](docs/BEGINNER_INSTALL_PROMPT.vi.md) · [2. Gửi kịch bản](docs/BEGINNER_PRODUCTION_PROMPT.vi.md)
+
 <p align="center">
   <strong>Source engine có nguồn kiểm chứng cho AI agent dựng video.</strong><br>
   CineCore lập kế hoạch cảnh, đồng hồ lời, âm thanh, quyền nguồn và bản xuất theo cách có thể xem lại.
@@ -133,7 +135,7 @@ rồi dựng từng vòng. Không cần có footage từ trước.
 - Node.js cho MCP server
 - FFmpeg cho các stage media
 
-### Prompt cài đặt toàn bộ bằng một lần dán
+### Tùy chọn nâng cao · cài toàn bộ công cụ
 
 Trên máy mới, hãy copy [prompt all-in-one hoàn chỉnh](docs/INSTALL_ALL_PROMPT.vi.md) vào AI agent có quyền chạy lệnh local. Prompt tự kiểm tra GPU/CUDA, cài Python environment và toàn bộ extras CineCore, warm-up model vision/ASR local, build CineCore, tạo SFX procedural, cấu hình MCP Studio và cài skill độc lập cho Codex, Antigravity cùng Claude.
 

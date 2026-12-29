@@ -1,7 +1,13 @@
-# CineCore · bàn giao 28/12/2026
+# CineCore · bàn giao 29/12/2026
 
 ## Mục tiêu
 Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chuẩn là nghiên cứu → dựng → tự xem/nghe → sửa → kiểm chứng. CineCore là thành phần ngoài, agent giữ ý đồ và bằng chứng.
+
+## Cài lần đầu và dùng kịch bản · 29/12
+- GitHub `v0.10.0` giữ ở `a11c4e7`. Bản tải sạch `9676fcc` trên Windows, Python 3.12 trong venv, `pip install -e .`, GNU build và `doctor` chạy được. `studio-plan` và `studio-check` trên ví dụ đều PASS. Log ở `work/handoff/logs/nontech-*-1229.log`.
+- Chỉ có TXT tiếng Việt, không media, `studio-guide` trả `prepare_script`, `factory-intake` trả `READY_FOR_PLAN`. Agent phải đọc lời, đề xuất cách kể trước khi có mốc lời thật. Không chạy `studio-start` trên TXT chưa có mốc.
+- Hai tin nhắn và hội thoại mẫu ở `docs/START_HERE.vi.md` cùng bản tiếng Anh, liên kết ở đầu README. Đã thử cài tách biệt cho Claude, Codex và Antigravity. CLI và MCP tiếp nhận TXT không cần phim hay giọng, chỉ dẫn agent hỏi từng câu. Chưa thử trực tiếp giao diện của ba ứng dụng.
+- Đã sửa lỗi tiền tố đường dẫn Windows khi MCP giới hạn thư mục. Kiểm thử thật nhận TXT hợp lệ, chặn đường dẫn ngoài dự án và không ghi đè. 106 bài Python, hai kiểm thử Studio, 108 lệnh CLI, bản dựng GNU và MCP đều đạt. Log `work/handoff/logs/onboarding-tests-1229.log` và `nontech-mcp-fixed-1229.log`.
 
 ## Đã kiểm chứng
 - `python -m pytest -q work/CineCore` đạt **106 passed** ở vòng kiểm chứng mới nhất.
@@ -127,12 +133,3 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Negative CLI smoke at `outputs/creative-layers-caption-optin-smoke.json` returns `REVIEW` when a caption layer omits `captions_allowed=true`, proving transcript-derived captions are blocked by default.
 - Đã đọc implementation của GSAP (`5e6c35f`), Anime.js (`271ec67`) và Remotion (`24a6068`). Bằng chứng và quyết định tích hợp nằm ở `docs/MOTION_REPOS_TEXT_AUDIT.vi.md`. Chỉ lấy frame clock cục bộ, seekable timeline, locale-aware split và token grouping cho High adapter. Không thêm React/Node runtime vào core.
 - This gate is structural and numeric. Voice identity, emotional performance, text taste and awkward transitions still require an audio/visual-capable reviewer using the generated MP4 and review packet.
-
-## Stable release push verification 28/12/2026
-- Release commit: `a11c4e777d79d3642961ead6757f5e933ad462a3` (`Release CineCore v0.10.0 stable factory workflow`).
-- Pushed the release commit to `origin/main`, `origin/upgrade/edit-room` and annotated tag `v0.10.0`.
-- Two follow-up handoff-only commits `dd03f5ac148ee99179dbb92a4ebe14ca71799385` and `784f766` were then pushed to both branches. The tag remains pinned to the release commit.
-- Remote verification: both branches resolve to `784f766`; `v0.10.0^{}` resolves to `a11c4e777d79d3642961ead6757f5e933ad462a3`.
-- Final checks before release push: `python -m pytest -q` → **106 passed**; Node syntax checks pass; GNU Rust check and release build pass; CLI reference check verified 108 commands; Studio and skill contract checks pass; `cinecore 0.10.0`.
-- Push verified at 2026-12-28 10:50:00 UTC.
-- Post-push installer smoke: python tools/install.py --help lists the portable venv, base install, build, MCP profile and host skill options used by the beginner guides.

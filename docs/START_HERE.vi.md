@@ -1,117 +1,64 @@
-# Bắt đầu với CineCore
+# Từ kịch bản đến video đầu tiên
 
-Tài liệu này dành cho người không rành công nghệ. Bạn không cần biết dựng phim,
-không cần có kho cảnh quay và không cần biết tên lệnh.
+**Bạn chỉ cần kịch bản.** Dán lời vào cuộc trò chuyện hoặc đính kèm tệp văn bản. Chưa có phim, ảnh, giọng đọc hay nhạc cũng bắt đầu được. Nếu đã cài CineCore, [đến thẳng bước 2](#2-gửi-kịch-bản).
 
-## Bạn chỉ cần gửi gì
+### Dán tin nhắn ở đâu?
 
-Bạn có thể bắt đầu bằng một trong các cách sau:
+1. Mở **một** ứng dụng trên máy tính. Nếu chưa có, chọn [Codex](https://openai.com/codex/) nếu bạn dùng ChatGPT, [Claude Code](https://code.claude.com/docs/en/desktop) hoặc [Antigravity](https://antigravity.google/download).
+2. Đăng nhập và chọn thư mục để làm video. Bạn có thể tạo một thư mục trống tên **Video đầu tiên** trong Tài liệu.
+3. Mở cuộc trò chuyện mới trong thư mục đó. Dán tin nhắn số 1 ở bên dưới.
 
-- một ý tưởng viết bằng vài câu
-- một file kịch bản `.txt`, `.md` hoặc `.srt`
-- một file thu giọng `.wav` hoặc `.mp3`
-- một thư mục đã có phim, ảnh, nhạc hoặc SFX
+Ứng dụng cần có quyền đọc tệp và chạy chương trình trên máy. Nếu chỉ chat trên web và không có quyền này, bạn vẫn có thể dùng tin nhắn số 2 để bàn cách kể và nhận bản chia cảnh. Để cài và dựng, hãy mở ứng dụng trên máy tính.
 
-Chỉ có kịch bản vẫn chạy được. Agent sẽ đọc kịch bản, giúp chốt ý đồ, lập danh sách
-cảnh cần tìm và đề nghị tìm nguồn công khai nếu bạn cho phép. Nếu chưa có giọng, agent
-sẽ nói rõ hai lựa chọn là bạn gửi bản thu hoặc dùng một giọng local đã được cho phép.
-Nó không giả vờ rằng một URL hay tiêu đề đã là cảnh quay được duyệt.
+## 1. Cài một lần
 
-## Cài trên máy khách lần đầu
-
-### Cách dễ nhất
-
-1. Cài Python 3.11+, Rust/Cargo, Node.js và FFmpeg bằng trình cài chính thức của hệ
-   điều hành.
-2. Mở Claude, ChatGPT/Codex hoặc Antigravity có quyền chạy lệnh local.
-3. Dán prompt trong [`BEGINNER_INSTALL_PROMPT.vi.md`](BEGINNER_INSTALL_PROMPT.vi.md).
-4. Khi agent hỏi nơi cài, chấp nhận thư mục mặc định. Với model nghiên cứu hoặc Ollama,
-   chọn Không ở lần đầu.
-5. Chờ agent báo `doctor`, `studio-plan` và `studio-check` đã chạy xong. Bảo agent cài
-   skill cho đúng host bạn đang dùng. Nếu agent yêu cầu mở phiên mới, hãy mở lại chat.
-
-Prompt cài đặt không tải kịch bản, video, cookie hoặc API key lên cloud. Nó tạo venv
-riêng, build binary, cấu hình MCP Studio và ghi `install-report.json` không có secret.
-
-### Lệnh tối thiểu nếu bạn tự làm
-
-```bash
-git clone https://github.com/bababyVN/CineCore.git
-cd CineCore
-python tools/install.py --python-venv
-python tools/install.py --install-base
-python tools/install.py --build
-```
-
-Trên Windows, wrapper sau khi build là `bin\\cinecore.cmd`. Trên macOS/Linux là
-`bin/cinecore`. Nếu máy thiếu linker Rust, hãy để agent đọc lỗi và chọn toolchain phù
-hợp. Đừng sửa `Cargo.lock` bằng tay.
-
-## Cách nói chuyện với agent khi bạn chỉ có kịch bản
-
-Bạn có thể dán nguyên văn đoạn sau vào chat:
+Bấm nút sao chép ở góc khung dưới, dán vào **ô chat** rồi gửi. Chưa cần gửi kịch bản thật.
 
 ```text
-Tôi chưa rành công nghệ. Hãy dùng CineCore để biến kịch bản tôi gửi thành một kế hoạch
-video điện ảnh. Tôi chưa có footage, nhạc hay SFX.
-
-Hãy nói chuyện với tôi bằng tiếng Việt, giải thích lựa chọn bằng câu ngắn và chỉ hỏi tối
-đa ba câu dễ trả lời. Nếu tôi không biết chọn, dùng Medium, 16:9, 1080p, xử lý local,
-không dùng dịch vụ trả phí. Trước tiên hãy:
-
-1. đọc kịch bản như một biên tập viên, tóm tắt câu chuyện và đề xuất hook, turn, payoff;
-2. chỉ ra đoạn nào cần người, hành động, địa điểm, âm thanh hoặc khoảng lặng;
-3. hỏi tôi có cho phép tìm nguồn công khai trên Internet và tải các nguồn có quyền rõ
-   ràng không;
-4. nếu tôi đồng ý, tìm và ghi lại nguồn, quyền, thời điểm trim và lý do chọn cảnh;
-5. nếu tôi chưa có giọng, đề xuất thu giọng của tôi hoặc một giọng local được phép dùng;
-6. dựng workprint, nghe/xem lại, sửa điểm yếu có ROI cao rồi mới đề nghị bản tiếp theo.
-
-Không tự thêm phụ đề. Chỉ thêm title, callout, lower-third hoặc một phrase khi nó có lý
-do biên tập rõ ràng. Không dùng nhạc hoặc SFX để lấp khoảng trống. Nếu thiếu nguồn hoặc
-quyền, nói rõ cảnh nào còn thiếu và dừng ở REVIEW thay vì bịa.
+Mình mới dùng. Hãy cài CineCore từ https://github.com/bababyVN/CineCore
+theo docs/BEGINNER_INSTALL_PROMPT.vi.md cho ứng dụng mình đang mở.
+Tự làm giúp mình, nói tiếng Việt và chỉ dẫn từng bước nếu cần mình bấm gì.
+Không mua dịch vụ, không xóa dữ liệu. Hãy thử bằng một kịch bản mẫu
+không có hình hay tiếng. Chạy được rồi thì chỉ mình cách gửi kịch bản.
 ```
 
-## Agent sẽ hỏi bạn những gì
+Khi máy hỏi cấp quyền, hãy nhờ AI giải thích thao tác đó trước khi đồng ý. Không gửi mật khẩu hay mã đăng nhập vào chat. Khi cài xong, AI sẽ báo đã thử đọc được kịch bản mẫu và cho biết có cần mở lại ứng dụng không.
 
-Nó chỉ cần các câu trả lời đời thường, ví dụ:
+## 2. Gửi kịch bản
 
-- “Video này muốn người xem cảm thấy hoặc hiểu điều gì?”
-- “Bạn cho phép tìm và tải nguồn công khai có quyền rõ ràng không?”
-- “Bạn muốn dùng giọng của mình, giọng local được cấp phép hay chưa cần voice?”
+Trong thư mục làm video, dán tin nhắn sau vào ô chat. **Dán tiếp kịch bản ngay dưới tin nhắn** hoặc kéo tệp `.txt` vào rồi gửi. Nếu đã gửi kịch bản rồi, bảo AI dùng lại bản đó.
 
-Bạn có thể trả lời “bạn tự chọn”. Agent sẽ dùng Medium và ghi quyết định vào project.
+```text
+Dùng CineCore làm video từ kịch bản mình gửi nhé. Mình chỉ có lời.
+Giữ nguyên lời, tự lo phần hình và tiếng. Đọc xong, kể mình nghe
+bạn sẽ mở đầu bằng hình gì, tiếng gì và vì sao. Hỏi từng câu ngắn,
+kèm gợi ý để mình dễ chọn. Hỏi trước khi tìm hay tải tư liệu trên mạng.
+Không mất phí, không tự thêm phụ đề, không tự đăng.
+Cho mình xem bản nháp khi đủ tư liệu. Nếu còn thiếu, gửi trước bản chia cảnh.
+```
 
-## Ba tình huống thực tế
+**Nếu nội dung riêng tư**, hãy lưu kịch bản trên máy, chọn thư mục đó trong ứng dụng và yêu cầu xử lý cục bộ. Kiểm tra cách ứng dụng AI xử lý dữ liệu trước khi cho đọc tệp. Nội dung dán vào chat được gửi cho dịch vụ chat bạn dùng.
 
-### Chỉ có kịch bản
+## Một cuộc trò chuyện mẫu
 
-Agent chạy `factory-intake` từ ý tưởng/kịch bản, tạo creative seed và source budget.
-Sau khi được phép tìm nguồn, nó lập catalog, chọn candidate, kiểm tra trim thật và
-giữ lại receipt. Bản đầu có thể ở `REVIEW` nếu thiếu voice, rights hoặc cảnh cần thiết.
+> **Bạn** · Mẹ luôn để thừa một chiếc bát. Tối qua tôi về không báo trước. Mẹ chỉ bảo “Lấy đũa đi”.
+>
+> **AI** · Mình muốn mở bằng tiếng bát chạm bàn. Mình sẽ giữ khung hình trên đôi tay mẹ, đến câu “Lấy đũa đi” mới cho thấy người con. Bạn muốn đoạn này ấm áp hay hơi buồn? Mình nghiêng về ấm áp vì mẹ đã chờ sẵn.
+>
+> **Bạn** · Ấm nhé. Còn lại bạn tự chọn.
+>
+> **AI** · Mình sẽ giữ tiếng căn bếp và để câu cuối rơi vào khoảng lặng. Mình được tìm và tải những cảnh miễn phí có quyền dùng cho video này chứ?
+>
+> **Bạn** · Được, mình dùng cho kênh YouTube có kiếm tiền.
+>
+> **AI** · Mình sẽ kiểm tra cả quyền dùng thương mại. Về giọng đọc, mình đề xuất một giọng kể nhẹ. Bạn muốn tự thu bằng điện thoại hay nghe thử một giọng được phép dùng trên máy, nếu có?
 
-### Có kịch bản và giọng đọc
+**“Bạn tự chọn”** giao cho AI quyết định cách kể. Bạn vẫn quyết định việc dùng mạng, giọng đọc và chi phí. Nếu bạn chưa muốn tìm tư liệu trên mạng, AI vẫn có thể chia cảnh, gợi ý âm thanh và đề xuất những góc quay bằng điện thoại.
 
-Giọng đọc là voice clock. Agent căn câu, nhịp thở và khoảng lặng trước khi chọn cảnh,
-nhạc hoặc SFX. Giọng không bị kéo dài để khớp một timeline tùy ý.
+## Xem và sửa bản đầu
 
-### Có thêm footage riêng
+- Khi mới có lời, bạn sẽ nhận được bản chia cảnh. Mỗi đoạn cho biết người xem thấy gì, nghe gì và còn thiếu gì. Chưa cần tự tìm clip hay căn thời gian.
+- Khi đủ cảnh, quyền sử dụng và lời đọc nếu cần, AI có thể dựng bản nháp và gửi đường dẫn để bạn mở. Nếu thiếu, AI cần chỉ rõ đoạn nào còn vướng và gợi ý cách làm tiếp.
+- Để sửa, cứ nói như đang xem phim cùng nhau. Ví dụ **“Giữ tiếng bát lâu hơn một chút, bỏ nhạc ở câu cuối. Gửi mình bản mới để so với bản cũ.”**
 
-Agent kiểm tra đúng khung hình và âm thanh của từng file. Âm thanh trong footage chỉ là
-`source_audio_candidate` cho đến khi được audition. Nó không tự giữ toàn bộ premix và
-không tự đốt text transcript lên hình.
-
-## Bạn nhận được gì
-
-- một kế hoạch có thể kiểm tra
-- danh sách nguồn và quyền sử dụng
-- workprint để xem/nghe
-- báo cáo lỗi và đề xuất sửa
-- bản xuất chỉnh sửa được khi các cổng đều `PASS`
-
-`REVIEW` nghĩa là cần người hoặc agent đa phương thức xem/nghe thêm. `BLOCK` nghĩa là
-không nên xuất vì còn thiếu bằng chứng, quyền hoặc timing. Đây là cơ chế bảo vệ chất
-lượng, không phải lỗi của người mới.
-
-Xem thêm [prompt dựng cho người mới](BEGINNER_PRODUCTION_PROMPT.vi.md) và
-[prompt cài đầy đủ](INSTALL_ALL_PROMPT.vi.md).
+[Nếu cài chưa xong](BEGINNER_INSTALL_PROMPT.vi.md) · [Nếu đã có sẵn ảnh, phim hoặc giọng đọc](BEGINNER_PRODUCTION_PROMPT.vi.md) · [English](START_HERE.md)
