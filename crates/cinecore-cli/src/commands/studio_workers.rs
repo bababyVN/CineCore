@@ -14,6 +14,7 @@ const EXTRACTOR: &str = include_str!("../../../../workers/media_extractor.py");
 const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
 const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
 const REEL: &str = include_str!("../../../../workers/studio_reel.py");
+const SOURCE_REUSE_POLICY: &str = include_str!("../../../../workers/source_reuse_policy.py");
 const AUDIO_STRATEGY: &str = include_str!("../../../../workers/audio_strategy.py");
 const FACTORY_INTAKE: &str = include_str!("../../../../workers/factory_intake.py");
 const PRODUCTION_MIX: &str = include_str!("../../../../workers/production_mix.py");
@@ -213,7 +214,22 @@ pub(super) fn reel(args: Reel) -> Result<()> {
     if args.cache {
         cmd.arg("--cache");
     }
-    finish(&mut cmd, REEL, false)
+    finish_reel(&mut cmd)
+}
+
+fn finish_reel(cmd: &mut Command) -> Result<()> {
+    let mut child = cmd.stdin(Stdio::piped()).spawn().context(
+        "Studio reel needs Python 3.10+. Install it or set CINECORE_PYTHON to the interpreter.",
+    )?;
+    let mut input = child.stdin.take().context("Missing worker input")?;
+    writeln!(input, "import types, sys")?;
+    writeln!(input, "m = sys.modules['source_reuse_policy'] = types.ModuleType('source_reuse_policy')")?;
+    writeln!(input, "exec(compile({}, 'source_reuse_policy', 'exec'), m.__dict__)", serde_json::to_string(SOURCE_REUSE_POLICY)?)?;
+    writeln!(input, "exec(compile({}, 'studio_reel', 'exec'))", serde_json::to_string(REEL)?)?;
+    drop(input);
+    let status = child.wait()?;
+    ensure!(status.success(), "Studio reel worker exited with {status}");
+    Ok(())
 }
 
 pub(super) fn media_index(args: MediaIndex) -> Result<()> {
