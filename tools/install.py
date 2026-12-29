@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 
@@ -104,6 +105,101 @@ def _step(root: Path, name: str, command: list[str], *, env: dict[str, str] | No
                 "seconds": round(time.monotonic() - started, 2), "error": detail[-1000:]}
 
 
+def _torch_runtime(root: Path, py: Path) -> dict:
+    """Probe a real tensor operation so a CPU wheel cannot masquerade as CUDA-ready."""
+    started = time.monotonic()
+    probe = (
+        "import json, torch; "
+        "cuda=bool(torch.cuda.is_available()); "
+        "value={'torch':torch.__version__,'cuda':cuda,'runtime':torch.version.cuda,'devices':torch.cuda.device_count()}; "
+        "value['tensor_sum']=float(torch.ones((2,2), device='cuda').sum().item()) if cuda else None; "
+        "print(json.dumps(value))"
+    )
+    try:
+        result = subprocess.run([str(py), "-c", probe], cwd=root, capture_output=True,
+                                text=True, check=False)
+    except OSError as exc:
+        return {"name": "torch_runtime", "status": "failed", "seconds": round(time.monotonic() - started, 2),
+                "error": str(exc)[:1000]}
+    if result.returncode:
+        return {"name": "torch_runtime", "status": "failed", "seconds": round(time.monotonic() - started, 2),
+                "error": (result.stderr or result.stdout)[-1000:]}
+    try:
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"name": "torch_runtime", "status": "failed", "seconds": round(time.monotonic() - started, 2),
+                "error": "torch probe returned no JSON"}
+    has_nvidia = bool(tool("nvidia-smi"))
+    cuda = bool(payload.get("cuda")) and payload.get("tensor_sum") == 4.0
+    if cuda:
+        status = "ready"
+    elif has_nvidia:
+        status = "degraded"
+    else:
+        status = "ready_cpu"
+    return {"name": "torch_runtime", "status": status, "seconds": round(time.monotonic() - started, 2),
+            "runtime": payload, "gpu_present": has_nvidia}
+
+
+def _ensure_cuda_torch(root: Path, py: Path) -> dict:
+    """Replace a CPU Torch wheel on an NVIDIA host with the official CUDA wheel."""
+    if not tool("nvidia-smi"):
+        return {"name": "torch_cuda_install", "status": "ready_cpu", "reason": "no NVIDIA runtime detected"}
+    probe = _torch_runtime(root, py)
+    if probe.get("status") == "ready":
+        return {"name": "torch_cuda_install", "status": "ready", "reason": "CUDA tensor already works"}
+    index = os.getenv("CINECORE_TORCH_INDEX_URL", "https://download.pytorch.org/whl/cu126")
+    step = _step(root, "torch_cuda_install", [str(py), "-m", "pip", "install", "--upgrade", "--force-reinstall",
+                                                "torch", "torchvision", "--index-url", index])
+    step["index_url"] = index
+    return step
+
+
+def _model_step_status(root: Path, *, skipped: bool) -> dict:
+    if skipped:
+        return {"name": "local_models", "status": "skipped"}
+    report = root / ".local" / "model-warmup-report.json"
+    try:
+        payload = json.loads(report.read_text(encoding="utf8"))
+    except (OSError, ValueError, TypeError):
+        return {"name": "local_models", "status": "failed", "error": "model warmup report missing or invalid"}
+    rows = payload.get("models") or []
+    ready = {"ready", "ready_cpu"}
+    status = "ready" if rows and all(row.get("status") in ready for row in rows) else "degraded"
+    if not rows:
+        status = "failed"
+    return {"name": "local_models", "status": status, "models":
+            {row.get("name"): row.get("status") for row in rows},
+            "runtime": payload.get("runtime", {})}
+
+
+def _fresh_smoke_path(root: Path, prefix: str) -> Path:
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:12]}"
+    parent = root / ".local"
+    parent.mkdir(parents=True, exist_ok=True)
+    return parent / f"{prefix}-{stamp}"
+
+
+def _git_revision(root: Path) -> str | None:
+    try:
+        result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
+                                text=True, check=True)
+        return result.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
 def full_install(root: Path, client: str, *, skip_models: bool = False,
                  skip_f5: bool = False) -> int:
     """Run the complete local install once, retaining a machine-readable receipt.
@@ -123,16 +219,18 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
 
     steps.append(_step(root, "pip_bootstrap", [str(py), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"]))
     steps.append(_step(root, "extras", [str(py), "-m", "pip", "install", "-e", f".[{EXTRAS}]"]))
+    steps.append(_ensure_cuda_torch(root, py))
     steps.append(_step(root, "pip_check", [str(py), "-m", "pip", "check"]))
-    steps.append(_step(root, "torch_runtime", [str(py), "-c",
-                                                 "import torch; print({'version':torch.__version__,'cuda':torch.cuda.is_available(),'runtime':torch.version.cuda,'devices':torch.cuda.device_count()})"],
-                                      optional=True))
+    steps.append(_torch_runtime(root, py))
     if not skip_models:
-        steps.append(_step(root, "local_models", [str(py), "tools/warm_models.py", "--root", str(root),
-                                                   "--model-cache", str(root / ".local/models/huggingface"),
-                                                   "--out", str(root / ".local/model-warmup-report.json")], optional=True))
+        warm = _step(root, "local_models_download", [str(py), "tools/warm_models.py", "--root", str(root),
+                                                      "--model-cache", str(root / ".local/models/huggingface"),
+                                                      "--out", str(root / ".local/model-warmup-report.json")])
+        steps.append(warm)
+        steps.append(_model_step_status(root, skipped=False) if warm["status"] == "ready" else
+                      {"name": "local_models", "status": "failed", "error": "model download step failed"})
     else:
-        steps.append({"name": "local_models", "status": "skipped"})
+        steps.append(_model_step_status(root, skipped=True))
 
     build_result = _step(root, "rust_binary", [sys.executable, str(root / "tools/install.py"),
                                                 "--root", str(root), "--build"])
@@ -148,14 +246,44 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
             pass
 
     if binary:
-        steps.append(_step(root, "skill_and_mcp", [sys.executable, str(root / "tools/install.py"),
-                                                   "--root", str(root), "--mcp-mode", "studio",
-                                                   "--install-skill", client]))
+        mcp_step = _step(root, "mcp_profile", [sys.executable, str(root / "tools/install.py"),
+                                                 "--root", str(root), "--mcp-mode", "studio"])
+        steps.append(mcp_step)
+        skill_step = _step(root, "skill_and_mcp", [str(binary), "install-skill", "--client", client])
+        if skill_step["status"] == "failed":
+            # A personalized live skill must never be overwritten. Stage the
+            # verified replacement so the host can switch atomically after its
+            # connection is closed, while preserving the install evidence.
+            staged = root / ".local" / "staged-skills" / client
+            staged.mkdir(parents=True, exist_ok=True)
+            staged_result = _step(root, "skill_stage", [str(binary), "install-skill", "--client", client,
+                                                          "--skills-dir", str(staged)])
+            if staged_result["status"] == "ready":
+                skill_step = {"name": "skill_and_mcp", "status": "degraded",
+                              "active": "preserved", "staged": str(staged),
+                              "error": skill_step.get("error", "existing skill differs")}
+            else:
+                skill_step["stage_error"] = staged_result.get("error")
+        steps.append(skill_step)
         steps.append(_step(root, "sfx_pack", [str(binary), "build-sfx-pack", "--out-dir", str(root / ".local/sfx_pack")], optional=True))
         steps.append(_step(root, "doctor", [str(binary), "doctor"], optional=True))
-        smoke = root / ".local" / "install-smoke-full"
+        smoke = _fresh_smoke_path(root, "install-smoke-full")
         steps.append(_step(root, "plan_smoke", [str(binary), "studio-plan", "--project-dir", str(root / "examples/studio"), "--out-dir", str(smoke)]))
         steps.append(_step(root, "check_smoke", [str(binary), "studio-check", "--project-dir", str(root / "examples/studio"), "--solved", str(smoke / "solved.json")]))
+        onboarding = _fresh_smoke_path(root, "install-smoke-script")
+        onboarding.mkdir(parents=True, exist_ok=False)
+        script = onboarding / "script.txt"
+        script.write_text("Mẹ luôn để thừa một chiếc bát.\n", encoding="utf8")
+        intake = _step(root, "text_intake_smoke", [str(binary), "factory-intake", "--input", str(script),
+                                                    "--mode", "medium", "--out", str(onboarding / "factory.json")])
+        if intake["status"] == "ready":
+            try:
+                payload = json.loads((onboarding / "factory.json").read_text(encoding="utf8"))
+                if payload.get("status") != "READY_FOR_PLAN":
+                    intake = {**intake, "status": "failed", "error": f"unexpected text intake status {payload.get('status')}"}
+            except (OSError, ValueError, TypeError) as exc:
+                intake = {**intake, "status": "failed", "error": f"invalid text intake output: {exc}"}
+        steps.append(intake)
     else:
         steps.append({"name": "skill_and_mcp", "status": "blocked", "error": "binary build did not complete"})
 
@@ -179,8 +307,18 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
             base = json.loads(report_path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, TypeError):
             base = {}
-    base.update({"schema": 1, "full_install": True, "extras": EXTRAS.split(","),
+    critical = {"python_venv", "pip_bootstrap", "extras", "torch_cuda_install", "pip_check", "torch_runtime", "mcp_profile",
+                "local_models", "rust_binary", "skill_and_mcp", "plan_smoke", "check_smoke",
+                "text_intake_smoke"}
+    critical_rows = [row for row in steps if row.get("name") in critical]
+    failed = [row for row in critical_rows if row.get("status") in {"failed", "blocked"}]
+    degraded = [row for row in critical_rows if row.get("status") in {"degraded", "skipped", "unavailable"}]
+    install_status = "FAILED" if failed else "DEGRADED" if degraded else "FULL_READY"
+    base.update({"schema": 1, "full_install": True, "status": install_status,
+                 "extras": EXTRAS.split(","),
                  "steps": steps, "f5_venv": str(root / ".f5-venv"),
+                 "git_revision": _git_revision(root),
+                 "binary_sha256": _sha256(Path(base.get("binary", ""))) if base.get("binary") else None,
                  "next": "cinecore studio-guide --project-dir PROJECT_DIR"})
     warm_report = root / ".local/model-warmup-report.json"
     if warm_report.is_file():
@@ -189,7 +327,7 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
         except (OSError, ValueError, TypeError):
             base["model_warmup"] = {"status": "unreadable"}
     report_path.write_text(json.dumps(base, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
-    return 0 if all(row["status"] not in {"failed", "blocked"} for row in steps) else 1
+    return 0 if install_status != "FAILED" else 1
 
 
 def main() -> int:

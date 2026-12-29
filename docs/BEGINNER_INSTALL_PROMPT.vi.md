@@ -45,7 +45,7 @@ Chạy tại thư mục CineCore. Đây là cài đặt **full local**, không d
 python tools/install.py --full --client <HOST>
 ```
 
-Lệnh này cài toàn bộ extras `vision-gpu,crawler,audio-pro,review,scale,stems,test`, chạy `pip check`, `warm_models.py` cho SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong `CineCore/.local/models/huggingface`, build binary, tạo profile MCP `studio`, cài skill cho host hiện tại, tạo SFX và kiểm tra ví dụ. Nó thử F5-TTS trong `.f5-venv` riêng. Nếu F5-TTS hoặc model tùy chọn không tương thích, report ghi `unavailable` và vẫn hoàn tất phần lõi đã kiểm chứng. CUDA được dùng khi `torch.cuda.is_available()` đúng, nếu không report ghi CPU fallback. `install-report.json` ghi từng bước `ready`, `failed`, `skipped` hoặc `unavailable`, không chứa token hay media.
+Lệnh này cài toàn bộ extras `vision-gpu,crawler,audio-pro,review,scale,stems,test`, chạy `pip check`, `warm_models.py` cho SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong `CineCore/.local/models/huggingface`, build binary, tạo profile MCP `studio`, cài skill cho host hiện tại, tạo SFX và kiểm tra ví dụ. Nó thử F5-TTS trong `.f5-venv` riêng. `install-report.json` có trạng thái tổng `FULL_READY`, `DEGRADED` hoặc `FAILED`. Trình cài phát hiện NVIDIA rồi tự cài wheel CUDA chính thức từ `https://download.pytorch.org/whl/cu126` và kiểm tra một phép tính tensor thật. Nếu driver cần nhánh khác, đặt `CINECORE_TORCH_INDEX_URL` trước khi chạy. Torch CPU trên máy có NVIDIA sẽ hiện `DEGRADED` thay vì bị coi là đã sẵn sàng. Warm model phải ghi rõ từng model `ready`, `ready_cpu`, `unavailable` hoặc lỗi. Nếu model, CUDA hay F5-TTS chưa sẵn sàng, không được gọi đó là cài đủ mà phải báo đúng trạng thái và đường dẫn bước còn thiếu. Nếu skill đang dùng có chỉnh sửa riêng, trình cài giữ bản đang hoạt động và đặt bản mới đã kiểm chứng vào `.local/staged-skills/<HOST>` để chuyển sau khi đóng kết nối. Không có GPU vẫn có thể dùng `ready_cpu` cho model hỗ trợ CPU. `install-report.json` ghi từng bước và không chứa token hay media.
 
 Nếu cần chạy lại sau khi đã tải model, dùng `python tools/install.py --full --client <HOST> --skip-models`. Chỉ dùng `--skip-f5` khi người dùng đã quyết định không cần voice local nghiên cứu. Không thay các cờ này để né lỗi mà không ghi lý do vào report. Không dùng dịch vụ trả phí, không upload dữ liệu riêng, không nhân bản giọng và không coi weights nghiên cứu là được phép thương mại.
 
@@ -59,7 +59,7 @@ Dùng `<CC>` là đường dẫn `binary` trong `install-report.json` hoặc `bi
 <CC> studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 ```
 
-Kiểm tra hai lệnh cuối trả `PASS` cho ví dụ. Ở hai lệnh sau, thay `<CC>` bằng `executable` do `install-skill` trả về hoặc `scripts/cinecore-studio` trong thư mục skill đang thử (thêm `.exe` trên Windows). Tạo thư mục thử mới `P` bên ngoài CineCore, chỉ chứa tệp UTF-8 `script.txt` với câu “Mẹ luôn để thừa một chiếc bát.” Không kèm video, âm thanh hay SRT.
+Kiểm tra hai lệnh cuối trả `PASS` cho ví dụ. Lệnh full cũng tự tạo thư mục smoke mới cho mỗi lần chạy, rồi kiểm tra intake bằng đúng một tệp chữ không có tư liệu. Ở hai lệnh sau, thay `<CC>` bằng `executable` do `install-skill` trả về hoặc `scripts/cinecore-studio` trong thư mục skill đang thử (thêm `.exe` trên Windows). Tạo thư mục thử mới `P` bên ngoài CineCore, chỉ chứa tệp UTF-8 `script.txt` với câu “Mẹ luôn để thừa một chiếc bát.” Không kèm video, âm thanh hay SRT.
 
 ```text
 <CC> studio-guide --project-dir "P"

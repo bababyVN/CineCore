@@ -1,5 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch
+import json
+import sys
 
 from tools import install
 
@@ -29,3 +31,32 @@ def test_mingw_unicode_checkout_preserves_existing_install_on_copy_error(tmp_pat
         assert binary.read_bytes() == b"previous"
         install.build_release(*args)
         assert binary.read_bytes() == b"new"
+
+
+def test_model_step_status_never_calls_a_failed_warmup_ready(tmp_path):
+    report = tmp_path / ".local" / "model-warmup-report.json"
+    report.parent.mkdir()
+    report.write_text(json.dumps({"runtime": {"cuda_available": False}, "models": [
+        {"name": "siglip2", "status": "unavailable"},
+        {"name": "faster_whisper_small", "status": "ready_cpu"},
+    ]}), encoding="utf8")
+    result = install._model_step_status(tmp_path, skipped=False)
+    assert result["status"] == "degraded"
+    assert result["models"]["siglip2"] == "unavailable"
+
+
+def test_model_step_status_requires_a_report(tmp_path):
+    result = install._model_step_status(tmp_path, skipped=False)
+    assert result["status"] == "failed"
+
+
+def test_fresh_smoke_paths_are_unique_and_do_not_reuse_outputs(tmp_path):
+    first = install._fresh_smoke_path(tmp_path, "install-smoke")
+    second = install._fresh_smoke_path(tmp_path, "install-smoke")
+    assert first != second and first.parent == second.parent
+
+
+def test_cuda_install_is_skipped_without_nvidia(monkeypatch, tmp_path):
+    monkeypatch.setattr(install, "tool", lambda name: None)
+    result = install._ensure_cuda_torch(tmp_path, Path(sys.executable))
+    assert result["status"] == "ready_cpu"
