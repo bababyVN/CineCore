@@ -35,6 +35,7 @@ __pycache__/
 /agent-output/
 /outputs/
 /.studio-venv/
+/.f5-venv/
 /releases/
 *.safetensors
 *.gguf
