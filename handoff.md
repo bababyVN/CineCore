@@ -156,3 +156,9 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Negative CLI smoke at `outputs/creative-layers-caption-optin-smoke.json` returns `REVIEW` when a caption layer omits `captions_allowed=true`, proving transcript-derived captions are blocked by default.
 - Đã đọc implementation của GSAP (`5e6c35f`), Anime.js (`271ec67`) và Remotion (`24a6068`). Bằng chứng và quyết định tích hợp nằm ở `docs/MOTION_REPOS_TEXT_AUDIT.vi.md`. Chỉ lấy frame clock cục bộ, seekable timeline, locale-aware split và token grouping cho High adapter. Không thêm React/Node runtime vào core.
 - This gate is structural and numeric. Voice identity, emotional performance, text taste and awkward transitions still require an audio/visual-capable reviewer using the generated MP4 and review packet.
+
+## Re-entry check · 29/12/2026
+- Đọc lại handoff và chạy `studio-check --full` trên `work/longform-1229/after-plain-20-high` bằng bản dựng `a7aae96`.
+- Kết quả giữ đúng cổng an toàn: `BLOCK`, với `footage_below_target:need_960000_more_ms_of_1200000` và `stale_or_modified_timeline:run_studio_plan_again`. Không có phim 20 phút độc lập nào được promote từ fixture này.
+- Log đầy đủ ở `work/handoff/logs/reentry-studio-check-1229.log`. Bước tiếp theo là materialize nguồn đã được quan sát/quyền sử dụng, chạy lại `studio-plan`, rồi nối `studio-reel → watch-critic → quality-loop → studio-check`.
+- Chạy lại `studio-plan --strict` tạo `work/longform-1229/reentry-plan-20261229-0539`. Plan mới bỏ lỗi stale revision nhưng vẫn `BLOCK` vì `video_ms=0`, `video_percent=0`, `distinct_video_origins=0`, thiếu `960000 ms` video và cả 20 phút cần review. Đây là bằng chứng hệ thống đang chặn đúng ở tầng materialization, không phải lỗi promote. Log `work/handoff/logs/reentry-studio-plan-1229.log`, tóm tắt `work/longform-1229/reentry-plan-20261229-0539/summary.json`.
