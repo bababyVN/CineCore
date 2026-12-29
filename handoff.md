@@ -226,3 +226,10 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Long log: `work/handoff/logs/picture-baseline-reuse-policy-1229.log`.
 - A repeated old-prompt upgrade exposed and fixed a stage collision. `tools/install.py` now creates a unique `.local/staged-skills/<HOST>-<revision>` folder on every upgrade, preserving older rollback stages without blocking the new one. Rerunning the full prompt flow returned exit `0`, `old_prompt_contract=ready`, `rust_binary=ready`, `mcp_profile=ready`, `sfx_pack=ready`, `plan_smoke=ready`, `check_smoke=ready`, `text_intake_smoke=ready`, with the expected `DEGRADED` status only for the preserved active skill and skipped optional F5/models.
 - Final post-push verification on `c2e872e3b4dd7fca1c6f23df89c49195c11d0932` also exited `0`. The report records `old_prompt_contract=ready`, `rust_binary=ready`, CUDA `ready`, MCP/SFX/plan/check/text `ready`, and a fresh staged skill at `.local/staged-skills/codex-20261229-164049-67938523e770`.
+
+## Prada minute demo and scene reuse gate 29/12/2026
+- Rendered a real 59.978-second 1920x1080 stereo workprint from `subtitles (1).srt` at `work/prada-hook-1m/demo/prada-morning-comparison-workprint.mp4`.
+- The demo uses unique source windows only. No source window is reused, each public window is 1.5–3.0 seconds, and repeated origins are separated by another origin or a purposeful editorial card. Manifest and SHA-256 receipts are at `work/prada-hook-1m/demo/manifest.json`.
+- Verified 2006 morning montage and 2006 office footage are present. The exact sequel morning routine was not proven in the downloaded sources, so the workprint marks that evidence gap on screen instead of substituting unrelated footage.
+- `source_reuse_policy` now rejects duplicate `scene_id`/`scene_key` values for public cuts, in addition to adjacent origins and overlapping source intervals. Regression test file now passes 10 tests.
+- `studio_reel` now accepts observed `scene_id` / `scene_key` fields so the no-repeat scene gate survives all the way into rendering. CineCore test suite now passes **135 tests** after this change.

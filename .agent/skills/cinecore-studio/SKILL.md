@@ -68,7 +68,8 @@ Inspect exact frames and record the witness before selection. In a reel plan,
 set `source_reuse_policy.enabled=true` with 1 and 10 second bounds and a
 maximum public-source average of 5 seconds. One public source may provide
 multiple separated segments, but never adjacent segments, a contiguous source
-interval or the complete observed source file. Record `source_duration_us` or
+interval, the complete observed source file or the same observed `scene_id` /
+`scene_key` twice. Record `source_duration_us` or
 let the renderer fill it from the observed local file. `studio_reel` rejects
 the plan before rendering if any rule is broken. Keep rights as a per-source
 decision. A user's transformative-workprint authorization is provenance, not a

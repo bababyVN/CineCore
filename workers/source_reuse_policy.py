@@ -133,6 +133,7 @@ def validate_plan(data):
             raise ValueError(f"public source asset {asset} cannot be used in full")
     previous = None
     last_by_origin = defaultdict(list)
+    seen_scene_ids = {}
     for i, _asset, origin, source_start, source_end, _source_duration_us in spans:
         if previous is not None and previous[1] == origin:
             raise ValueError(
@@ -144,6 +145,13 @@ def validate_plan(data):
                 f"public source origin reuses a contiguous/overlapping interval at cut {i}"
             )
         last_by_origin[origin].append((i, origin, source_start, source_end))
+        scene_id = cuts[i].get("scene_id") or cuts[i].get("scene_key")
+        if isinstance(scene_id, str) and scene_id.strip():
+            scene_id = scene_id.strip()
+            prior_scene = seen_scene_ids.get(scene_id)
+            if prior_scene is not None:
+                raise ValueError(f"public source scene is reused at cuts {prior_scene} and {i}")
+            seen_scene_ids[scene_id] = i
         previous = (i, origin, source_start, source_end)
     return {
         "enabled": True,
@@ -155,4 +163,5 @@ def validate_plan(data):
         "average_seconds": round(sum(durations) / len(durations), 6) if durations else 0.0,
         "source_coverage": coverage_report,
         "non_contiguous": True,
+        "unique_scene_ids": len(seen_scene_ids),
     }

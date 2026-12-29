@@ -133,7 +133,7 @@ def render(plan, out_dir, mode, cache=False):
         n = integer(nxt["at"], 1, frames, "next frame") - integer(c["at"], 0, frames-1, "frame")
         require(n > 0 and "video" in files[a][1], f"Check order and picture at {c['at']}")
         require(isinstance(c["why"], str) and c["why"].strip(), f"Missing edit reason at {c['at']}")
-        require(not set(c) - SOUND_FIELDS - {"asset","in_us","at","why","inset","overlay","fade_in","fade_out","overlay_fade_out","until_us"},
+        require(not set(c) - SOUND_FIELDS - {"asset","in_us","at","why","inset","overlay","fade_in","fade_out","overlay_fade_out","until_us","scene_id","scene_key"},
                 "Unsupported cut field")
         still = files[a][0].suffix.lower() in STILLS
         minimum = integer(assets[a].get("picture_from_us", 0), 0, 86400_000000, "picture_from_us")

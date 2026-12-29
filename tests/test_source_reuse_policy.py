@@ -83,6 +83,23 @@ def test_a_public_source_cannot_be_consumed_in_full():
         validate_plan(plan([{"at": 0, "asset": "a.mp4", "in_us": 0}], assets=assets, frames=40))
 
 
+def test_public_scene_id_cannot_be_reused_even_with_separate_windows():
+    with pytest.raises(ValueError, match="scene is reused"):
+        validate_plan(plan([
+            {"at": 0, "asset": "a.mp4", "in_us": 0, "scene_id": "bathroom-brush"},
+            {"at": 20, "asset": "b.mp4", "in_us": 20_000_000, "scene_id": "office"},
+            {"at": 40, "asset": "a.mp4", "in_us": 40_000_000, "scene_id": "bathroom-brush"},
+        ]))
+
+
+def test_unique_scene_ids_are_reported():
+    report = validate_plan(plan([
+        {"at": 0, "asset": "a.mp4", "in_us": 0, "scene_id": "bathroom"},
+        {"at": 20, "asset": "b.mp4", "in_us": 20_000_000, "scene_key": "office"},
+    ]))
+    assert report["unique_scene_ids"] == 2
+
+
 def test_public_source_needs_observed_duration_to_enforce_coverage():
     assets = {"a.mp4": {"origin": "https://www.youtube.com/watch?v=aaaaaaaaaaa"}}
     with pytest.raises(ValueError, match="observed source duration"):

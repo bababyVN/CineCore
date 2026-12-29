@@ -27,6 +27,9 @@ Instagram, Facebook, X, Vimeo, Bilibili hoặc URL nền tảng tương tự ph�
 1 đến 10 giây và trung bình các đoạn công khai phải không quá 5 giây. Một clip
 nguồn có thể cung cấp nhiều đoạn, nhưng các đoạn đó không được liền nhau, không
 được nối hoặc chồng source time và không được lấy trọn file nguồn đã quan sát.
+Một cảnh đã có `scene_id` hoặc `scene_key` cũng chỉ được xuất hiện một lần trong
+một bản dựng. Nếu cùng cảnh cần quay lại, đạo diễn phải chọn cảnh khác hoặc để
+beat mở để tìm thêm nguồn, không lặp lại cửa sổ cũ để kéo dài video.
 Renderer dừng trước khi tạo MP4 nếu vi phạm. Mỗi asset công khai phải có
 `source_duration_us`, hoặc renderer phải điền giá trị đó sau khi probe file cục
 bộ.
