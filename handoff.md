@@ -7,10 +7,11 @@ Nhà máy video đa đầu vào cho Claude, Antigravity và ChatGPT. Vòng chu�
 - GitHub `v0.10.0` giữ ở `a11c4e7`. Bản tải sạch `9676fcc` trên Windows, Python 3.12 trong venv, `pip install -e .`, GNU build và `doctor` chạy được. `studio-plan` và `studio-check` trên ví dụ đều PASS. Log ở `work/handoff/logs/nontech-*-1229.log`.
 - Chỉ có TXT tiếng Việt, không media, `studio-guide` trả `prepare_script`, `factory-intake` trả `READY_FOR_PLAN`. Agent phải đọc lời, đề xuất cách kể trước khi có mốc lời thật. Không chạy `studio-start` trên TXT chưa có mốc.
 - Hai tin nhắn và hội thoại mẫu ở `docs/START_HERE.vi.md` cùng bản tiếng Anh, liên kết ở đầu README. Đã thử cài tách biệt cho Claude, Codex và Antigravity. CLI và MCP tiếp nhận TXT không cần phim hay giọng, chỉ dẫn agent hỏi từng câu. Chưa thử trực tiếp giao diện của ba ứng dụng.
-- Đã sửa lỗi tiền tố đường dẫn Windows khi MCP giới hạn thư mục. Kiểm thử thật nhận TXT hợp lệ, chặn đường dẫn ngoài dự án và không ghi đè. 106 bài Python, hai kiểm thử Studio, 108 lệnh CLI, bản dựng GNU và MCP đều đạt. Log `work/handoff/logs/onboarding-tests-1229.log` và `nontech-mcp-fixed-1229.log`.
+- Đã sửa lỗi tiền tố đường dẫn Windows khi MCP giới hạn thư mục. Kiểm thử thật nhận TXT hợp lệ, chặn đường dẫn ngoài dự án và không ghi đè. 107 bài Python, hai kiểm thử Studio, 108 lệnh CLI, bản dựng GNU và MCP đều đạt. Log `work/handoff/logs/onboarding-tests-1229.log` và `nontech-mcp-fixed-1229.log`.
+- Đã đối chiếu hướng dẫn tiếng Việt và tiếng Anh công khai tại `4ac452a`. Đã thử lại cài sạch trên Windows trong `Máy mới` với bản sửa MinGW, Python cp1252 và hồ sơ `Khách mới`. Ví dụ PASS, dự án `Video đầu tiên` nhận TXT. Lỗi sao chép giả lập vẫn giữ tệp chạy cũ. MinGW cần đường dẫn tạm ASCII. Bản chuyển tiếp ở `outputs/CineCore-hai-tin-nhan-cho-nguoi-moi.txt`.
 
 ## Đã kiểm chứng
-- `python -m pytest -q work/CineCore` đạt **106 passed** ở vòng kiểm chứng mới nhất.
+- `python -m pytest -q work/CineCore` đạt **107 passed** ở vòng kiểm chứng mới nhất.
 - Hook control `outputs/CineCore-hook-remake-v20/remake-source-performance-60s.mp4` là 60 giây đầu file người dùng, 1920x1080, 23.98 fps, stereo 48 kHz, −16.4 LUFS, 3.8 LU LRA.
 - Independent cut tốt nhất hiện tại `outputs/CineCore-hook-remake-v24/review.mp4`, 49 picture decisions, audio source-control gốc, 60 giây, 1920x1080, 24 fps, stereo 48 kHz. So sánh ở `outputs/CineCore-hook-remake-v24/compare-v20-v24.mp4`.
 - Benchmark bám mẫu `outputs/CineCore-hook-remake-v27-reference-faithful/review.mp4` và demo tiện mở `outputs/CineCore-hook-demo-60s.mp4`. Đây là benchmark, không gọi là independent remake.

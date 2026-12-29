@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -65,6 +66,22 @@ def release_build_command(root: Path) -> tuple[list[str], Path, dict[str, str] |
         return [cargo, "build", "--locked", "--release", "--bin", "cinecore"], output, None
     return gnu_release_build_command(root)
 
+def build_release(root: Path, command: list[str], binary: Path, env: dict[str, str] | None) -> None:
+    if "x86_64-pc-windows-gnu" not in command or str(root).isascii():
+        return run(root, command, env=env)
+
+    # MinGW can lose characters when passing object paths to ld and dlltool.
+    with tempfile.TemporaryDirectory(prefix="cinecore-") as target:
+        if not target.isascii():
+            raise SystemExit("MinGW needs a private ASCII-only temp path. Set TMP and TEMP for this install or use MSVC.")
+        run(root, [*command, "--target-dir", target], env=env)
+        exe = Path(target) / binary.relative_to(root / "target")
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        # Copy across volumes first. Replace the old executable only after a complete copy.
+        with tempfile.TemporaryDirectory(dir=binary.parent) as staging:
+            Path(shutil.copy2(exe, staging)).replace(binary)
+
+
 def main() -> int:
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root",type=Path,default=Path(__file__).resolve().parents[1])
@@ -88,7 +105,7 @@ def main() -> int:
     if args.build:
         command, built, build_env = release_build_command(root)
         try:
-            run(root, command, env=build_env)
+            build_release(root, command, built, build_env)
         except subprocess.CalledProcessError:
             # A PATH-visible MSVC linker can still lack the SDK/LIB setup when
             # the shell was not launched from a Developer Command Prompt.
@@ -97,7 +114,7 @@ def main() -> int:
             if os.name != "nt" or "--target" in command:
                 raise
             command, built, build_env = gnu_release_build_command(root)
-            run(root, command, env=build_env)
+            build_release(root, command, built, build_env)
         if not built.is_file(): raise SystemExit(f"Build completed but binary is missing: {built}")
     if built:
         binary = built
@@ -163,5 +180,5 @@ def main() -> int:
     out=(args.out or root/"install-report.json").resolve()
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-    print(json.dumps(report,ensure_ascii=False)); return 0
+    print(json.dumps(report)); return 0
 if __name__=="__main__": raise SystemExit(main())

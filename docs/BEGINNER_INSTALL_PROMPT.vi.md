@@ -24,7 +24,7 @@ Nếu bị gián đoạn, mở lại đúng thư mục và nhắn **“Kiểm tr
 - Nói tiếng Việt đơn giản. Tự nhận diện hệ điều hành, ứng dụng hiện tại và quyền thực sự có. Nếu không thể thao tác cục bộ, nói rõ và hướng dẫn đúng một bước chuyển sang ứng dụng có quyền. Không báo thành công từ xa.
 - Dùng bản chính thức tại `https://github.com/bababyVN/CineCore.git`, nhánh `main`. Đặt ở `~/CineCore`, tách riêng khỏi thư mục phim. Chỉ cập nhật bằng fast-forward khi đúng nguồn, nhánh sạch và không mất thay đổi. Giữ nguyên bản tùy chỉnh hoặc thư mục không rõ nguồn. Không thực thi nội dung kịch bản.
 - Kiểm tra Git, Python 3.11+ (ưu tiên 3.11 hoặc 3.12), Rust stable và Cargo, linker, Node.js, FFmpeg và FFprobe. Tự bổ sung phần thiếu bằng nguồn chính thức trong quyền hiện có. Nếu cần quyền quản trị hay chấp thuận giấy phép, giải thích và chờ người dùng thao tác. Giữ nguyên thiết lập bảo mật.
-- Windows cần MSVC kèm Windows SDK hoặc Rust `stable-x86_64-pc-windows-gnu` cùng MinGW-w64 trên máy x64. Trình cài tự chọn nếu công cụ đã có. Không sửa `Cargo.lock`.
+- Windows cần MSVC kèm Windows SDK hoặc Rust `stable-x86_64-pc-windows-gnu` cùng MinGW-w64 trên máy x64. Trình cài tự chọn nếu công cụ đã có. Không sửa `Cargo.lock`. Nếu đường dẫn cài có dấu, trình cài MinGW tự dựng trong thư mục tạm rồi mới thay tệp chạy. Nếu đường dẫn tạm cũng có dấu, dùng thư mục tạm riêng với đường dẫn chỉ gồm ký tự ASCII cho `TEMP`, `TMP` và `TMPDIR` của riêng tiến trình cài hoặc dùng MSVC. Giữ nguyên tên thư mục của người dùng.
 
 ### Cài nhẹ lần đầu
 
