@@ -24,17 +24,21 @@ credential và cache kết quả tối đa 24 giờ.
 
 Khi reel có `source_reuse_policy.enabled=true`, mỗi đoạn từ YouTube, TikTok,
 Instagram, Facebook, X, Vimeo, Bilibili hoặc URL nền tảng tương tự phải dài từ
-5 đến 10 giây. Hai đoạn liên tiếp không được cùng origin. Nếu một origin xuất
-hiện lại, khoảng source time của nó cũng không được nối hoặc chồng lên đoạn
-trước. Renderer dừng trước khi tạo MP4 nếu vi phạm.
+1 đến 10 giây và trung bình các đoạn công khai phải không quá 5 giây. Một clip
+nguồn có thể cung cấp nhiều đoạn, nhưng các đoạn đó không được liền nhau, không
+được nối hoặc chồng source time và không được lấy trọn file nguồn đã quan sát.
+Renderer dừng trước khi tạo MP4 nếu vi phạm. Mỗi asset công khai phải có
+`source_duration_us`, hoặc renderer phải điền giá trị đó sau khi probe file cục
+bộ.
 
 ```json
 {
   "source_reuse_policy": {
     "enabled": true,
     "public_only": true,
-    "min_seconds": 5,
+    "min_seconds": 1,
     "max_seconds": 10,
+    "max_average_seconds": 5,
     "max_consecutive_from_origin": 1
   }
 }

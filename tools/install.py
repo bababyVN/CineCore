@@ -254,6 +254,13 @@ def _fresh_smoke_path(root: Path, prefix: str) -> Path:
     return parent / f"{prefix}-{stamp}"
 
 
+def _fresh_skill_stage_path(root: Path, client: str) -> Path:
+    stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:12]}"
+    parent = root / ".local" / "staged-skills"
+    parent.mkdir(parents=True, exist_ok=True)
+    return parent / f"{client}-{stamp}"
+
+
 def _git_revision(root: Path) -> str | None:
     try:
         result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
@@ -339,8 +346,7 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
             # A personalized live skill must never be overwritten. Stage the
             # verified replacement so the host can switch atomically after its
             # connection is closed, while preserving the install evidence.
-            staged = root / ".local" / "staged-skills" / client
-            staged.mkdir(parents=True, exist_ok=True)
+            staged = _fresh_skill_stage_path(root, client)
             staged_result = _step(root, "skill_stage", [str(binary), "install-skill", "--client", client,
                                                           "--skills-dir", str(staged)])
             if staged_result["status"] == "ready":

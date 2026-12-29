@@ -141,7 +141,7 @@ def test_mcp_exposes_reference_compare_and_forwards_audio_gate_mode():
       import { studioTools, studioDispatch } from "./mcp/studio.mjs";
       let captured = [];
       const result = await studioDispatch("cinecore_reference_compare", {
-        reference: "ref.mp4", candidate: "candidate.mp4", out_json: "compare.json", mode: "high"
+        reference: "ref.mp4", candidate: "candidate.mp4", out_json: "compare.json", mode: "high", picture_lock: true
       }, async (argv) => { captured = argv; return { code: 0, stdout: JSON.stringify({ status: "PASS" }), stderr: "" }; });
       const tool = studioTools.find((x) => x.name === "cinecore_reference_compare");
       console.log(JSON.stringify({captured, has: Boolean(tool), mode: tool.inputSchema.properties.mode.enum,
@@ -155,6 +155,8 @@ def test_mcp_exposes_reference_compare_and_forwards_audio_gate_mode():
     assert value["mode"] == ["low", "medium", "high"]
     assert "reference-compare" in value["captured"]
     assert "--out-json=compare.json" in value["captured"] and "--mode=high" in value["captured"]
+    assert "--picture-lock" in value["captured"]
+    assert value["has"]
 
 
 def test_mcp_instructions_carry_voice_text_and_transition_contract():
@@ -172,6 +174,7 @@ def test_mcp_instructions_carry_voice_text_and_transition_contract():
     assert "strongest available multimodal model" in text
     assert "adversarial-editor" in text
     assert "human_or_multimodal_review_required" in text
+    assert "picture_lock" in text
 
 
 def test_mcp_exposes_creative_layers_and_forwards_contract():

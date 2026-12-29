@@ -56,6 +56,12 @@ def test_fresh_smoke_paths_are_unique_and_do_not_reuse_outputs(tmp_path):
     assert first != second and first.parent == second.parent
 
 
+def test_skill_stage_paths_are_unique_for_repeated_upgrades(tmp_path):
+    first = install._fresh_skill_stage_path(tmp_path, "codex")
+    second = install._fresh_skill_stage_path(tmp_path, "codex")
+    assert first != second and first.parent == second.parent
+
+
 def test_cuda_install_is_skipped_without_nvidia(monkeypatch, tmp_path):
     monkeypatch.setattr(install, "tool", lambda name: None)
     result = install._ensure_cuda_torch(tmp_path, Path(sys.executable))

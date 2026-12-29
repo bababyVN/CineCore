@@ -37,6 +37,23 @@ def test_large_drift_returns_prioritized_review():
     assert result["iteration_ceiling"] == 6
 
 
+def test_picture_lock_blocks_sound_iteration_that_weakens_picture_grammar():
+    candidate = dna(cuts_per_min=30, climax_avg_shot_ms=250,
+                    shot_size_ratios={"ws": 0.45, "ms": 0.35, "cu": 0.20})
+    result = compare_dna(dna(), candidate, mode="high", picture_lock=True)
+    assert result["status"] == "BLOCK"
+    assert result["picture_lock"]["status"] == "BLOCK"
+    assert any(item["metric"] == "picture_lock" for item in result["recommendations"])
+
+
+def test_picture_lock_is_opt_in_for_independent_picture_recuts():
+    candidate = dna(cuts_per_min=30, climax_avg_shot_ms=250,
+                    shot_size_ratios={"ws": 0.45, "ms": 0.35, "cu": 0.20})
+    result = compare_dna(dna(), candidate, mode="high")
+    assert result["status"] == "REVIEW"
+    assert result["picture_lock"]["status"] == "OFF"
+
+
 def test_invalid_mode_is_rejected():
     with pytest.raises(ValueError):
         compare_dna(dna(), dna(), mode="ultra")

@@ -20,20 +20,26 @@ pub(super) struct Options {
     out: PathBuf,
     #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
     mode: String,
+    /// Block visual regression when the candidate is a sound-only iteration.
+    #[arg(long)]
+    picture_lock: bool,
 }
 
 pub(super) fn run(args: Options) -> Result<()> {
     let py = python_gpu_exe();
-    let argv = [
-        "--reference",
-        &args.reference.to_string_lossy(),
-        "--candidate",
-        &args.candidate.to_string_lossy(),
-        "--out",
-        &args.out.to_string_lossy(),
-        "--mode",
-        &args.mode,
+    let mut argv = vec![
+        "--reference".to_owned(),
+        args.reference.to_string_lossy().into_owned(),
+        "--candidate".to_owned(),
+        args.candidate.to_string_lossy().into_owned(),
+        "--out".to_owned(),
+        args.out.to_string_lossy().into_owned(),
+        "--mode".to_owned(),
+        args.mode.clone(),
     ];
+    if args.picture_lock {
+        argv.push("--picture-lock".to_owned());
+    }
     // Keep Studio, portable MCP and checkout CLI on the exact same worker build.
     let output = {
         let mut child = std::process::Command::new(&py)

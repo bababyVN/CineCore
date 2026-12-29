@@ -113,7 +113,6 @@ def render(plan, out_dir, mode, cache=False):
     require(plan.stat().st_size < 8 << 20, "Plan too large")
     data = json.loads(plan.read_text("utf-8-sig"))
     require(data["schema"] == 1, "Expected schema 1")
-    reuse_report = validate_source_reuse(data)
     fps = integer(data["fps"], 12, 60, "fps")
     frames = integer(data["frames"], 1, fps * 14400, "frames")
     cuts, sound, assets = data["cuts"], data["sound"], data["assets"]
@@ -123,6 +122,11 @@ def render(plan, out_dir, mode, cache=False):
     require(1 <= len(cuts) <= 10000 and cuts[0]["at"] == 0 and 1 <= len(assets) <= 10000,
             "Start at frame 0 with at least one local asset")
     files = {name: source(root, name, entry) for name, entry in assets.items()}
+    for name, entry in assets.items():
+        observed_duration = files[name][2]
+        if observed_duration is not None and files[name][0].suffix.lower() not in STILLS:
+            entry["source_duration_us"] = round(observed_duration * 1_000_000)
+    reuse_report = validate_source_reuse(data)
     sizes = []
     for c, nxt in zip(cuts, cuts[1:] + [{"at": frames}]):
         a = c["asset"]

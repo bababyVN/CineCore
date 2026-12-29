@@ -14,6 +14,7 @@ Không được yêu cầu người dùng đổi prompt, chọn branch, tự ch�
 - `BEGINNER_INSTALL_PROMPT.vi.md` và bản tiếng Anh vẫn trỏ tới `main` và mô tả full install.
 - `--full` cài extras, kiểm tra `pip`, CUDA hoặc CPU fallback, warm model local, build binary, MCP, skill, SFX và smoke test chữ.
 - Skill đóng gói trong `skills/` và `.agent/` đồng bộ.
+- Khi skill đang hoạt động có chỉnh sửa riêng, mỗi lần nâng cấp tạo một thư mục stage mới có revision riêng để lần cài sau không đụng stage cũ.
 - Báo cáo `install-report.json` có revision, checksum binary và trạng thái `FULL_READY`, `DEGRADED` hoặc `FAILED`.
 - Bất kỳ chốt nào thất bại đều làm installer dừng hoặc báo đúng trạng thái. Không coi bản cài thiếu thành công là stable.
 

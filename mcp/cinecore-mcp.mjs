@@ -359,6 +359,7 @@ const TOOLS = [
         candidate: { type: "string" },
         out_json: { type: "string" },
         mode: { type: "string", enum: ["low", "medium", "high"] },
+        picture_lock: { type: "boolean", default: false },
       },
       required: ["reference", "candidate", "out_json"],
     },
@@ -746,6 +747,7 @@ async function handleToolCall(name, args) {
 
     if (name === "cinecore_reference_compare") {
       const cliArgs = ["reference-compare", "--reference", String(args.reference), "--candidate", String(args.candidate), "--out", String(args.out_json), "--mode", String(args.mode || "medium")];
+      if (args.picture_lock) cliArgs.push("--picture-lock");
       const res = await runCinecore(cliArgs);
       return { isError: res.code !== 0, content: [{ type: "text", text: `${res.stdout}\n${res.stderr}`.trim() }] };
     }

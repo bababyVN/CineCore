@@ -55,6 +55,7 @@ render again until the selected gate improves
 - Text không phải subtitle mặc định. Chỉ thêm title, callout, lower-third hoặc phrase khi nó làm rõ ý, nhịp hoặc bằng chứng và ghi `editorial_reason`. Caption layer chỉ được bật bằng `captions_allowed=true`. Kinetic typography không được che footage yếu.
 - Text mặc định chạy như overlay trên footage. `full_frame` chỉ được dùng khi beat có `full_frame_reason` rõ ràng, ví dụ mở đầu, thẻ chương hoặc payoff. Title card không được trở thành cách thay footage.
 - Một video có thể không có music. Một video có thể chỉ có voice, room tone, source texture và vài cue event-locked.
+- Picture và sound là hai vòng riêng. Khi picture đã được người dựng hoặc agent đa phương thức duyệt, các vòng sửa sound phải giữ nguyên picture plan và chạy `reference-compare --picture-lock`. Chốt này đo nhịp, close-up, độ dài climax và chặn regression số học. Người dựng vẫn phải đánh giá ý nghĩa, sự mỉa mai, nguyên nhân/phản ứng và cảm xúc của từng beat bằng nội dung nhìn-nghe được, không dùng khớp frame làm mục tiêu thay thế.
 
 ## Phân bổ tài nguyên
 
@@ -74,3 +75,4 @@ Các mode không hạ evidence floor. Chúng chỉ thay đổi độ rộng rese
 - Nếu có text, layer có word event, safe area và contrast. Không có text vẫn là một plan hợp lệ.
 - Render đạt duration, peak, finite samples, mono safety và creative gate.
 - Listener hoặc agent đa phương thức phải nghe audio packet trước khi chấm cảm xúc. Numeric QC không thay được bước này.
+- Nếu picture-lock trả `BLOCK`, không được promote bản mix dù sound critic đã pass. Khôi phục picture baseline rồi mới tiếp tục vòng sound.

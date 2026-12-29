@@ -38,6 +38,7 @@ A good result has a purposeful picture for every visual beat, real footage where
 
 - Use the strongest model available in the host for creative decisions. A local or small model may parse files, transcribe, index and rank a large candidate pool, but it must not be the final judge of story, irony, performance, image specificity, sound taste or emotional timing when a stronger multimodal model is available.
 - Split the work into two roles even inside one session. The **director** proposes the promise, beat map, shot and sound choices. The **adversarial editor** tries to reject each choice for generic imagery, wrong action, weak cause/reaction, repeated framing, dead sound, awkward text or an unsupported claim. Promote only choices that survive both passes.
+- Judge picture quality by what a viewer understands and feels from the beat, including specificity, irony, action/reaction, escalation and payoff. Frame similarity is evidence for continuity, never the definition of a good cut.
 - Use three review passes after every meaningful render. Check source evidence and rights, then picture logic and rhythm, then audio and voice performance. Patch the weakest beat first. Do not spend another search or render pass on a beat that already passes while a visible mismatch remains elsewhere.
 - Keep a compact `director-review.json` beside the latest plan or render. For every beat record the proposition, selected source and observed window, what the viewer should notice, the failure risk, the critic's decision and the next patch. A score without this evidence is a lead, not a promotion.
 - If the host cannot see and hear the rendered work, generate `audio-review-packet` and the visual contact sheet, mark `human_or_multimodal_review_required`, and keep the result REVIEW. Loudness, hashes, embeddings and metadata cannot certify emotion, sarcasm, acting, visual taste or natural pauses.
@@ -47,7 +48,7 @@ A good result has a purposeful picture for every visual beat, real footage where
 
 ## Reference improvement loop
 
-When a trusted reference exists, run `reference-compare --reference R --candidate C --out compare.json --mode low|medium|high` after each meaningful render. The gate compares picture DNA and release-critical audio DNA including loudness, true peak, LRA, duration and soundtrack presence. Treat `REVIEW` as open work, apply the first prioritized recommendation in the next patch, and rerender until the selected mode's iteration ceiling is reached or the audit passes. Keep the JSON beside the render so the agent can explain the remaining drift.
+When a trusted reference exists, run `reference-compare --reference R --candidate C --out compare.json --mode low|medium|high` after each meaningful render. The gate compares picture DNA and release-critical audio DNA including loudness, true peak, LRA, duration and soundtrack presence. When changing sound while keeping an approved picture, add `--picture-lock`; it blocks a lost close-up grammar, shortened climax rhythm or large cut-rate drop. Treat `REVIEW` and `BLOCK` as open work, apply the first prioritized recommendation in the next patch, and rerender until the selected mode's iteration ceiling is reached or the audit passes. Keep the JSON beside the render so the agent can explain the remaining drift.
 
 1. Run `studio-plan` and use the newest returned folder. Inspect only affected beats after the first pass. For every unresolved visual beat, make the proposition concrete as `SHOW`, `ACTION`, `PLACE/ERA`, `CAUSE/REACTION` and `MOOD`. Preserve claims and source locks.
 2. Register authorized local films first with `studio-acquire --local-dir ... --out-dir ...`. When public search is authorized, copy reviewed public terms from `video-queries.json` to a new query file and start with `studio-discover --online --sweep --max-requests 24 --out ...`. Inspect `web_status`, `minutes_on_page`, provider errors and pending requests. Resume the same revision with a fresh output, then move to the next `next_offset` page. Raise the cap only when the current page is healthy and the added breadth is worth the time and disk. Do not send private sentences, local paths or full project files to search providers.
@@ -64,11 +65,14 @@ reach layer separate from editorial judgement. The optional local
 `workers/agent_reach_adapter.py` can search channels and subtitles with a
 structured JSON envelope, cache and resume. Transcript hits are leads only.
 Inspect exact frames and record the witness before selection. In a reel plan,
-set `source_reuse_policy.enabled=true` with 5 and 10 second bounds. Adjacent
-public-platform cuts must switch origin, and a repeated origin must use a
-non-contiguous source interval. `studio_reel` rejects the plan before rendering
-if any rule is broken. Keep rights as a per-source decision. A user's
-transformative-workprint authorization is provenance, not a legal guarantee.
+set `source_reuse_policy.enabled=true` with 1 and 10 second bounds and a
+maximum public-source average of 5 seconds. One public source may provide
+multiple separated segments, but never adjacent segments, a contiguous source
+interval or the complete observed source file. Record `source_duration_us` or
+let the renderer fill it from the observed local file. `studio_reel` rejects
+the plan before rendering if any rule is broken. Keep rights as a per-source
+decision. A user's transformative-workprint authorization is provenance, not a
+legal guarantee.
 
 ## Editorial and sound decisions
 

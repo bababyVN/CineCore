@@ -11,8 +11,9 @@ from collections import defaultdict
 from urllib.parse import urlsplit
 
 
-DEFAULT_MIN_SECONDS = 5.0
+DEFAULT_MIN_SECONDS = 1.0
 DEFAULT_MAX_SECONDS = 10.0
+DEFAULT_MAX_AVERAGE_SECONDS = 5.0
 
 
 def _number(value, fallback):
@@ -44,7 +45,10 @@ def validate_plan(data):
     The check is opt-in at plan level. A plan can also set ``public_only`` to
     apply the rule only to public-platform assets while allowing continuous
     local footage. ``cuts`` are output picture segments, so each selected
-    public segment must itself be five to ten seconds long.
+    public segment must be one to ten seconds long and the public-source
+    average must stay within five seconds. One source may provide multiple
+    separated segments, but the observed source file may not be consumed in
+    full.
     """
     policy = data.get("source_reuse_policy") or {}
     if not isinstance(policy, dict) or not policy.get("enabled"):
@@ -53,13 +57,17 @@ def validate_plan(data):
     assets = data.get("assets") or {}
     min_seconds = _number(policy.get("min_seconds"), DEFAULT_MIN_SECONDS)
     max_seconds = _number(policy.get("max_seconds"), DEFAULT_MAX_SECONDS)
-    if not (0 < min_seconds <= max_seconds <= 60):
-        raise ValueError("source_reuse_policy needs 0 < min_seconds <= max_seconds <= 60")
+    max_average_seconds = _number(policy.get("max_average_seconds"), DEFAULT_MAX_AVERAGE_SECONDS)
+    if not (1 <= min_seconds <= max_seconds <= 10):
+        raise ValueError("source_reuse_policy needs 1 <= min_seconds <= max_seconds <= 10")
+    if not (0 < max_average_seconds <= 5):
+        raise ValueError("source_reuse_policy needs 0 < max_average_seconds <= 5")
     public_only = bool(policy.get("public_only", True))
     max_consecutive = int(policy.get("max_consecutive_from_origin", 1))
     if max_consecutive != 1:
         raise ValueError("source_reuse_policy requires max_consecutive_from_origin=1")
     spans = []
+    durations = []
     for i, cut in enumerate(cuts):
         start = int(cut.get("at", -1))
         end = int(cuts[i + 1].get("at", data.get("frames", -1))) if i + 1 < len(cuts) else int(data.get("frames", -1))
@@ -87,10 +95,45 @@ def validate_plan(data):
                 f"public source interval at cut {i} is {source_seconds:.3f}s, "
                 f"expected {min_seconds:g}-{max_seconds:g}s"
             )
-        spans.append((i, origin, source_start, source_end))
+        source_duration_us = record.get("source_duration_us")
+        if source_duration_us is None and record.get("duration_ms") is not None:
+            source_duration_us = float(record["duration_ms"]) * 1000
+        try:
+            source_duration_us = int(source_duration_us)
+        except (TypeError, ValueError, OverflowError):
+            source_duration_us = 0
+        if source_duration_us <= 0:
+            raise ValueError(f"public source asset {asset} needs an observed source duration")
+        if source_end > source_duration_us:
+            raise ValueError(f"public source interval at cut {i} exceeds the source duration")
+        spans.append((i, str(asset), origin, source_start, source_end, source_duration_us))
+        durations.append(source_seconds)
+    if durations:
+        average_seconds = sum(durations) / len(durations)
+        if average_seconds > max_average_seconds + 1e-6:
+            raise ValueError(
+                f"public source average is {average_seconds:.3f}s, "
+                f"expected <= {max_average_seconds:g}s"
+            )
+    coverage = {}
+    for _i, asset, _origin_name, source_start, source_end, source_duration_us in spans:
+        coverage.setdefault(asset, [source_duration_us, []])[1].append((source_start, source_end))
+    coverage_report = {}
+    for asset, (source_duration_us, intervals) in coverage.items():
+        merged = []
+        for start, end in sorted(intervals):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        used_us = sum(end - start for start, end in merged)
+        fraction = used_us / source_duration_us
+        coverage_report[asset] = round(fraction, 6)
+        if used_us >= source_duration_us:
+            raise ValueError(f"public source asset {asset} cannot be used in full")
     previous = None
     last_by_origin = defaultdict(list)
-    for i, origin, source_start, source_end in spans:
+    for i, _asset, origin, source_start, source_end, _source_duration_us in spans:
         if previous is not None and previous[1] == origin:
             raise ValueError(
                 f"public source origin repeats on adjacent cuts {previous[0]} and {i}"
@@ -108,5 +151,8 @@ def validate_plan(data):
         "origins": len(last_by_origin),
         "min_seconds": min_seconds,
         "max_seconds": max_seconds,
+        "max_average_seconds": max_average_seconds,
+        "average_seconds": round(sum(durations) / len(durations), 6) if durations else 0.0,
+        "source_coverage": coverage_report,
         "non_contiguous": True,
     }

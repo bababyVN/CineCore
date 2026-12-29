@@ -130,7 +130,19 @@ def _local_issues(reference: dict, candidate: dict) -> list[dict]:
     return issues
 
 
-def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
+def _picture_lock_gate(drift: dict) -> dict:
+    """Protect an approved picture baseline during sound-only iterations."""
+    issues = []
+    if drift["shot_size_cu"] < -0.15:
+        issues.append("close-up emphasis fell by more than 15 percentage points")
+    if drift["climax_avg_shot_ms"] < -500:
+        issues.append("climax shots became more than 500 ms shorter on average")
+    if drift["cuts_per_min"] < -6:
+        issues.append("picture rhythm lost more than six cuts per minute")
+    return {"status": "BLOCK" if issues else "PASS", "issues": issues}
+
+
+def compare_dna(reference: dict, candidate: dict, mode: str = "medium", picture_lock: bool = False) -> dict:
     mode = str(mode).strip().lower()
     if mode not in MODE_LIMITS:
         raise ValueError("mode must be low, medium or high")
@@ -160,6 +172,7 @@ def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
     elif bool(ref_audio.get("has_audio")) != bool(cand_audio.get("has_audio")):
         audio_drift["has_audio"] = 1
     drift["audio"] = audio_drift
+    picture_gate = _picture_lock_gate(drift) if picture_lock else {"status": "OFF", "issues": []}
 
     recommendations = []
     def add(priority: str, metric: str, message: str, action: str) -> None:
@@ -200,6 +213,9 @@ def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
         add("medium", "audio.lra_lu", "the dynamic range differs from the reference", "restore phrase-level contrast and intentional drops")
     if audio_drift.get("has_audio"):
         add("high", "audio.has_audio", "the candidate lost its soundtrack", "restore an approved source-control or production mix")
+    if picture_gate["status"] == "BLOCK":
+        for issue in picture_gate["issues"]:
+            add("high", "picture_lock", issue, "restore the approved picture plan before changing sound")
 
     score = 100.0
     score -= min(25.0, abs(drift["cuts_per_min"]) * 1.5)
@@ -215,9 +231,10 @@ def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
     if audio_drift.get("has_audio"):
         score -= 25.0
     score = round(max(0.0, score), 2)
+    status = "BLOCK" if picture_gate["status"] == "BLOCK" else ("PASS" if not recommendations and score >= 85 else "REVIEW")
     return {
         "schema": 1,
-        "status": "PASS" if not recommendations and score >= 85 else "REVIEW",
+        "status": status,
         "mode": mode,
         "iteration_ceiling": MODE_LIMITS[mode],
         "minutes_checked": len(candidate.get("minute_windows", [])),
@@ -226,12 +243,14 @@ def compare_dna(reference: dict, candidate: dict, mode: str = "medium") -> dict:
         "reference": reference,
         "candidate": candidate,
         "drift": drift,
+        "picture_lock": picture_gate,
         "recommendations": recommendations,
         "next": recommendations[0] if recommendations else {"action": "review scene meaning, transitions and sound before release"},
     }
 
 
-def run(reference_video: Path, candidate_video: Path, out: Path, mode: str = "medium") -> dict:
+def run(reference_video: Path, candidate_video: Path, out: Path, mode: str = "medium",
+        picture_lock: bool = False) -> dict:
     reference_video = reference_video.resolve(strict=True)
     candidate_video = candidate_video.resolve(strict=True)
     if any(out.resolve() == path or (out.exists() and out.samefile(path)) for path in (reference_video, candidate_video)):
@@ -242,7 +261,7 @@ def run(reference_video: Path, candidate_video: Path, out: Path, mode: str = "me
     candidate_dna = extract_style_dna(candidate_video)
     reference_dna["audio"] = extract_audio_dna(reference_video, reference_dna["minute_windows"])
     candidate_dna["audio"] = extract_audio_dna(candidate_video, candidate_dna["minute_windows"])
-    result = compare_dna(reference_dna, candidate_dna, mode)
+    result = compare_dna(reference_dna, candidate_dna, mode, picture_lock)
     result["reference_video"] = str(reference_video)
     result["candidate_video"] = str(candidate_video)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -256,8 +275,9 @@ def main() -> int:
     ap.add_argument("--candidate", type=Path, required=True)
     ap.add_argument("--out", "--out-json", dest="out", type=Path, required=True)
     ap.add_argument("--mode", choices=tuple(MODE_LIMITS), default="medium")
+    ap.add_argument("--picture-lock", action="store_true", help="Block visual regression against the approved picture baseline")
     args = ap.parse_args()
-    result = run(args.reference, args.candidate, args.out, args.mode)
+    result = run(args.reference, args.candidate, args.out, args.mode, args.picture_lock)
     print(json.dumps({"out": str(args.out), **{k: result[k] for k in
                       ("status", "score", "minutes_checked", "minutes_to_review", "next")}}, ensure_ascii=False))
     return 0
