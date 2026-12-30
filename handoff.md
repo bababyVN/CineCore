@@ -278,3 +278,4 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 ## Fresh host smoke final · 30/12/2026
 - Sửa helper `work/longform-1230/hosts.py` để gọi `tests/test_studio_reel.py` bằng `.studio-venv/Scripts/python.exe`, thay vì Python hệ thống. Đây là lỗi kỳ vọng của helper, không phải lỗi sản phẩm. Log `work/handoff/logs/studio-clients-clean-2e-1230.log`.
 - Ba hồ sơ cô lập Codex, Claude và Antigravity đều đạt MCP native, giữ entry tùy chỉnh, tìm kiếm đủ 20 phút/300 nhịp, chống lặp, frame search CUDA và narration Kokoro. Mỗi hồ sơ được kiểm lại sau đăng ký. Đây vẫn là ba hồ sơ trên cùng máy Windows, chưa phải ba máy vật lý.
+- Hồi quy sau mốc này đạt **166 Python tests** và **34 Rust contract tests**. Đã push atomic `e075bc8` lên cả `main` và `upgrade/edit-room`; hai refs remote cùng trỏ tới hash này. `external/` chỉ là clone tham khảo, không nằm trong commit.
