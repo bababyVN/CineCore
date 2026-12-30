@@ -274,3 +274,7 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 - Đồng bộ production prompt, FOOTAGE và CLI docs với High mặc định, sweep tự mở rộng, public-plan riêng và `studio-check --minute N`. Contract cài đặt 14 test đạt sau cập nhật.
 - Fresh full install reached all heavy steps ready but exposed a smoke-path bug: the text fixture was inside CineCore and correctly rejected by the skill guard. Moved the fixture to a system temp folder outside the engine. 13 install/prompt tests passed. The cached fresh clone needs one more full run with this fix.
 - Native Codex MCP smoke exposed UTF-8 path corruption in a Unicode temporary profile. `_client_mcp` now verifies the just-created entry and repairs only that new CineCore section, preserving custom entries. 11 installer tests pass, including a mojibake regression.
+
+## Fresh host smoke final · 30/12/2026
+- Sửa helper `work/longform-1230/hosts.py` để gọi `tests/test_studio_reel.py` bằng `.studio-venv/Scripts/python.exe`, thay vì Python hệ thống. Đây là lỗi kỳ vọng của helper, không phải lỗi sản phẩm. Log `work/handoff/logs/studio-clients-clean-2e-1230.log`.
+- Ba hồ sơ cô lập Codex, Claude và Antigravity đều đạt MCP native, giữ entry tùy chỉnh, tìm kiếm đủ 20 phút/300 nhịp, chống lặp, frame search CUDA và narration Kokoro. Mỗi hồ sơ được kiểm lại sau đăng ký. Đây vẫn là ba hồ sơ trên cùng máy Windows, chưa phải ba máy vật lý.
