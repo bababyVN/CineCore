@@ -537,8 +537,9 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
         smoke = _fresh_smoke_path(root, "install-smoke-full")
         steps.append(_step(root, "plan_smoke", [str(binary), "studio-plan", "--project-dir", str(root / "examples/studio"), "--out-dir", str(smoke)]))
         steps.append(_step(root, "check_smoke", [str(binary), "studio-check", "--project-dir", str(root / "examples/studio"), "--solved", str(smoke / "solved.json")]))
-        onboarding = _fresh_smoke_path(root, "install-smoke-script")
-        onboarding.mkdir(parents=True, exist_ok=False)
+        # The installed skill deliberately refuses projects inside its own
+        # checkout. Keep the text-only onboarding fixture outside `root`.
+        onboarding = Path(tempfile.mkdtemp(prefix="cinecore-install-smoke-"))
         script = onboarding / "script.txt"
         script.write_text("Mẹ luôn để thừa một chiếc bát.\n", encoding="utf8")
         intake = _step(root, "text_intake_smoke", [skill_step.get("executable", str(binary)), "factory-intake",

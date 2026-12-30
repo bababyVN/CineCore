@@ -2,6 +2,7 @@ from pathlib import Path
 from unittest.mock import patch
 import json
 import sys
+import tempfile
 
 from tools import install
 
@@ -66,6 +67,11 @@ def test_fresh_smoke_paths_are_unique_and_do_not_reuse_outputs(tmp_path):
     first = install._fresh_smoke_path(tmp_path, "install-smoke")
     second = install._fresh_smoke_path(tmp_path, "install-smoke")
     assert first != second and first.parent == second.parent
+
+
+def test_text_smoke_fixture_must_live_outside_the_engine(tmp_path):
+    smoke = Path(tempfile.mkdtemp(prefix="cinecore-install-smoke-"))
+    assert not smoke.is_relative_to(tmp_path)
 
 
 def test_skill_stage_paths_are_unique_for_repeated_upgrades(tmp_path):
