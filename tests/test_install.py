@@ -3,6 +3,7 @@ from unittest.mock import patch
 import json
 import sys
 import tempfile
+import tomllib
 
 from tools import install
 
@@ -121,3 +122,20 @@ def test_native_mcp_registration_is_scoped_and_preserves_custom_entries(tmp_path
             assert config.read_bytes() == original and call.call_count == 1
             config.write_text("not valid config")
             assert install._client_mcp(client, exe)["status"] == "degraded" and call.call_count == 1
+
+
+def test_native_codex_mcp_repairs_a_mojibake_path_created_by_the_host_cli(tmp_path, monkeypatch):
+    root = tmp_path / "Máy thử CineCore"
+    monkeypatch.setenv("CODEX_HOME", str(root / "codex"))
+    root.joinpath("codex").mkdir(parents=True)
+    exe = root / "codex/skills/cinecore-studio/scripts/cinecore-studio.exe"
+    exe.parent.mkdir(parents=True)
+    def add(args, **kwargs):
+        broken = str(exe).encode("utf-8").decode("latin-1")
+        (root / "codex/config.toml").write_text(
+            "[mcp_servers.cinecore]\ncommand=" + json.dumps(broken) + "\nargs=[\"studio-mcp\"]\n",
+            encoding="utf8")
+    with patch.object(install, "tool", return_value="codex"), patch.object(install.subprocess, "run", side_effect=add):
+        result = install._client_mcp("codex", exe)
+    assert result["status"] == "ready"
+    assert tomllib.loads((root / "codex/config.toml").read_text())["mcp_servers"]["cinecore"]["command"] == str(exe)

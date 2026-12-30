@@ -336,6 +336,7 @@ def _client_mcp(client: str, exe: Path) -> dict:
         if config.is_symlink():
             raise ValueError("Preserve a linked host configuration")
         row = current()
+        created = row is None
         if row is None:
             cli = tool(args[0])
             if not cli:
@@ -344,6 +345,34 @@ def _client_mcp(client: str, exe: Path) -> dict:
                            capture_output=True, check=True, timeout=60)
             row = current()
             step["changed"] = True
+        # Some Windows host CLIs write a UTF-8 path through a legacy codepage
+        # and leave a non-existent command behind. Repair only the entry this
+        # invocation just created. Existing or custom CineCore entries stay
+        # untouched and are reported for manual review.
+        if created and (not row or row.get("command") != str(exe) or row.get("args") != ["studio-mcp"]):
+            if client == "codex":
+                text = config.read_text(encoding="utf-8-sig")
+                marker = "[mcp_servers.cinecore]"
+                start = text.find(marker)
+                if start < 0:
+                    text = text.rstrip() + "\n\n"
+                else:
+                    end = text.find("\n[", start + len(marker))
+                    if end < 0:
+                        end = len(text)
+                    text = text[:start].rstrip() + "\n"
+                    text += text[end:].lstrip("\n") if end < len(text) else ""
+                text = text.rstrip() + "\n\n" + marker + "\ncommand=" + json.dumps(str(exe)) + "\nargs=[\"studio-mcp\"]\n"
+                config.write_text(text, encoding="utf-8")
+            else:
+                payload = json.loads(config.read_text(encoding="utf-8-sig"))
+                key = "mcpServers"
+                rows = payload.get(key)
+                if not isinstance(rows, dict):
+                    raise ValueError("Unexpected MCP configuration")
+                rows["cinecore"] = {"command": str(exe), "args": ["studio-mcp"]}
+                config.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            row = current()
         if (not row or row.get("disabled") or row.get("enabled") is False
                 or row.get("args") != ["studio-mcp"] or Path(row.get("command", "")) != exe):
             return dict(step, error="Custom, disabled or unconfirmed MCP entry. Check this app before switching.")
