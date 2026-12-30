@@ -1,9 +1,21 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_warmup_and_installed_runtime_use_the_same_model_paths(monkeypatch, tmp_path):
+    from tools import warm_models
+    for key in ("HF_HOME", "HF_HUB_CACHE", "TRANSFORMERS_CACHE", "HF_HUB_DISABLE_TELEMETRY"):
+        monkeypatch.setenv(key, str(tmp_path / "old"))
+    monkeypatch.setattr(warm_models, "_runtime", lambda: {})
+    cache = tmp_path / "new"
+    warm_models.warm(tmp_path, cache, tmp_path / "report.json", dry_run=True)
+    assert Path(os.environ["HF_HUB_CACHE"]) == cache / "hub"
+    assert Path(os.environ["HF_HOME"]) == Path(os.environ["TRANSFORMERS_CACHE"]) == cache
 
 
 def test_warm_models_dry_run_is_local_and_complete(tmp_path):

@@ -91,6 +91,25 @@ def reviewed_picks(discovery, picks):
     results = discovery.get("results", [])
     if not isinstance(results, list) or any(not isinstance(r, dict) for r in results):
         raise ValueError("Invalid discovery results")
+    # A result can aggregate many search angles. Match the original job
+    # against a real response before crediting a public lookup for it.
+    responses = set()
+    cache = discovery.get("web_cache", [])
+    if not isinstance(cache, list):
+        raise ValueError("Invalid discovery response cache")
+    for record in cache:
+        if (not isinstance(record, dict) or not isinstance(record.get("provider"), str)
+                or not isinstance(record.get("rows"), list)):
+            raise ValueError("Invalid discovery response")
+        jobs = record.get("source_jobs", [record.get("job")])
+        if not isinstance(jobs, list) or any(type(j) is not int or j < 0 for j in jobs):
+            raise ValueError("Invalid discovery response jobs")
+        for item in record["rows"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise ValueError("Invalid discovery response row")
+            row = selected.get(item["id"])
+            if row and row["origin"] == item.get("url") and item.get("provider") == record["provider"]:
+                responses.update((j, record["provider"], row["id"]) for j in jobs)
     for result in results:
         if result.get("kind") != "video":
             continue
@@ -112,7 +131,11 @@ def reviewed_picks(discovery, picks):
                 if not row or hit.get("url") != row["origin"] or beat not in row["beats"]:
                     continue
                 provider = hit.get("provider")
-                if provider not in succeeded and not (provider == "catalog" and discovery.get("catalog_lookups")):
+                if provider == "catalog":
+                    if not discovery.get("catalog_lookups"):
+                        continue
+                elif (not isinstance(provider, str) or provider not in succeeded or type(result.get("job")) is not int
+                      or (result["job"], provider, row["id"]) not in responses):
                     continue
                 row.setdefault("search", []).append(dict(
                     beat=beat, start_ms=start, end_ms=end, inspect_only=field == "inspect_only",
@@ -356,7 +379,7 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
                 temporary.unlink(missing_ok=True)
 
     attempted = {row.get("id") for row in rows}
-    missing = {b for row in rows for b in row["beats"]} - {b for row in accepted for b in row["beats"]}
+    missing = {b for row in rejected + duplicates for b in row["beats"]}
     replacements = {b: [] for b in sorted(missing)}
     for field in ("video_queue", "inspect_only_queue"):
         for lead in report.get(field, []):

@@ -157,9 +157,6 @@ def batch_beats(receipt):
     data = json.loads(receipt.read_text("utf-8-sig"))
     if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("sources"), list):
         raise ValueError("Invalid acquisition receipt")
-    if data.get("mode") == "local" and all(isinstance(r, dict) and r.get("candidate_id") is None
-                                            and not r.get("beats") for r in data["sources"]):
-        return None
     allowed = defaultdict(set)
     for row in data["sources"]:
         if (not isinstance(row, dict) or not isinstance(row.get("sha256"), str)
@@ -168,12 +165,19 @@ def batch_beats(receipt):
                 or any(type(b) is not int or b < 0 for b in row["beats"])):
             raise ValueError("Invalid source digest or beats in acquisition receipt")
         allowed[row["sha256"]].update(row["beats"])
-    return allowed
+    # Unassigned personal footage can serve any beat, but a receipt still
+    # limits the files. An empty receipt must never expose the entire folder.
+    if data.get("mode") == "local":
+        for row in data["sources"]:
+            if row.get("candidate_id") is None and not row["beats"] and str(row.get("origin", "")).startswith("file:"):
+                allowed[row["sha256"]] = None
+    return dict(allowed)
 
 
 def source_cues(beats, digest, scope):
+    permitted = scope.get(digest, ()) if scope is not None else None
     return {beat: [cue for cue, allowed in rows if allowed is None or digest in allowed]
-            for beat, rows in beats.items() if scope is None or beat in scope.get(digest, ())}
+            for beat, rows in beats.items() if permitted is None or beat in permitted}
 
 
 def find(source, plan, out, mode, candidate_offset=0, receipt=None):
@@ -290,7 +294,7 @@ def find(source, plan, out, mode, candidate_offset=0, receipt=None):
         # Multiple batches may deliberately find the same file for different beats.
         _, relevant = by_digest.setdefault(digest, (path, defaultdict(list)))
         for beat, rows in source_cues(beats, digest, scope).items():
-            if rows and (explicit is None or beat in explicit[digest]):
+            if rows and (explicit is None or explicit[digest] is None or beat in explicit[digest]):
                 relevant[beat].extend(rows)
     for digest, (path, relevant) in by_digest.items():
         if not relevant:
@@ -338,9 +342,6 @@ def find(source, plan, out, mode, candidate_offset=0, receipt=None):
     wanted = defaultdict(set)
     for pool in ranked.values():
         for hit in pool:
-            wanted[hit["source"]].add(hit["sample"])
-        if pool:
-            hit = pool[0]
             n, i = hit["source"], hit["sample"]
             hit["context_samples"] = [max(0, i-hz), i, min(sources[n-1]["samples"]-1, i+hz)]
             wanted[n].update(hit["context_samples"])
@@ -363,15 +364,15 @@ def find(source, plan, out, mode, candidate_offset=0, receipt=None):
         page = order[i:i+5]
         sheet = Image.new("RGB", (288 * columns, 186 * len(page)), "#15171b")
         context_sheet = Image.new("RGB", (288 * 3, 186 * len(page)), "#15171b")
-        context_draw = ImageDraw.Draw(context_sheet)
         draw = ImageDraw.Draw(sheet)
         for y, beat in enumerate(page):
             if not ranked[beat]:
                 draw.text((7, y*186+80), f"Beat {beat}   |   No usable samples", fill="white")
+                continue
+            actions = Image.new("RGB", (288 * 3, 186 * len(ranked[beat])), "#15171b")
+            captions = ImageDraw.Draw(actions)
             for x, hit in enumerate(ranked[beat]):
                 num = hit["source"]
-                with Image.open(thumbs[num, hit["sample"]]) as image:
-                    sheet.paste(image, (x*288, y*186))
                 label = f"Beat {beat}   |   V{num}   {hit['seconds']:.3f}s"
                 if hit["weak"]:
                     label += "   weak"
@@ -379,11 +380,15 @@ def find(source, plan, out, mode, candidate_offset=0, receipt=None):
                     label += f"   check repeat #{hit['shares_moment_with']}"
                 color = "#ffc379" if hit["weak"] or "shares_moment_with" in hit else "white"
                 draw.text((x*288+7, y*186+166), label, fill=color)
-                if x == 0:
-                    for col, idx in enumerate(hit["context_samples"]):
-                        with Image.open(thumbs[num, idx]) as image:
-                            context_sheet.paste(image, (col*288, y*186))
-                    context_draw.text((7, y*186+166), label, fill=color)
+                captions.text((7, x*186+166), label, fill=color)
+                for col, idx in enumerate(hit["context_samples"]):
+                    with Image.open(thumbs[num, idx]) as image:
+                        actions.paste(image, (col*288, x*186))
+                        if col == 1:
+                            sheet.paste(image, (x*288, y*186))
+            context_sheet.paste(actions.crop((0, 0, 288*3, 186)), (0, y*186))
+            if len(ranked[beat]) > 1:
+                actions.save(out / f"actions-{beat}.jpg", quality=90)
         sheet.save(out / f"review-{i//5+1:03}.jpg", quality=90)
         context_sheet.save(out / f"context-{i//5+1:03}.jpg", quality=90)
     distinct = {beat: len({r["source"] for r in pool[:depth-1] if not r["weak"]})
@@ -407,7 +412,7 @@ def find(source, plan, out, mode, candidate_offset=0, receipt=None):
                    missing_beats=missing[:12], missing_beats_count=len(missing),
                    retry=retry[:12], retry_count=len(retry),
                    sheets=(len(order)+4)//5, verified_trims=0, out_dir=str(out.resolve()),
-                   next="Resolve every matches.json retry. Acquire missing sources for those beats. Compare review-*.jpg and context-*.jpg, check motion in inspect-clip. Refine cues, page or seek new footage.")
+                   next="Resolve matches.json retry. Compare actions-BEAT.jpg rows (one second before, center, after) for alternatives. Verify motion in inspect-clip. Refine cues, page or seek missing footage.")
     media._write(out / "matches.json", dict(summary, sources=sources, queries=jobs, matches=ranked,
                                            errors=errors, shared_moment_beats=conflicts, beats_with_more=more,
                                            missing_beats=missing, retry=retry, beats_needing_more_sources=needs_more))

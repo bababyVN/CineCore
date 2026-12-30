@@ -128,6 +128,7 @@ def warm(root: Path, cache: Path, out: Path, dry_run: bool = False) -> dict:
     out = out.resolve()
     cache.mkdir(parents=True, exist_ok=True)
     os.environ["HF_HOME"] = str(cache)
+    os.environ["HF_HUB_CACHE"] = str(cache / "hub")
     os.environ["TRANSFORMERS_CACHE"] = str(cache)
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     runtime = _runtime()

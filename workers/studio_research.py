@@ -900,6 +900,9 @@ def discover(
         raise ValueError("Choose a local catalog or explicitly enable web metadata requests")
     base_subset = jobs if sweep else jobs[offset:offset + batch]
     reviewed = _validated_groups(base_subset, 0)
+    if online and max_requests != 0 and any(job.get("local_only", False) is not False for job in base_subset):
+        raise ValueError("Studio drafts are local only. Write a separate public plan with beat, kind, start_ms, "
+                         "end_ms, chapter_index, min_comparisons and approved public text for each action.")
     active = sorted({m for j in base_subset if j["kind"] == "video" for m in _minutes(j)})
     minute_count = max(max(active, default=0), math.ceil(duration_minutes or 0))
     if duration_minutes:
@@ -1263,8 +1266,10 @@ def discover(
         "deferred_requests": len(pending) - len(errors),
         "pending": pending, "next_offset": end if end < len(jobs) else None,
         "search_signature": signature,
-        "web_cache": [{"job": k[0], "provider": k[1], "request_sha256": requests[k], "rows": rows}
-                      for k, rows in cache.items()] if sweep else [],
+        "web_cache": [{"job": k[0], "provider": k[1], "request_sha256": requests[k], "rows": rows,
+                       "source_jobs": sorted({offset + search_jobs[i].get("_source_job_index", i)
+                                              for i in groups[_key(search_jobs[k[0]])]})}
+                      for k, rows in cache.items() if sweep or labels[k] == "video"],
         "unique_urls": unique_urls,
         "provider_errors": errors, "results": results,
         "video": {

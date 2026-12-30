@@ -119,6 +119,7 @@ def run(exe):
         assert first["mode"] == intake["mode"] == "high"
         assert budget["query_budget"] == 256 * 30 and budget["max_query_jobs"] == 4096
         assert budget["planned_video_queries"] == 360
+        assert all(q["local_only"] for q in read(folder / "video-queries.json"))
         assert budget["next_query_offset"] is None
         assert {r["chapter_index"] for r in read(folder / "video-queries.json")[:6]} == set(range(1, 7))
         assert {q["start_ms"] // 60_000 for q in read(folder / "video-queries.json")[:30]} == set(range(30))
@@ -169,6 +170,7 @@ def run(exe):
                 outside = base / "thư mục phim khác.txt"
                 outside.write_text("External script", encoding="utf-8")
                 call("factory_intake", input=str(outside), out=str(host / "denied.json"))
+            call("studio_check", project_dir=str(host), minute=30)
             lines = "".join(json.dumps({"jsonrpc":"2.0", "method":m, "params":v, "id":i}) + "\n"
                             for i,(m,v) in enumerate(calls))
             out = invoke(tool, ["studio-mcp","--workspace",host,"--profile",profile],base,stdin=lines)
@@ -185,6 +187,10 @@ def run(exe):
             assert ("cinecore_studio_acquire" in names) == (profile == "studio")
             assert values[2]["structuredContent"]["mcp"]["profile"] == profile
             assert values[3]["structuredContent"]["project"]["stage"] == "resume"
+            assert values[3]["structuredContent"]["project"]["next_tool"] == "cinecore_studio_check"
+            minute = values[-1]["structuredContent"]
+            assert minute["minute"] == 30 and minute["local_only"] and len(minute["beats"]) == 6
+            assert minute["before"] and not minute["after"]
             assert values[4]["structuredContent"]["revision"] == first["revision"]
             assert values[5]["isError"] and "outside" in values[5]["content"][0]["text"]
             assert values[6].get("structuredContent", {}).get("jobs") == sweep["jobs"], values[6]

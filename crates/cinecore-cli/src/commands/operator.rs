@@ -71,7 +71,10 @@ fn inputs(project: &Path) -> Result<Inputs> {
             .as_str()
         {
             "srt" => files.srt.push(path),
-            "wav" => { files.wav += 1; files.audio += 1; },
+            "wav" => {
+                files.wav += 1;
+                files.audio += 1;
+            }
             "mp3" | "m4a" | "flac" | "aac" | "ogg" | "opus" => files.audio += 1,
             "mp4" | "mov" | "mkv" | "webm" | "avi" => files.video += 1,
             "jpg" | "jpeg" | "png" | "webp" => files.images += 1,
@@ -90,14 +93,17 @@ fn state(project: &Path) -> Result<Value> {
     if brief && blueprint {
         let result = cinecore_studio::Project::open(&project)?.plan()?;
         let report = result.report;
+        let summary = report.summary();
+        let focus = summary["focus_minute"].as_u64();
         return Ok(json!({
             "stage":"resume","project_dir":project,"status":report.status,"mode":report.mode,
-            "chapter_count":report.summary()["chapter_count"],"blocked":report.blocked.len(),
-            "minutes_needing_search":report.summary()["minutes_needing_search"],
-            "minutes_to_review":report.summary()["minutes_to_review"],
+            "chapter_count":summary["chapter_count"],"blocked":report.blocked.len(),
+            "minutes_needing_search":summary["minutes_needing_search"],
+            "minutes_to_review":summary["minutes_to_review"],"focus_minute":focus,
             "review":report.review.len(),"video_shortfall_ms":report.media_mix.video_shortfall_ms,
-            "next_tool":"cinecore_studio_start","arguments":{"project_dir":project},
-            "next":report.summary()["next"]
+            "next_tool":if focus.is_some() {"cinecore_studio_check"} else {"cinecore_studio_start"},
+            "arguments":if let Some(m) = focus {json!({"project_dir":project,"minute":m})} else {json!({"project_dir":project})},
+            "next":summary["next"]
         }));
     }
     if brief {
@@ -139,7 +145,7 @@ pub(super) fn guide(args: Guide) -> Result<()> {
         "search" => json!({
             "order":[
                 "Register authorized local films first. In the plan folder, inspect chapter-plan.json, source-budget.json and only the relevant beats. Match subject, action, era, location and mood.",
-                "Review video-queries.json. Keep beat, kind, start_ms, end_ms, chapter_index and min_comparisons. Replace private text with approved public terms. Try original names, alternate spellings and visible actions.",
+                "Use studio-check --minute N to read focus_minute in context, then every open minute. video-queries.json is local_only. Create a separate public plan with beat, kind, start_ms, end_ms, chapter_index, min_comparisons and approved public text. Try original names and visible actions.",
                 "Search a local catalog or authorized public metadata. Film and interview queries include YouTube. Other sources include Commons, Internet Archive and NASA for space. Only public query text is sent. action_terms filters returned metadata locally.",
                 "Work every minute. Start at 24 attempts per active minute. Gaps extend the default toward 100 per minute, 5000 per call. Aim for 500 distinct leads per minute. Work video.retry and reconcile minutes_without_jobs against minute-plan.json.",
                 "Read inspect_only_queue for a missing action. Acquire cleared candidates and use studio-find with before, after and avoid. Compare review-*.jpg, context-*.jpg and actual motion with inspect-clip. If a beat is missing, retry it instead of substituting another film.",

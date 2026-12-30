@@ -61,6 +61,9 @@ pub(super) struct Check {
     /// Print only the decision for this beat.
     #[arg(long, conflicts_with = "full")]
     beat: Option<usize>,
+    /// Read a minute of script, visual choices and comparison gaps in context (1-based).
+    #[arg(long, conflicts_with_all = ["full", "beat"])]
+    minute: Option<usize>,
 }
 #[derive(clap::Args)]
 pub(super) struct Export {
@@ -173,6 +176,8 @@ pub(super) fn check(args: Check) -> Result<()> {
     let report = &result.report;
     if args.full {
         println!("{}", serde_json::to_string_pretty(report)?);
+    } else if let Some(minute) = args.minute {
+        println!("{}", report.minute_brief(minute)?);
     } else if let Some(id) = args.beat {
         let row = report
             .decisions

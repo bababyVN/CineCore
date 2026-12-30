@@ -383,6 +383,8 @@ pub(crate) fn graphic(brief: &StudioBrief, c: &EvidenceContract, n: &StoryNode) 
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Query {
+    /// Studio drafts may contain private narration, names or quotes.
+    pub local_only: bool,
     pub beat: usize,
     pub min_comparisons: usize,
     pub start_ms: u64,
@@ -549,6 +551,7 @@ pub(super) fn discovery(
                 return;
             }
             rows.push(Query {
+                local_only: true,
                 beat: n.id,
                 min_comparisons: super::comparison_floor(n, brief.mode),
                 start_ms: decision.start_ms,
@@ -568,9 +571,12 @@ pub(super) fn discovery(
                 constrained_beats.insert(n.id);
             }
             if (n.pinned_atom_id.is_none()
-                || (!brief.user_lock(n) && decision.issues.iter().any(|issue|
-                    issue.contains("video_search") || issue.contains("video_comparison")
-                    || issue.contains("beat_search_receipt"))))
+                || (!brief.user_lock(n)
+                    && decision.issues.iter().any(|issue| {
+                        issue.contains("video_search")
+                            || issue.contains("video_comparison")
+                            || issue.contains("beat_search_receipt")
+                    })))
                 && c.is_none_or(|v| v.graphic.is_none())
                 && !n.channel.eq_ignore_ascii_case("gfx")
                 && n.required_source_id.is_none()
@@ -614,27 +620,6 @@ pub(super) fn discovery(
                 }
             } else {
                 constrained_beats.insert(n.id);
-            }
-            // Keep a bounded research handoff for a script-only project. This
-            // does not author a shot or clear the release gate. It gives the
-            // agent concrete leads to inspect and replace with a witnessed
-            // proposition before any trim can be selected.
-            if c.is_none_or(|v| !super::authored_visual_plan(n, v))
-                && n.pinned_atom_id.is_none()
-                && !brief
-                    .feedback
-                    .iter()
-                    .any(|f| f.beat == n.id && f.decision == Decision::Lock)
-                && c.is_none_or(|v| v.graphic.is_none())
-                && !n.channel.eq_ignore_ascii_case("gfx")
-                && n.required_source_id.is_none()
-                && n.required_scene_id.is_none()
-            {
-                let keywords = terms(&n.narration);
-                if !keywords.is_empty() {
-                    add("video", format!("{keywords} visual research lead"));
-                    add("video", format!("{keywords} scene footage lead"));
-                }
             }
             for fact in facts {
                 add("article", format!("{context} {}", fact.text));
@@ -702,7 +687,9 @@ pub(super) fn discovery(
     let mut cursor = 0;
     // Mode defaults scale with the whole film. Preserve a smaller explicit cap,
     // including zero, and page at the metadata worker's input limit.
-    let minutes = decisions.last().map_or(1, |d| d.end_ms.div_ceil(60_000).max(1) as usize);
+    let minutes = decisions
+        .last()
+        .map_or(1, |d| d.end_ms.div_ceil(60_000).max(1) as usize);
     let query_budget = if brief.max_queries == brief.mode.policy().max_web_queries {
         brief.max_queries.saturating_mul(minutes)
     } else {

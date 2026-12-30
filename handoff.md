@@ -264,3 +264,10 @@ MSVC `cargo check` không link được vì máy thiếu `link.exe`, nhưng `car
 
 ## Kiểm tra bản cài và nguồn · 30/12/2026
 - Sửa hướng dẫn hai ngôn ngữ để dùng lại lệnh full khi cập nhật, giữ nguyên prompt. Smoke chữ gọi bản skill chờ chuyển, kiểm High mặc định. 232 Rust workspace và 158 Python đạt, node --check đạt. Xem `rust-workspace-1-1230.log` và `python-all-1-1230.log`. Chưa thử clone sạch.
+
+## Privacy-aware search and fresh install · 30/12/2026
+- 164 Python tests and the full Rust workspace passed after adding a minute-context handoff, public-plan privacy guard, receipt-scoped frame search, public-response verification and same-beat retry leads. Logs `python-all-2-1230.log`, `rust-workspace-2-1230.log`, `targeted-after-minute-1230.log`.
+- `studio-check --minute N` now returns the whole local thought around a minute, before/after lines, action status and comparison gaps. New projects remain High. Rust/MCP operator points to the weakest minute first.
+- Draft `video-queries.json` is marked `local_only`. Online discovery rejects it unless the agent writes a separate approved public-term plan. This prevents private narration, names or quotes from going to a provider.
+- Frame search now restricts local receipt digests even when a receipt has unassigned local footage, gives every public response a source-job check, and reports replacement candidates for the same failed beat. Action sheets contain one-second-before, center and after frames for every ranked option.
+- Fresh full install attempt downloaded six models, CUDA Torch and all extras, but the first run inherited empty `CINECORE_*` variables and failed only at skill probe. The installer now clears inherited runtime variables before `--full`; a manual isolated `install-skill` probe succeeds. A new clean clone test is still required after this commit.

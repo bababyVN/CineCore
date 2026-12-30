@@ -30,8 +30,8 @@ const catalog = [
     ["project_dir", "genre", "intent"]),
   spec("studio_plan", "Plan offline. Read chapter-plan.json and source-budget.json. Use query_offset=next_query_offset for the next page of this revision. Review video terms before discovery. Omit out_dir for a fresh folder.",
     { ...project, out_dir: text, strict: flag, query_offset: number(0, 1_000_000) }, ["project_dir"]),
-  spec("studio_check", "Recompute all release gates. Pass solved to detect changed plans, or beat for one detailed decision. REVIEW and BLOCK return structured reasons.",
-    { ...project, solved: text, beat: number(0, Number.MAX_SAFE_INTEGER) }, ["project_dir"], true),
+  spec("studio_check", "Recompute release gates. Use minute=focus_minute for the local script in context, actions and comparison gaps, or beat for one detailed decision. Pass solved to detect stale plans. REVIEW and BLOCK return structured reasons.",
+    { ...project, solved: text, beat: number(0, Number.MAX_SAFE_INTEGER), minute: number(1, 240) }, ["project_dir"], true),
   spec("studio_index", "Import UTF-8 JSONL discovery records into a local CineCore SQLite catalog. Does not fetch links.",
     { input: text, catalog: text }, ["input", "catalog"]),
   spec("studio_discover", "Search reviewed public terms only. Timed video plans sweep automatically. Start at 24 attempts per active minute, extending for gaps up to 5000 per call. max_requests is a hard cap. Film/interview queries include YouTube, youtube=true extends it. Check minutes_needing_search and inspect_only_queue. Revise weak terms and reuse identical requests via resume and a fresh out. No download or approval.",
@@ -143,6 +143,7 @@ export async function studioDispatch(name, args, run) {
     argv.push("--" + key.replaceAll("_", "-") + "=" + String(value));
   }
   if (name === "cinecore_factory_intake" && Boolean(args.input) === Boolean(args.idea)) return fail("Provide an idea or an input, exactly one.");
+  if (name === "cinecore_studio_check" && args.minute && args.beat !== undefined) return fail("Choose minute or beat.");
   if (name === "cinecore_studio_discover" && !args.online && !args.catalog) return fail("Specify a local catalog.");
   if (name === "cinecore_studio_discover" && args.youtube && !args.online) return fail("YouTube metadata requires online=true.");
   if (name === "cinecore_studio_discover" && ((args.sweep && args.offset) || (args.resume && !args.online))) {

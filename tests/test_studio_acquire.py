@@ -71,6 +71,65 @@ def test_empty_local_batch_is_explicit_and_fresh(tmp_path):
         acquire.acquire(output, local_dir=source)
 
 
+def test_failed_pick_returns_an_untried_lead_for_the_same_beat(tmp_path, monkeypatch):
+    data, ident, origin = discovery()
+    for name, beat in (("other", 3), ("second", 4)):
+        url = "https://archive.org/details/" + name
+        key = acquire.hashlib.sha256(("video\n" + url).encode()).hexdigest()[:24]
+        data["video_queue"].append(dict(id=key, origin=url, beats=[beat]))
+    d, p = tmp_path / "discovery.json", tmp_path / "picks.json"
+    d.write_text(json.dumps(data))
+    p.write_text(json.dumps([dict(id=ident, origin=origin, rights=dict(
+        status="licensed", basis="local test", reviewer="user"))]))
+    def unavailable(*args):
+        raise ValueError("Video HTTP 403")
+    monkeypatch.setattr(acquire, "resolve", unavailable)
+    report = acquire.acquire(tmp_path / "batch", online=True, discovery=d, picks=p)
+    assert report["retry"] == [dict(beat=4, action="REVIEW_OTHER_PICKS", candidate_ids=[key])]
+    assert report["downloaded"] == 0 and report["rejected_count"] == 1
+
+
+def test_search_evidence_requires_the_right_public_response():
+    from workers import studio_research
+    def fetch(*args):
+        return {"entries": [dict(id="abcdefghij1", title="Autumn walk film")]}
+    page = studio_research.discover([dict(beat=15, kind="video", text="Autumn walk film",
+        start_ms=840000, end_ms=844000)], online=True, fetch=fetch, max_requests=1)
+    lead, = page["video_queue"]
+    pick = dict(id=lead["id"], origin=lead["origin"], rights=dict(
+        status="approved", basis="fixture", reviewer="user"))
+    def proof():
+        row, = acquire.reviewed_picks(page, [pick])
+        return row.get("search", [])
+    assert proof()[0]["beat"] == 15
+    entry, = page["web_cache"]
+    entry["source_jobs"] = [12]
+    assert not proof()
+    entry["source_jobs"] = [0]
+    entry["rows"].clear()
+    assert not proof()
+    page["results"][0]["candidates"] = ["invalid"]
+    with pytest.raises(ValueError, match="candidate"):
+        proof()
+
+
+def test_private_receipt_allows_its_own_digests_only(tmp_path):
+    from workers import studio_find as finder
+    path = tmp_path / "receipt.json"
+    digest = "a"*64
+    cue = (0, None, None, None)
+    beats = {4: [(cue, None)]}
+    def lookup(rows, key=digest):
+        path.write_text(json.dumps(dict(schema=1, mode="local", sources=rows)))
+        return finder.source_cues(beats, key, finder.batch_beats(path))
+    private = [dict(origin="file:///film", sha256=digest, beats=[], candidate_id=None)]
+    assert lookup(private) == {4: [cue]}
+    assert not lookup(private, "b"*64) and not lookup([])
+    assert not lookup([dict(sha256=digest, beats=[3], candidate_id="source")])
+    with pytest.raises(ValueError, match="digest"):
+        lookup([dict(sha256="", beats=[])])
+
+
 def test_reviewed_local_copy_preserves_origin_and_only_indexes_the_bound_file(tmp_path, monkeypatch):
     source = tmp_path / "source"
     source.mkdir()

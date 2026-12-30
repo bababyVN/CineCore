@@ -156,6 +156,11 @@ def check_search(exe):
         write("batch/receipt.json", receipt)
         late = check(True)
         assert late["status"] == "BLOCK" and late["minutes_needing_search"] == [20], late
+        assert late["focus_minute"] == 20
+        focus = cli("studio-check", "--project-dir", root, "--minute", "20", blocked=True)
+        assert focus["minute_status"] == "BLOCK" and focus["local_only"]
+        assert [b["beat"] for b in focus["beats"]] == list(range(285, 300))
+        assert all(b["inspected"] == 0 and b["required"] >= 3 for b in focus["beats"])
         for row in receipt["sources"]:
             row["search"] = [h for h in row["search"] if h["beat"] < 15]
         write("batch/receipt.json", receipt)

@@ -630,6 +630,13 @@ def main() -> int:
     if not (root/"Cargo.toml").is_file() or not (root/"mcp/cinecore-mcp.mjs").is_file():
         raise SystemExit(f"Not a CineCore checkout: {root}")
     if args.full:
+        # A second checkout can inherit the prior app's interpreter or test
+        # workspace. Verify this checkout and bind its own model directory.
+        for key in ("CINECORE_HOME", "CINECORE_ROOT", "CINECORE_PYTHON", "CINECORE_WORKERS_DIR",
+                    "CINECORE_MCP_MODE", "CINECORE_SFX_MANIFEST", "CINECORE_OPERATOR_SESSION"):
+            os.environ.pop(key, None)
+        if not os.environ.get("CINECORE_PROJECT_ROOT"):
+            os.environ.pop("CINECORE_PROJECT_ROOT", None)
         return full_install(root, args.client, skip_models=args.skip_models, skip_f5=args.skip_f5)
     if args.python_venv: run(root,[sys.executable,"-m","venv",str(root/".studio-venv")])
     if args.install_base:

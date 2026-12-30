@@ -409,8 +409,32 @@ def test_action_missing_from_title_survives_for_inspection_only():
     assert not data["video_queue"] and data["video"]["discovery_pool_urls"] == 0
     assert data["video"]["beats_to_search_inside"] == [3]
     assert data["video"]["minutes_needing_search"] == [1]
+    assert data["video"]["retry"][0] == dict(minute=1, action="LOOK_INSIDE", beats=[3])
     hit, = data["inspect_only_queue"]
     assert hit["origin"].endswith("abcdefghij0") and hit["rights"]["status"] == "unknown"
+
+
+def test_repair_last_minute_gets_a_full_search_without_spending_on_earlier_minutes():
+    jobs = [dict(beat=300, kind="video", text="park walk film", start_ms=1196000, end_ms=1200000)]
+    page = research.discover(jobs, online=True, max_requests=0)
+    assert page["requests"] == 0 and page["default_request_budget"] == 100
+    assert page["initial_request_budget"] == 24
+    video = page["video"]
+    assert video["candidate_target"] == video["minutes_on_page"][-1]["candidate_gap"] == 500
+    assert video["minutes_below_candidate_target"] == [20]
+    assert video["minutes_without_jobs"] == list(range(1,20))
+    assert video["retry"][0] == dict(minute=20, action="SEARCH", beats=[300])
+    assert all(m["candidate_target"] == 0 for m in video["minutes_on_page"][:-1])
+
+
+def test_never_send_a_local_director_draft_even_inside_a_public_batch():
+    fetch = mock.Mock()
+    jobs = [dict(beat=1, kind="video", start_ms=0, text="boat harbor film"),
+            dict(beat=2, kind="video", start_ms=5000, text="personal detail", local_only=True)]
+    with pytest.raises(ValueError, match="public plan"):
+        research.discover(jobs, online=True, fetch=fetch)
+    assert research.discover(jobs, online=True, max_requests=0, fetch=fetch)["requests"] == 0
+    fetch.assert_not_called()
 
 
 def test_recovery_skips_completed_requests_and_prioritizes_missing_action(tmp_path):
