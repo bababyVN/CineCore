@@ -5,11 +5,32 @@ use cinecore_ir::{
     SolvedNode, StoryNode, VaultStore, VisualStrategy,
 };
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::LazyLock;
+
+fn public_clip(origin: &str) -> Option<String> {
+    static PLATFORM: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+        r"(?i)https?://(?:[a-z0-9-]+\.)*(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|bilibili\.com|b23\.tv)/([^\s<>]+)"
+    ).unwrap());
+    let c = PLATFORM.captures(origin)?;
+    let host = c[1].to_ascii_lowercase();
+    let (path, query) = c[2].split_once('?').unwrap_or((&c[2], ""));
+    let path = path.split('#').next()?.trim_matches('/');
+    if matches!(host.as_str(), "youtube.com" | "youtube-nocookie.com" | "youtu.be") {
+        let id = if host == "youtu.be" { path.split('/').next()? }
+        else if path == "watch" { query.split(['&', '#']).find_map(|q| q.strip_prefix("v="))? }
+        else { path.split('/').nth(1)? };
+        return Some(format!("youtube:{id}"));
+    }
+    let host = if host == "twitter.com" { "x.com" } else { &host };
+    Some(format!("{host}/{}", if path == "watch" { &c[2] } else { path }))
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Candidate {
     pub atom: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_key: Option<String>,
     pub source: String,
     pub source_in_us: u64,
     pub source_out_us: u64,
@@ -17,6 +38,10 @@ pub struct Candidate {
     pub kind: String,
     pub picture: Option<Picture>,
     pub provenance: String,
+    #[serde(skip)]
+    pub(super) public_clip: Option<String>,
+    #[serde(skip)]
+    digest: String,
     pub evidence: String,
     pub confidence: f64,
     pub issues: Vec<String>,
@@ -37,7 +62,17 @@ pub(crate) struct Pool {
     pub ready: Vec<Candidate>,
     pub pending: Vec<Candidate>,
     pub rejected: BTreeMap<String, usize>,
+    pub comparison: Option<Comparison>,
 }
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Comparison {
+    pub required: usize,
+    pub inspected: Vec<String>,
+    pub declined: usize,
+    pub specific_search: bool,
+}
+
 impl Pool {
     fn reject(&mut self, reason: &str) {
         *self.rejected.entry(reason.into()).or_default() += 1;
@@ -62,6 +97,58 @@ fn label_key(s: &str) -> String {
 }
 
 impl<'a> Index<'a> {
+    /// Count a witnessed near-miss without ever making it a selectable shot.
+    pub fn compare(&self, beat: usize, pool: &Pool, required: usize) -> Comparison {
+        let mut report = Comparison { required, ..Default::default() };
+        let mut seen = HashSet::new();
+        let mut observations = Vec::new();
+        for w in self.brief.observations.iter().filter(|w| w.beat == beat
+            && w.method == ObservationMethod::Editor && w.confidence >= 0.8
+            && w.scene_key.is_some() && !w.note.trim().is_empty() && !w.proposition.trim().is_empty()) {
+            let Some(&idx) = self.names.get(w.atom.as_str()) else { continue };
+            let a = &self.vault.atoms[idx];
+            let Some(s) = self.brief.sources.get(&w.source) else { continue };
+            if a.kind != "video" || a.source_id != w.source || s.uri != a.uri || !s.rights.cleared()
+                || (s.online() && !s.searches.contains_key(&beat))
+                || a.source_origin_ms.saturating_add(a.start_ms) > w.start_ms
+                || a.source_origin_ms.saturating_add(a.end_ms) < w.end_ms
+                || !matches!(s.picture, None | Some(Picture::Footage))
+                || w.picture.or(s.picture) != Some(Picture::Footage) {
+                continue;
+            }
+            let declined = self.brief.feedback.iter().find(|f|
+                f.beat == beat && f.atom == w.atom && f.decision == Decision::Reject);
+            if declined.is_none() && !pool.ready.iter().any(|r| r.index == idx
+                && r.evidence == "editor_trim" && r.picture == Some(Picture::Footage)
+                && r.source_in_us >= w.start_ms.saturating_mul(1000)
+                && r.source_out_us <= w.end_ms.saturating_mul(1000)) {
+                continue;
+            }
+            observations.push((w, s, declined));
+        }
+        // Always credit usable takes first if a reupload also appeared as a rejection.
+        observations.sort_by_key(|(_, _, declined)| declined.is_some());
+        for (w, s, declined) in observations {
+            let mut keys = vec![("url", public_clip(&s.origin).unwrap_or_else(|| s.origin.clone())),
+                ("file", s.uri.clone()), ("scene", label_key(w.scene_key.as_deref().unwrap())),
+                ("note", label_key(&w.note))];
+            if !s.sha256.is_empty() {
+                keys.push(("digest", s.sha256.to_ascii_lowercase()));
+            }
+            if let Some(f) = declined {
+                keys.push(("reason", label_key(&f.reason)));
+            }
+            if keys.iter().any(|key| key.1.is_empty() || seen.contains(key)) {
+                continue;
+            }
+            seen.extend(keys);
+            report.inspected.push(w.source.clone());
+            report.declined += usize::from(declined.is_some());
+            report.specific_search |= s.searches.get(&beat) == Some(&true);
+        }
+        report
+    }
+
     pub fn build(brief: &'a StudioBrief, vault: &'a VaultStore) -> anyhow::Result<Self> {
         let mut by = Self {
             brief,
@@ -103,6 +190,7 @@ impl<'a> Index<'a> {
         style: &CartridgeSpec,
     ) -> Pool {
         let mut out = Pool::default();
+        let requested = n.tier == BeatTier::Quote || self.brief.user_lock(n);
         let feedback: Vec<_> = self
             .brief
             .feedback
@@ -358,6 +446,14 @@ impl<'a> Index<'a> {
                     issues.push("contrast_requires_motivation".into());
                 }
                 let source = self.brief.sources.get(&a.source_id);
+                if let Some(web) = source.filter(|s| !a.is_photo() && s.online()) {
+                    if !requested && !web.searches.contains_key(&n.id) {
+                        issues.push("missing_beat_search_receipt".into());
+                    }
+                    if !witness.is_some_and(|w| w.method == ObservationMethod::Editor && w.scene_key.is_some()) {
+                        issues.push("inspect_public_trim_and_action".into());
+                    }
+                }
                 // An MP4 container can hold a rendered slideshow. A reviewed
                 // trim can narrow a source declaration, never promote a known
                 // graphic or a photo into footage.
@@ -481,12 +577,16 @@ impl<'a> Index<'a> {
                     };
                 let row = Candidate {
                     atom: a.atom_id.clone(),
+                    scene_key: witness.and_then(|w| w.scene_key.as_deref()).map(|s|
+                        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()),
                     source: a.source_id.clone(),
                     source_in_us: lo,
                     source_out_us: hi,
                     offset_ms: saved_ms,
                     kind: a.kind.clone(),
                     picture,
+                    public_clip: public_clip(&provenance),
+                    digest: source.map(|s| s.sha256.to_ascii_lowercase()).unwrap_or_default(),
                     provenance,
                     evidence: evidence.into(),
                     confidence,
@@ -606,13 +706,35 @@ fn affinity(kind: Approach, row: &Candidate, n: &StoryNode, policy: ModePolicy) 
     }
 }
 
+impl Candidate {
+    fn same_public_clip(&self, other: &Self) -> bool {
+        self.public_clip.is_some() && self.public_clip == other.public_clip
+    }
+    fn same_file(&self, other: &Self, v: &VaultStore) -> bool {
+        v.atoms[self.index].same_source(&v.atoms[other.index])
+            || self.same_public_clip(other)
+            || (!self.digest.is_empty() && self.digest == other.digest)
+    }
+}
+
 fn overlap(x: &Candidate, y: &Candidate, v: &VaultStore) -> bool {
     let a = &v.atoms[x.index];
     let b = &v.atoms[y.index];
-    x.index == y.index
-        || (a.same_source(b)
+    // studio-acquire represents a whole film by one atom. Separate witnessed
+    // actions can use disjoint windows of that file.
+    (x.index == y.index && (x.scene_key.is_none() || y.scene_key.is_none()))
+        || (x.scene_key.is_some() && x.scene_key == y.scene_key)
+        // A single matching thumbnail can also be a new reaction in a locked-off camera.
+        || ((x.scene_key.is_none() || y.scene_key.is_none())
+            && a.phash.len() >= 12
+            && a.phash.eq_ignore_ascii_case(&b.phash)
+            && !a.phash.bytes().all(|c| c == b'0')
+            && !a.phash.bytes().all(|c| c == b'f' || c == b'F'))
+        || (x.same_file(y, v)
             && (a.is_photo()
                 || b.is_photo()
+                || ((x.public_clip.is_some() || y.public_clip.is_some())
+                    && (x.source_in_us == y.source_out_us || y.source_in_us == x.source_out_us))
                 || (x.source_in_us < y.source_out_us && y.source_in_us < x.source_out_us)))
 }
 
@@ -648,13 +770,24 @@ pub(crate) fn compose(
 
             // Retain a gap as a possible branch so a scarce shot isn't stolen from a future lock.
             next.push((path, None, path.count, path.score, 0));
-            for (choice, row) in pools[i]
-                .ready
-                .iter()
-                .take(policy.candidates_per_beat)
-                .enumerate()
-            {
+            let mut available = 0;
+            for (choice, row) in pools[i].ready.iter().enumerate() {
+                if available == policy.candidates_per_beat {
+                    break;
+                }
                 let a = &v.atoms[row.index];
+                if row.public_clip.is_some()
+                    && (!(1000..=10000).contains(&n.duration_ms())
+                        || !(1_000_000..=10_000_000).contains(&(row.source_out_us - row.source_in_us))
+                        || (row.source_in_us == 0 && row.source_out_us >= a.end_ms.saturating_mul(1000)))
+                {
+                    continue;
+                }
+                if previous.is_some_and(|prev| (prev.public_clip.is_some() || row.public_clip.is_some())
+                    && row.same_file(prev, v))
+                {
+                    continue;
+                }
                 if path
                     .picks
                     .iter()
@@ -716,13 +849,6 @@ pub(crate) fn compose(
                             cost += 0.6;
                         }
                     }
-                    if !a.phash.is_empty()
-                        && a.phash.len() >= 12
-                        && a.phash == b.phash
-                        && n.pinned_atom_id.is_none()
-                    {
-                        continue;
-                    }
                     if !n.is_section_start
                         && !matches!(n.shot_role(), ShotRole::Reaction | ShotRole::Dialogue)
                     {
@@ -743,6 +869,7 @@ pub(crate) fn compose(
                 }
                 let score = path.score + row.score + affinity(kind, row, n, policy) - cost
                     + if n.pinned_atom_id.is_some() { 500. } else { 0. };
+                available += 1;
                 next.push((path, Some(choice), path.count + 1, score, run));
             }
         }

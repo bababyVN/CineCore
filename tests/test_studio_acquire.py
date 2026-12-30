@@ -32,6 +32,31 @@ def test_pick_must_match_queue_and_cleared_rights():
                                                   "reviewer": "user"}}])
 
 
+def test_youtube_needs_separate_video_only_approval_and_fixed_public_stream(monkeypatch):
+    origin = "https://www.youtube.com/watch?v=abc_123-XYZ"
+    url = "https://example.googlevideo.com/videoplayback?token=fixture"
+    meta = dict(id=origin[-11:], url=url, acodec="none", live_status="not_live",
+                availability="public", has_drm=False, filesize=1024)
+    def resolve(*args):
+        assert args[-1] == origin and "[acodec=none]" in args[2]
+        return [meta]
+    monkeypatch.setattr(acquire, "youtube_metadata", resolve)
+    with pytest.raises(ValueError, match="video_only"):
+        acquire.resolve({"origin":origin}, 1024)
+    pick = dict(origin=origin, video_only=True)
+    assert acquire.resolve(pick, 1024) == url
+    assert acquire.media_endpoint(url, origin).hostname == "example.googlevideo.com"
+    for bad in (url.replace("https", "http"), url.replace(".com/", ".com.invalid/"),
+                url.replace("example.", "user@"), url.replace("videoplayback", "other")):
+        with pytest.raises(ValueError):
+            acquire.media_endpoint(bad, origin)
+    for changed in (dict(id="wrong"), dict(acodec="aac"), dict(filesize=1025), dict(has_drm=True),
+                    dict(availability="private"), dict(live_status="is_live")):
+        monkeypatch.setattr(acquire, "youtube_metadata", lambda *args: [{**meta, **changed}])
+        with pytest.raises(ValueError):
+            acquire.resolve(pick, 1024)
+
+
 def test_empty_local_batch_is_explicit_and_fresh(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
@@ -44,3 +69,34 @@ def test_empty_local_batch_is_explicit_and_fresh(tmp_path):
     assert "No usable video" in receipt["next"]
     with pytest.raises(ValueError, match="fresh"):
         acquire.acquire(output, local_dir=source)
+
+
+def test_reviewed_local_copy_preserves_origin_and_only_indexes_the_bound_file(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in ("match.mp4", "unrelated.mp4"):
+        (source / name).write_bytes(b"fixture")
+    origin = "https://www.youtube.com/watch?v=abc_123-XYZ"
+    key = acquire.hashlib.sha256(("video\n" + origin).encode()).hexdigest()[:24]
+    link = {"id": key, "origin": origin}
+    d, p = tmp_path / "discovery.json", tmp_path / "picks.json"
+    d.write_text(json.dumps({"video_queue": [], "inspect_only_queue": [dict(link, beats=[4])]}))
+    output = tmp_path / "batch"
+    def register(name):
+        p.write_text(json.dumps([dict(link, file=name, rights={
+            "status": "licensed", "basis": "fixture", "reviewer": "user"})]))
+        return acquire.acquire(output, local_dir=source, discovery=d, picks=p)
+
+    for unsafe in ("../other.mp4", "partial.mp4", None, str(source / "match.mp4")):
+        with pytest.raises(ValueError, match="relative"):
+            register(unsafe)
+    calls = []
+    def probe(path):
+        calls.append(path.name)
+        return {"duration_ms": 5000, "streams": [{"codec_type": "video", "height": 540, "width": 960}]}
+    monkeypatch.setattr(acquire.media, "_probe", probe)
+    result = register("match.mp4")
+    assert calls == ["match.mp4"] and result["downloaded"] == result["verified_trims"] == 0
+    assert result["registered_videos"] == 1
+    row = json.loads((output / "receipt.json").read_text())["sources"][0]
+    assert row["beats"] == [4] and row["origin"] == origin and row["needs_trim_review"]

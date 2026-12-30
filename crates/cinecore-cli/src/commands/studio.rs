@@ -12,9 +12,9 @@ pub(super) struct Init {
     pub(super) project_dir: PathBuf,
     #[arg(long)]
     pub(super) genre: String,
-    /// Editorial effort mode. Medium is the default ROI setting. XHigh and Max
+    /// Editorial effort for new projects. High is the default. XHigh and Max
     /// always keep a final agent/user review gate.
-    #[arg(long, default_value = "medium")]
+    #[arg(long, default_value = "high")]
     pub(super) mode: String,
     /// Required footage share of the full picture clock. Use 0 only for an agreed static style.
     #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(0..=100))]

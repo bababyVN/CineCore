@@ -18,7 +18,7 @@ pub use footage::{MediaMixReport, Minute};
 pub use model::*;
 pub use project::*;
 pub use research::{hunt_queries, inspect_claims, ClaimReview, Query, SearchWindow};
-pub use selection::{Approach, Candidate};
+pub use selection::{Approach, Candidate, Comparison};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -52,6 +52,7 @@ pub struct StudioDecision {
     pub issues: Vec<String>,
     pub review: Vec<String>,
     pub selected: Option<Candidate>,
+    pub comparison: Option<Comparison>,
     pub graphic: Option<Value>,
     pub alternatives: Vec<Candidate>,
     pub pending: Vec<Candidate>,
@@ -87,6 +88,7 @@ pub struct StudioReport {
     pub timing: TimingReport,
     pub media_mix: MediaMixReport,
     pub minutes: Vec<Minute>,
+    pub final_review_cut: Option<String>,
     pub discovery: Vec<Query>,
     pub search_window: SearchWindow,
     pub credits: BTreeMap<String, String>,
@@ -108,10 +110,16 @@ impl StudioReport {
             "beats_with_video_queries":video_jobs.len(),
             "chapter_count":chapters,
             "minute_count":self.minutes.len(),
+            "final_review_cut":self.final_review_cut,
             "minutes_to_review":self.minutes.iter().filter(|m|m.status != Status::Pass).map(|m|m.minute).collect::<Vec<_>>(),
+            "minutes_short_of_footage":self.minutes.iter().filter(|m|m.video_shortfall_ms > 0).map(|m|m.minute).collect::<Vec<_>>(),
+            "minutes_needing_search":self.minutes.iter().filter(|m|m.beats.iter().any(|id|
+                window.searchable_video_beats.contains(id))).map(|m|m.minute).collect::<Vec<_>>(),
             "query_offset":window.offset,
             "next_query_offset":window.next_offset,
             "query_limit":window.max_queries,
+            "query_budget":window.query_budget,
+            "mode_queries_per_minute":self.mode_policy.max_web_queries,
             "total_query_jobs":window.total_jobs,
             "total_video_jobs":window.total_video_jobs,
             "searchable_video_beats":window.searchable_video_beats.len(),
@@ -125,13 +133,15 @@ impl StudioReport {
             } else if window.max_queries == 0 && window.total_jobs > 0 {
                 "Search is disabled by max_queries. Preserve that limit, use authorized local material or ask the agent to review the budget."
             } else if !video_jobs.is_empty() {
-                "Read minute-plan.json. Sweep reviewed video queries in small batches. Verify web_status and coverage. Continue on the same revision with next_query_offset. Acquire and inspect actual clips."
+                "Read minute-plan.json. Sweep reviewed timed video queries. Resume or replace weak terms in minutes_needing_search. Page with next_query_offset. Acquire and inspect each trim."
             } else if window.next_offset.is_some() {
                 "Review research.json and continue the same revision with studio-plan --query-offset using next_query_offset."
             } else if self.minutes.iter().any(|m| m.review_issue.is_some()) {
                 "Watch and listen to the flagged minutes and joins. Record minute_reviews in studio.json against the current cut in minute-plan.json. Replan and check."
             } else if self.status == Status::Pass {
                 "Check solved.json and verify local assets before Studio export."
+            } else if self.final_review_cut.is_some() && self.status == Status::Review && self.review.is_empty() {
+                "Watch and listen to the complete current cut. Only if approved, record final_review in studio.json with cut=final_review_cut, by, picture and sound. Replan and check."
             } else {
                 "Read queue.json and global_issues. Preserve locks. Do not render a substitute."
             },
@@ -167,6 +177,16 @@ fn vault_hash(v: &VaultStore) -> Result<String> {
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, &(&v.topic, &v.model_id, &v.atoms, digests))?;
     Ok(format!("{:x}", hash.finalize()))
+}
+
+fn comparison_floor(n: &StoryNode, mode: ProductionMode) -> usize {
+    if (n.tier == BeatTier::Hero || n.is_hook)
+        && matches!(mode, ProductionMode::High | ProductionMode::XHigh | ProductionMode::Max)
+    {
+        5
+    } else {
+        3
+    }
 }
 
 fn project_issues(b: &StudioBrief, bp: &DirectorBlueprint) -> Vec<String> {
@@ -304,6 +324,16 @@ fn recommendation(row: &StudioDecision) -> String {
         "Search for footage. If none fits, document the query, rejection and exact still in still_review."
     } else if all.contains("confirm_footage_in_trim") {
         "Inspect the exact trim. Set picture on its witness or homogeneous source only after checking its content."
+    } else if all.contains("missing_scene_key") {
+        "Observe the action on the actual trim and bind its scene_key. Check the whole cut for the same performance under another name."
+    } else if all.contains("beat_search_receipt") || all.contains("specific_video_search") {
+        "Run a distinct timed search for this action. Bind the results with studio-acquire --discovery --picks, inspect their trims and compare. Reuse cleared local copies when available."
+    } else if all.contains("inspect_public_trim_and_action") {
+        "Watch this window in context. Record an editor observation and a scene_key for the actual action, or replace it."
+    } else if all.contains("insufficient_distinct_video_comparison_candidates") {
+        "Compare more witnessed actions from independent sources. Reuploads, extra in-points and repeated scene keys count only once."
+    } else if all.contains("sequence_or_reuse_conflict") {
+        "Find a different observed action or reaction for this beat. Check earlier scenes and future locks across chapters. Keep the gap open if no new shot fits."
     } else if all.contains("claim")
         || all.contains("citation")
         || all.contains("source_value")
@@ -368,6 +398,11 @@ pub fn plan_at(
     let genres = b.resolve(&nodes)?;
     let graph = inspect_claims(b);
     let index = selection::Index::build(b, v)?;
+    let local_takes = !b.sources.is_empty() && b.sources.values().all(|s| {
+        (!s.origin.contains("://") || s.origin.starts_with("file:///")) && !s.uri.contains("://")
+            && (s.rights.status == RightsStatus::Owned
+                || (s.rights.status == RightsStatus::Approved && s.rights.reviewer == "user"))
+    });
     let mut global = project_issues(b, bp);
     let mut tl = SolvedTimeline {
         project_name: bp.project_name.clone(),
@@ -436,37 +471,31 @@ pub fn plan_at(
                 && n.validate_direction().is_ok()
             {
                 pool = index.candidates(n, c, p, style);
-                // A professional cut needs a real comparison set. A single
-                // matching URL can be a lucky first result, a duplicate or a
-                // technically usable but artistically poor shot. Keep the
-                // beat blocked until the director has at least three distinct
-                // video origins, and five for a story anchor in flagship or
-                // exhaustive modes. Pinned and quoted beats are explicit
-                // locks and are reviewed by their own contracts.
-                let locked = n.pinned_atom_id.is_some() || n.tier == BeatTier::Quote;
-                // Tiny metadata fixtures and deliberately local-only projects
-                // can use one reviewed source. Enforce comparison breadth when
-                // the project has an actual search budget. New Studio projects
-                // use 96+ jobs, while the 20-job example is a contract fixture.
-                if !locked && b.footage.min_video_percent > 0 && b.max_queries > 20 {
-                    let origins: BTreeSet<_> = pool
-                        .ready
-                        .iter()
-                        .filter(|row| row.kind == "video")
-                        .map(|row| row.source.as_str())
-                        .collect();
-                    let anchor = n.tier == BeatTier::Hero || n.is_hook;
-                    let required = if anchor
-                        && matches!(b.mode, ProductionMode::XHigh | ProductionMode::Max)
-                    {
-                        5
+                // An agent pin constrains the final choice, not the research.
+                let public = pool.ready.iter().chain(&pool.pending)
+                    .any(|r| r.kind == "video" && b.sources.get(&r.source).is_some_and(Source::online));
+                let requested = n.tier == BeatTier::Quote || b.user_lock(n);
+                if !requested && (public || (n.pinned_atom_id.is_none()
+                    && b.footage.min_video_percent > 0 && !local_takes)) {
+                    let unpinned;
+                    let options = if n.pinned_atom_id.is_some() {
+                        let mut open = n.clone();
+                        open.pinned_atom_id = None;
+                        unpinned = index.candidates(&open, c, p, style);
+                        &unpinned
                     } else {
-                        3
+                        &pool
                     };
-                    if origins.len() < required {
+                    let required = comparison_floor(n, b.mode);
+                    let comparison = index.compare(n.id, options, required);
+                    if public && !comparison.specific_search {
+                        errs.push("missing_specific_video_search".into());
+                    }
+                    let origins = comparison.inspected.len();
+                    pool.comparison = Some(comparison);
+                    if origins < required {
                         errs.push(format!(
-                            "insufficient_distinct_video_comparison_candidates:have_{}_need_{}",
-                            origins.len(), required
+                            "insufficient_distinct_video_comparison_candidates:have_{origins}_need_{required}"
                         ));
                     }
                 }
@@ -567,6 +596,11 @@ pub fn plan_at(
             ..Default::default()
         };
         if let Some(row) = &selected {
+            if row.picture == Some(Picture::Footage) && row.scene_key.is_none()
+                && (!local_takes || nodes.last().is_some_and(|n| n.end_ms >= 60_000))
+            {
+                review.push("missing_scene_key".into());
+            }
             sn.chosen_atom_id = Some(row.atom.clone());
             sn.best_in_offset_ms = row.offset_ms;
             if let Some(src) = b.sources.get(&row.source) {
@@ -653,6 +687,7 @@ pub fn plan_at(
             issues,
             review,
             selected,
+            comparison: pool.comparison.clone(),
             graphic,
             alternatives,
             pending: pool.pending.clone(),
@@ -662,6 +697,13 @@ pub fn plan_at(
         tl.nodes.push(sn);
     }
     global.extend(sound::voice_issues(b, &tl));
+    let public: Vec<_> = decisions.iter().filter_map(|d| d.selected.as_ref())
+        .filter(|c| c.public_clip.is_some()).collect();
+    if public.iter().map(|c| c.source_out_us - c.source_in_us).sum::<u64>()
+        > public.len() as u64 * 5_000_000
+    {
+        global.push("public_clip_average_exceeds_5_seconds".into());
+    }
     let expanded;
     let view = if virtual_cards.is_empty() {
         v
@@ -685,7 +727,6 @@ pub fn plan_at(
     global.extend(editorial.blocking_issues.clone());
     let media_mix = footage::assess(b, &mut decisions, &mut global);
     let mut blocked = vec![];
-    let mut review = vec![];
     for (i, (row, beat)) in decisions.iter_mut().zip(&editorial.beats).enumerate() {
         row.issues.extend(beat.blockers.iter().cloned());
         for reason in &beat.review {
@@ -719,7 +760,6 @@ pub fn plan_at(
             blocked.push(row.beat);
         } else if !row.review.is_empty() {
             row.status = Status::Review;
-            review.push(row.beat);
         }
         row.next_step = recommendation(row);
     }
@@ -760,8 +800,16 @@ pub fn plan_at(
     }
     global.sort();
     global.dedup();
+    let minutes = footage::minutes(b, &mut decisions, &tl, &edits, &score)?;
+    if minutes.iter().any(|m| m.video_shortfall_ms > 0) && media_mix.video_shortfall_ms == 0 {
+        global.push("minute_footage_below_target:see_minute_plan".into());
+    }
+    let mut review = vec![];
     let mut missing: BTreeSet<_> = blocked.iter().copied().collect();
     for row in &decisions {
+        if row.status == Status::Review {
+            review.push(row.beat);
+        }
         if row.review.iter().any(|r| matches!(r.as_str(),
             "review_still_after_video_search" | "find_footage_to_replace_static_picture"))
         {
@@ -770,14 +818,17 @@ pub fn plan_at(
     }
     let (discovery, search_window) =
         research::discovery(b, &nodes, bp.premixed, &decisions, &missing, query_offset)?;
-    let minutes = footage::minutes(b, &decisions, &tl, &edits, &score)?;
+    let final_review_cut = if policy.requires_final_review {
+        Some(fingerprint(&(&b.project_id, b.mode, minutes.iter().map(|m| &m.cut).collect::<Vec<_>>()))?)
+    } else {
+        None
+    };
     let status = if !global.is_empty() || !blocked.is_empty() {
         Status::Block
     } else if !review.is_empty() || minutes.iter().any(|m| m.review_issue.is_some()) {
         Status::Review
-    } else if policy.requires_final_review {
-        // Flagship and research modes may produce a clean technical plan, but
-        // they must still stop before release for an agent/user art decision.
+    } else if final_review_cut.as_ref().is_some_and(|cut| !b.final_review.as_ref().is_some_and(|r|
+        &r.cut == cut && !r.picture.trim().is_empty() && !r.sound.trim().is_empty())) {
         Status::Review
     } else {
         Status::Pass
@@ -799,7 +850,7 @@ pub fn plan_at(
     });
     let report=StudioReport{schema:1,project_id:b.project_id.clone(),intent:b.intent.clone(),mode:b.mode,mode_policy:policy,status,revision,
         scope:"Metadata plan only. Requires local materialization and editorial viewing for quality assessment.",
-        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,media_mix,minutes,discovery,search_window,credits,
+        global_issues:global,blocked,review,decisions,alternatives,claims:graph,edits,score,timing,media_mix,minutes,final_review_cut,discovery,search_window,credits,
         questions:vec!["What will the intended viewer understand from these pictures alone?".into(),
             "Where does the intended emotional turn land, and is there enough time to register it?".into(),
             "Which next question keeps the viewer watching? Use only local user/agent feedback.".into()]};

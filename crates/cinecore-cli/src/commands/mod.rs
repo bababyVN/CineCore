@@ -184,6 +184,8 @@ enum Commands {
     AudioStrategy(studio_workers::AudioStrategy),
     /// Create a compact route manifest for an idea, script, song, footage file or folder.
     FactoryIntake(studio_workers::FactoryIntake),
+    /// Audition English stock narration offline from approved plain text.
+    StudioVoice(studio_workers::Voice),
     /// Mix approved voice, music, SFX and room tone with dialogue ducking and QC.
     ProductionMix(studio_workers::ProductionMix),
     /// Render a phrase-based score from reviewed local samples.
@@ -210,6 +212,8 @@ enum Commands {
     StudioDiscover(studio_workers::Discover),
     /// Register local video files or fetch individually reviewed discovery picks into a fresh batch.
     StudioAcquire(studio_workers::Acquire),
+    /// Find actions inside local videos. Save ranked frame sheets for inspection.
+    StudioFind(studio_workers::Find),
     /// Attach Studio to a blueprint or start from SRT, without reading media.
     StudioInit(studio::Init),
     /// Choose witnessed shots and licensed cues, then write a local agent folder. Metadata only.
@@ -398,6 +402,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::MediaIndex(args) => studio_workers::media_index(args),
         Commands::AudioStrategy(args) => studio_workers::audio_strategy(args),
         Commands::FactoryIntake(args) => studio_workers::factory_intake(args),
+        Commands::StudioVoice(args) => studio_workers::voice(args),
         Commands::ProductionMix(args) => studio_workers::production_mix(args),
         Commands::CinematicScore(args) => studio_workers::cinematic_score(args),
         Commands::AudioAudit(args) => studio_workers::audio_audit(args),
@@ -411,6 +416,7 @@ pub(crate) fn run() -> Result<()> {
         Commands::StudioRoute(args) => studio_workers::route(args),
         Commands::StudioDiscover(args) => studio_workers::discover(args),
         Commands::StudioAcquire(args) => studio_workers::acquire(args),
+        Commands::StudioFind(args) => studio_workers::find_frames(args),
         Commands::StudioInit(args) => studio::init(args),
         Commands::StudioPlan(args) => studio::plan(args),
         Commands::StudioCheck(args) => studio::check(args),

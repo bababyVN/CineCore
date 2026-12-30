@@ -16,10 +16,10 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 if __package__:
     from . import media_extractor as media
-    from .studio_research import get_json
+    from .studio_research import get_json, youtube_metadata
 else:
     import media_extractor as media
-    from studio_research import get_json
+    from studio_research import get_json, youtube_metadata
 
 MIB = 1024**2
 PROVIDERS = {
@@ -30,6 +30,9 @@ PROVIDERS = {
 
 
 def landing(origin):
+    youtube = re.fullmatch(r"https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{11})", origin)
+    if youtube:
+        return "www.youtube.com", youtube[1]
     u = urlsplit(origin)
     prefix = PROVIDERS.get(u.netloc)
     if (u.scheme != "https" or not prefix or not u.path.startswith(prefix)
@@ -45,9 +48,21 @@ def reviewed_picks(discovery, picks):
     queue = discovery.get("video_queue") if isinstance(discovery, dict) else None
     if not isinstance(queue, list) or not isinstance(picks, list) or not 1 <= len(picks) <= 128:
         raise ValueError("Expected discovery.video_queue and 1 to 128 reviewed picks")
-    candidates = {r["id"]: r for r in queue if isinstance(r, dict) and isinstance(r.get("id"), str)}
-    if len(candidates) != len(queue):
-        raise ValueError("Invalid or duplicate discovery id")
+    candidates = {}
+    for rows in (queue, discovery.get("inspect_only_queue", [])):
+        if not isinstance(rows, list):
+            raise ValueError("Expected a discovery list")
+        index = {r["id"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        if len(index) != len(rows):
+            raise ValueError("Invalid or duplicate discovery id")
+        for key, row in index.items():
+            if key in candidates and row.get("origin") != candidates[key].get("origin"):
+                raise ValueError("Conflicting discovery origin")
+            beats = row.get("beats", [])
+            if not isinstance(beats, list) or any(type(b) is not int or b < 0 for b in beats):
+                raise ValueError("Invalid discovery beat list")
+            entry = candidates.setdefault(key, dict(row, beats=[]))
+            entry["beats"] = sorted(set(entry["beats"]).union(beats))
     selected = {}
     for pick in picks:
         if not isinstance(pick, dict):
@@ -56,7 +71,7 @@ def reviewed_picks(discovery, picks):
         if (not isinstance(key, str) or not isinstance(origin, str) or key in selected
                 or key not in candidates or candidates[key].get("origin") != origin
                 or key != hashlib.sha256(("video\n" + origin).encode()).hexdigest()[:24]):
-            raise ValueError("Duplicate pick or id/origin mismatch with discovery.video_queue")
+            raise ValueError("Duplicate pick or id/origin mismatch with discovery")
         rights = pick.get("rights")
         if (not isinstance(rights, dict)
                 or rights.get("status") not in ("owned", "licensed", "approved", "public_domain")
@@ -69,16 +84,60 @@ def reviewed_picks(discovery, picks):
             raise ValueError("Do not supply a media_url. Use the reviewed landing page.")
         row = candidates[key]
         beats = row.get("beats", [])
-        if not isinstance(beats, list) or any(type(b) is not int or b < 0 for b in beats):
-            raise ValueError("Invalid discovery beat list")
-        selected[key] = dict(id=key, origin=origin, rights=rights, beats=beats,
+        selected[key] = dict(id=key, origin=origin, rights=rights, beats=beats, video_only=pick.get("video_only") is True,
                              title=str(row.get("title") or key)[:360], file=pick.get("file"))
+    # Preserve the actual match against a timed query, not just a queue label.
+    # Only store hashes of terms. Never copy an entire search into every batch.
+    results = discovery.get("results", [])
+    if not isinstance(results, list) or any(not isinstance(r, dict) for r in results):
+        raise ValueError("Invalid discovery results")
+    for result in results:
+        if result.get("kind") != "video":
+            continue
+        beat, start, end = (result.get(k) for k in ("beat", "start_ms", "end_ms"))
+        query = result.get("text")
+        if (any(type(v) is not int for v in (beat, start, end)) or not 0 <= start < end <= 14_400_000
+                or not isinstance(query, str) or not query.strip()):
+            continue
+        term = " ".join(query.casefold().split())
+        succeeded = result.get("providers_succeeded", [])
+        for field in ("candidates", "inspect_only"):
+            hits = result.get(field, [])
+            if not isinstance(hits, list) or not isinstance(succeeded, list):
+                raise ValueError("Invalid discovery candidates")
+            for hit in hits:
+                if not isinstance(hit, dict) or not isinstance(hit.get("id"), str):
+                    raise ValueError("Invalid discovery candidate")
+                row = selected.get(hit["id"])
+                if not row or hit.get("url") != row["origin"] or beat not in row["beats"]:
+                    continue
+                provider = hit.get("provider")
+                if provider not in succeeded and not (provider == "catalog" and discovery.get("catalog_lookups")):
+                    continue
+                row.setdefault("search", []).append(dict(
+                    beat=beat, start_ms=start, end_ms=end, inspect_only=field == "inspect_only",
+                    query_sha256=hashlib.sha256(term.encode()).hexdigest()))
     return list(selected.values())
 
 
 def resolve(row, limit, fetch=get_json):
     """Look up the media for this item only. Never follow user-supplied download links."""
     host, key = landing(row["origin"])
+    if host == "www.youtube.com":
+        if not row.get("video_only"):
+            raise ValueError("Use an authorized local copy or explicitly approve a video-only download with video_only=true")
+        # Resolve one public, non-live, unprotected picture stream. No audio
+        # fallback, browser session, custom URL, playlist or signed URL on disk.
+        entry, = youtube_metadata(
+            "--no-playlist", "-f", f"bestvideo[protocol=https][acodec=none][ext=mp4][height<=1080][filesize<={limit}]",
+            "--print", "%(.{id,availability,has_drm,live_status,acodec,filesize,url})j", "--", row["origin"])
+        if (entry["id"] != key or entry["availability"] != "public" or entry["has_drm"] is not False
+                or entry["live_status"] not in ("not_live", "was_live") or entry["acodec"] != "none"
+                or not 0 < entry["filesize"] <= limit):
+            raise ValueError("No eligible public video-only stream")
+        return entry["url"]
+    if row.get("video_only"):
+        raise ValueError("Video-only selection is supported for YouTube only")
     escaped = quote(key, safe="")
     if host == "archive.org":
         result = fetch(host, "/metadata/" + escaped, {})
@@ -120,6 +179,12 @@ def media_endpoint(url, origin, original_name=None):
     """Check every hop, including redirects to Archive's storage mirrors."""
     host, key = landing(origin)
     u = urlsplit(url)
+    if host == "www.youtube.com":
+        if (u.scheme != "https" or not re.fullmatch(r"[a-z0-9-]+\.googlevideo\.com", u.netloc)
+                or u.path != "/videoplayback" or u.fragment or not u.query or not url.isascii()
+                or any(ord(c) < 33 or ord(c) == 127 for c in url)):
+            raise ValueError("Unexpected YouTube media endpoint")
+        return u
     path = unquote(u.path, errors="strict")
     if (u.scheme != "https" or u.query or u.fragment or re.search(r"[\\%\x00-\x1f]", path)
             or any(c in (".", "..") for c in path.split("/"))
@@ -146,7 +211,7 @@ def download(url, origin, target, budget, per_file):
         u = media_endpoint(url, origin, first_name)
         conn = http.client.HTTPSConnection(u.netloc, timeout=30)
         try:
-            conn.request("GET", u.path, headers={
+            conn.request("GET", u.path + ("?" + u.query if u.query else ""), headers={
                 "User-Agent": "CineCore/0.10.0 (+https://github.com/bababyVN/CineCore)",
                 "Accept-Encoding": "identity",
             })
@@ -189,8 +254,7 @@ def local_files(folder):
                 # register it as footage. It must be completed and renamed by
                 # the acquisition step first.
                 or path.name.casefold().endswith((".partial", ".part", ".tmp"))
-                or ".partial." in path.name.casefold()
-                or ".part." in path.name.casefold()):
+                or any(t in path.name.casefold() for t in (".tmp.", ".partial.", ".part."))):
             continue
         yield {"path": path, "origin": path.as_uri(), "title": path.stem, "beats": [],
                "rights": {"status": "unknown"}}
@@ -202,16 +266,27 @@ def load(path):
 
 def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None,
             max_file_mib=512, max_total_mib=2048):
-    if (online and (local_dir or not discovery or not picks)
-            or not online and (not local_dir or discovery or picks)):
-        raise ValueError("Use --local-dir alone or --online with --discovery and --picks")
+    if (bool(online) == bool(local_dir) or bool(discovery) != bool(picks)
+            or online and not discovery):
+        raise ValueError("Choose --local-dir or --online. Supply discovery and picks together, required online.")
     if not 1 <= max_file_mib <= 2048 or not 1 <= max_total_mib <= 8192:
         raise ValueError("Invalid transfer limits")
     out = out_dir.resolve()
     if out.exists():
         raise ValueError("Choose a fresh acquisition directory")
-    rows = (reviewed_picks(load(discovery), load(picks)) if online
+    report = load(discovery) if discovery else {}
+    rows = (reviewed_picks(report, load(picks)) if discovery
             else list(local_files(local_dir)))
+    if local_dir and discovery:
+        # A reviewed landing page can also be bound to an authorized local
+        # copy. The untrusted pick can only name a file in the scanned folder.
+        files = {item["path"].relative_to(local_dir.resolve()).as_posix(): item["path"]
+                 for item in local_files(local_dir)}
+        for row in rows:
+            name = row["file"]
+            if not isinstance(name, str) or name not in files:
+                raise ValueError("Use a unique relative video file under --local-dir for each pick")
+            row["path"] = files.pop(name)
     out.mkdir(parents=True)
     if online:
         (out / "media").mkdir()
@@ -219,7 +294,7 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
         (out / "media-index.json").unlink(missing_ok=True)
     budget = {"remaining": max_total_mib * MIB}
     accepted, rejected, duplicates = [], [], []
-    sources, bindings, atoms = [], {}, []
+    sources, bindings, atoms, inspected = [], {}, [], {}
     for row in rows:
         origin = row["origin"]
         temporary = None
@@ -230,7 +305,7 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
                     raise ValueError("Batch media budget exhausted")
                 url = resolve(row, limit)
                 endpoint = media_endpoint(url, origin)
-                suffix = Path(endpoint.path).suffix.lower()
+                suffix = ".mp4" if row["video_only"] else Path(endpoint.path).suffix.lower()
                 path = out / "media" / (row["id"] + suffix)
                 temporary = path.with_suffix(".part")
                 download(url, origin, temporary, budget, limit)
@@ -238,6 +313,8 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
                 path = row["path"]
             candidate = temporary or path
             probe = media._probe(candidate)
+            if online and row["video_only"] and any(s.get("codec_type") == "audio" for s in probe["streams"]):
+                raise ValueError("Unexpected audio stream in a video-only pick")
             stream = media.video_stream(probe)
             if not stream:
                 raise ValueError("No usable timed video stream")
@@ -254,6 +331,7 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
                 raise ValueError("Empty source file")
             if temporary:
                 temporary.rename(path)
+            inspected[path] = digest, probe
             uri = str(path)
             bindings[sid] = {"uri": uri, "origin": origin, "rights": row["rights"], "sha256": digest}
             length = probe["duration_ms"]
@@ -266,7 +344,7 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
                           "uri": uri, "kind": "video", "phase": "now", "start_ms": 0,
                           "end_ms": length, "width": width, "height": height, "observations": []})
             accepted.append({"id": sid, "candidate_id": row.get("id"), "origin": origin, "uri": uri,
-                             "beats": row["beats"], "sha256": digest, "bytes": size,
+                             "beats": row["beats"], "search": row.get("search", []), "sha256": digest, "bytes": size,
                              "duration_ms": length, "width": width, "height": height,
                              "low_resolution": min(width, height) < 540,
                              "rights": row["rights"], "needs_trim_review": True})
@@ -277,6 +355,18 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
             if temporary:
                 temporary.unlink(missing_ok=True)
 
+    attempted = {row.get("id") for row in rows}
+    missing = {b for row in rows for b in row["beats"]} - {b for row in accepted for b in row["beats"]}
+    replacements = {b: [] for b in sorted(missing)}
+    for field in ("video_queue", "inspect_only_queue"):
+        for lead in report.get(field, []):
+            if lead["id"] in attempted:
+                continue
+            for beat in lead.get("beats", []):
+                if beat in replacements and len(replacements[beat]) < 5 and lead["id"] not in replacements[beat]:
+                    replacements[beat].append(lead["id"])
+    retry = [dict(beat=b, action="REVIEW_OTHER_PICKS" if ids else "SEARCH", candidate_ids=ids)
+             for b, ids in replacements.items()]
     summary = {
         "schema": 1, "mode": "online_approved" if online else "local",
         "out_dir": str(out), "receipt": str(out / "receipt.json"),
@@ -284,21 +374,24 @@ def acquire(out_dir, *, local_dir=None, online=False, discovery=None, picks=None
         "downloaded": len(accepted) if online else 0,
         "transfer_bytes": max_total_mib * MIB - budget["remaining"],
         "duplicate_count": len(duplicates), "rejected_count": len(rejected),
+        "retry_count": len(retry), "retry": retry[:12],
         "video_seconds": sum(s["duration_ms"] for s in accepted) / 1000,
         "rights_pending": sum(s["rights"]["status"] == "unknown" for s in accepted),
         "verified_trims": 0, "rights_auto_approved": 0,
-        "next": ("Add this project-relative directory to studio.json footage_batches. "
+        "next": ("Resolve receipt.json retry first. Review replacement rights individually or change the search. "
+                 "Keep successful files. Do not borrow a different beat's video." if retry else
+                 "Add this project-relative directory to studio.json footage_batches. "
                  "Review bindings.json rights, inspect exact clips, record observations, then studio-plan."
                  if accepted else
                  "No usable video. Inspect receipt.json, retry a different source or supply local footage."),
     }
     media_root = out / "media" if online else Path(local_dir).resolve()
-    index = media.extract(media_root, out / "media-index.json")
+    index = media.extract(media_root, out / "media-index.json", inspected=inspected)
     summary["inventory"] = index["inventory"]
     media._write(out / "sources.json", {"topic": "Studio acquisition", "sources": sources})
     media._write(out / "bindings.json", bindings)
     media._write(out / "vault.json", {"topic": "Unreviewed Studio clips", "model_id": "none", "atoms": atoms})
-    media._write(out / "receipt.json", {**summary, "sources": accepted,
+    media._write(out / "receipt.json", {**summary, "sources": accepted, "retry": retry,
                                         "duplicates": duplicates, "rejected": rejected})
     return summary
 

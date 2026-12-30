@@ -1,167 +1,145 @@
-"""Hard checks for transformative public-video reuse.
-
-The policy is deliberately small. It protects the edit from turning a public
-source into a continuous repost while leaving the director free to choose the
-actual moments. It is checked before rendering, so every host gets the same
-answer.
-"""
-from __future__ import annotations
-
+"""Whole-cut checks for repeated pictures and public excerpts. Local, no model required."""
 from collections import defaultdict
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+import re
 
 
-DEFAULT_MIN_SECONDS = 1.0
-DEFAULT_MAX_SECONDS = 10.0
-DEFAULT_MAX_AVERAGE_SECONDS = 5.0
+PLATFORMS = ("youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com", "tiktok.com",
+             "instagram.com", "facebook.com", "fb.watch", "twitter.com", "x.com",
+             "bilibili.com", "b23.tv")
 
 
-def _number(value, fallback):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return fallback
-
-
-def _origin(asset_name, record):
-    value = record.get("reuse_origin") or record.get("origin") or record.get("source_origin")
-    if not isinstance(value, str) or not value.strip():
-        value = asset_name
-    return value.strip()
-
-
-def _public_platform(value):
-    host = (urlsplit(value).hostname or "").casefold().removeprefix("www.")
-    return host in {
-        "youtube.com", "youtu.be", "youtube-nocookie.com", "vimeo.com",
-        "tiktok.com", "instagram.com", "facebook.com", "fb.watch",
-        "twitter.com", "x.com", "bilibili.com", "b23.tv",
-    }
+def _origin(name, record):
+    # A provenance note may include a URL. A free-text credit alone isn't an identity.
+    keys = ("origin", "source_origin", "source", "reuse_origin")
+    values = [record[k].strip() for k in keys if isinstance(record.get(k), str) and record[k].strip()]
+    origin = next((record[k].strip() for k in keys[:2]
+                   if isinstance(record.get(k), str) and record[k].strip()), name)
+    for value in values:
+        for url in re.findall(r"https?://[^\s<>]+", value, re.I):
+            parts = urlsplit(url.rstrip(".,)]"))
+            host = (parts.hostname or "").removeprefix("www.")
+            platform = next((p for p in PLATFORMS if host == p or host.endswith("." + p)), None)
+            if not platform:
+                if origin == name:
+                    origin = url
+                continue
+            path = parts.path.strip("/")
+            if platform in PLATFORMS[:3]:
+                vid = parse_qs(parts.query).get("v", [""])[0]
+                if platform == "youtu.be":
+                    vid = path.split("/")[0]
+                elif path.startswith(("shorts/", "live/", "embed/")):
+                    vid = path.split("/")[1]
+                if vid:
+                    return "youtube:" + vid, True
+            if platform == "facebook.com" and path == "watch":
+                path += "/" + parse_qs(parts.query).get("v", [""])[0]
+            if platform == "twitter.com":
+                platform = "x.com"
+            return platform + "/" + path, True
+    return origin, bool(record.get("public_source"))
 
 
 def validate_plan(data):
-    """Return a JSON-safe report or raise ``ValueError`` for unsafe reuse.
-
-    The check is opt-in at plan level. A plan can also set ``public_only`` to
-    apply the rule only to public-platform assets while allowing continuous
-    local footage. ``cuts`` are output picture segments, so each selected
-    public segment must be one to ten seconds long and the public-source
-    average must stay within five seconds. One source may provide multiple
-    separated segments, but the observed source file may not be consumed in
-    full.
-    """
-    policy = data.get("source_reuse_policy") or {}
-    if not isinstance(policy, dict) or not policy.get("enabled"):
-        return {"enabled": False, "checked_cuts": 0}
-    cuts = data.get("cuts") or []
-    assets = data.get("assets") or {}
-    min_seconds = _number(policy.get("min_seconds"), DEFAULT_MIN_SECONDS)
-    max_seconds = _number(policy.get("max_seconds"), DEFAULT_MAX_SECONDS)
-    max_average_seconds = _number(policy.get("max_average_seconds"), DEFAULT_MAX_AVERAGE_SECONDS)
-    if not (1 <= min_seconds <= max_seconds <= 10):
-        raise ValueError("source_reuse_policy needs 1 <= min_seconds <= max_seconds <= 10")
-    if not (0 < max_average_seconds <= 5):
-        raise ValueError("source_reuse_policy needs 0 < max_average_seconds <= 5")
-    public_only = bool(policy.get("public_only", True))
-    max_consecutive = int(policy.get("max_consecutive_from_origin", 1))
-    if max_consecutive != 1:
-        raise ValueError("source_reuse_policy requires max_consecutive_from_origin=1")
-    spans = []
-    durations = []
+    """Protect local and public pictures even when a legacy plan omits the switch."""
+    policy = data.get("source_reuse_policy", {})
+    if not isinstance(policy, dict):
+        raise ValueError("source_reuse_policy must be an object")
+    cuts = data.get("cuts", [])
+    assets = data.get("assets", {})
+    low = float(policy.get("min_seconds", 1))
+    high = float(policy.get("max_seconds", 10))
+    limit = float(policy.get("max_average_seconds", 5))
+    if not (1 <= low <= high <= 10 and 0 < limit <= 5 and policy.get("max_consecutive_from_origin", 1) == 1):
+        raise ValueError("source_reuse_policy requires 1-10s segments, <=5s average and no consecutive origin")
+    # The legacy switch can extend public limits to local footage, never relax the floor.
+    all_public = policy.get("enabled") and policy.get("public_only") is False
+    origins = {name: _origin(name, rec) for name, rec in assets.items()}
+    scenes, windows, public, durations = {}, defaultdict(list), set(), []
+    used = defaultdict(int)
+    lengths = {}
+    last, unkeyed = None, []
     for i, cut in enumerate(cuts):
-        start = int(cut.get("at", -1))
-        end = int(cuts[i + 1].get("at", data.get("frames", -1))) if i + 1 < len(cuts) else int(data.get("frames", -1))
-        asset = cut.get("asset")
-        record = assets.get(asset)
-        if not isinstance(record, dict):
+        asset = cut["asset"]
+        if asset not in assets:
             raise ValueError(f"source_reuse_policy unknown asset at cut {i}")
-        origin = _origin(str(asset), record)
-        applies = not public_only or bool(record.get("public_source")) or _public_platform(origin)
-        if not applies:
+        record = assets[asset]
+        origin, online = origins[asset]
+        online = bool(online or all_public)
+        end = cuts[i+1]["at"] if i+1 < len(cuts) else data["frames"]
+        seconds = (end - cut["at"]) / data["fps"]
+        start = cut.get("in_us", 0)
+        stop = start + round(seconds * 1_000_000)
+        until = cut.get("until_us", stop)
+        if start < 0 or stop <= start or until < stop:
+            raise ValueError(f"invalid source interval at cut {i}")
+
+        names = []
+        for key in ("scene_id", "scene_key"):
+            if key in cut:
+                value = cut[key]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"invalid {key} at cut {i}")
+                names.append(" ".join(value.casefold().split()))
+        if not names:
+            unkeyed.append(i)
+        for scene in dict.fromkeys(names):
+            if scene in scenes:
+                raise ValueError(f"scene is reused at cuts {scenes[scene]} and {i}: {scene}")
+            scenes[scene] = i
+
+        digest = record.get("sha256")
+        offset = record.get("source_origin_us", record.get("source_origin_ms", 0))
+        if type(offset) is not int or offset < 0:
+            raise ValueError(f"invalid source origin offset at cut {i}")
+        if "source_origin_us" not in record:
+            offset *= 1000
+        identities = {("origin", origin)}
+        if "reuse_origin" in record:
+            mirror = record["reuse_origin"]
+            if not isinstance(mirror, str) or not mirror.strip():
+                raise ValueError(f"invalid reuse_origin at cut {i}")
+            identities.add(("mirror", mirror.strip()))
+        for key in identities:
+            windows[key].append((start + offset, stop + offset, i, online))
+        if digest:
+            identities.add(("file", digest))
+            windows["file", digest].append((start, stop, i, online))
+        if last and (online or last[1]) and identities & last[0]:
+            raise ValueError(f"public source origin repeats on adjacent cuts {i-1} and {i}")
+        last = identities, online
+        if not online:
             continue
-        seconds = (end - start) / float(data["fps"])
-        if seconds < min_seconds - 1e-6 or seconds > max_seconds + 1e-6:
-            raise ValueError(
-                f"public source segment at cut {i} is {seconds:.3f}s, "
-                f"expected {min_seconds:g}-{max_seconds:g}s"
-            )
-        source_start = int(cut.get("in_us", 0))
-        source_end = int(cut.get("until_us", source_start + round(seconds * 1_000_000)))
-        if source_end <= source_start:
-            raise ValueError(f"source_reuse_policy invalid source interval at cut {i}")
-        source_seconds = (source_end - source_start) / 1_000_000.0
-        if source_seconds < min_seconds - 1e-6 or source_seconds > max_seconds + 1e-6:
-            raise ValueError(
-                f"public source interval at cut {i} is {source_seconds:.3f}s, "
-                f"expected {min_seconds:g}-{max_seconds:g}s"
-            )
-        source_duration_us = record.get("source_duration_us")
-        if source_duration_us is None and record.get("duration_ms") is not None:
-            source_duration_us = float(record["duration_ms"]) * 1000
-        try:
-            source_duration_us = int(source_duration_us)
-        except (TypeError, ValueError, OverflowError):
-            source_duration_us = 0
-        if source_duration_us <= 0:
+        for kind, length in (("segment", seconds), ("interval", (until - start) / 1_000_000)):
+            if not low - 1e-6 <= length <= high + 1e-6:
+                raise ValueError(f"public source {kind} at cut {i} is {length:.3f}s, expected {low:g}-{high:g}s")
+        length = int(record.get("source_duration_us") or float(record.get("duration_ms") or 0) * 1000)
+        if length <= 0:
             raise ValueError(f"public source asset {asset} needs an observed source duration")
-        if source_end > source_duration_us:
+        if until > length:
             raise ValueError(f"public source interval at cut {i} exceeds the source duration")
-        spans.append((i, str(asset), origin, source_start, source_end, source_duration_us))
-        durations.append(source_seconds)
-    if durations:
-        average_seconds = sum(durations) / len(durations)
-        if average_seconds > max_average_seconds + 1e-6:
-            raise ValueError(
-                f"public source average is {average_seconds:.3f}s, "
-                f"expected <= {max_average_seconds:g}s"
-            )
-    coverage = {}
-    for _i, asset, _origin_name, source_start, source_end, source_duration_us in spans:
-        coverage.setdefault(asset, [source_duration_us, []])[1].append((source_start, source_end))
-    coverage_report = {}
-    for asset, (source_duration_us, intervals) in coverage.items():
-        merged = []
-        for start, end in sorted(intervals):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-            else:
-                merged.append((start, end))
-        used_us = sum(end - start for start, end in merged)
-        fraction = used_us / source_duration_us
-        coverage_report[asset] = round(fraction, 6)
-        if used_us >= source_duration_us:
-            raise ValueError(f"public source asset {asset} cannot be used in full")
-    previous = None
-    last_by_origin = defaultdict(list)
-    seen_scene_ids = {}
-    for i, _asset, origin, source_start, source_end, _source_duration_us in spans:
-        if previous is not None and previous[1] == origin:
-            raise ValueError(
-                f"public source origin repeats on adjacent cuts {previous[0]} and {i}"
-            )
-        prior = last_by_origin[origin]
-        if prior and source_start <= prior[-1][3]:
-            raise ValueError(
-                f"public source origin reuses a contiguous/overlapping interval at cut {i}"
-            )
-        last_by_origin[origin].append((i, origin, source_start, source_end))
-        scene_id = cuts[i].get("scene_id") or cuts[i].get("scene_key")
-        if isinstance(scene_id, str) and scene_id.strip():
-            scene_id = scene_id.strip()
-            prior_scene = seen_scene_ids.get(scene_id)
-            if prior_scene is not None:
-                raise ValueError(f"public source scene is reused at cuts {prior_scene} and {i}")
-            seen_scene_ids[scene_id] = i
-        previous = (i, origin, source_start, source_end)
+        public.add(origin)
+        durations.append((stop - start) / 1_000_000)
+        used[asset] += stop - start
+        lengths[asset] = length
+
+    # Compare in source time, so a flashback into a distinct shot stays legal.
+    for spans in windows.values():
+        spans.sort()
+        for prev, cur in zip(spans, spans[1:]):
+            if cur[0] < prev[1] or (cur[0] == prev[1] and (prev[3] or cur[3])):
+                raise ValueError(f"contiguous/overlapping source interval at cuts {prev[2]} and {cur[2]}")
+    average = sum(durations) / len(durations) if durations else 0.0
+    if average > limit + 1e-6:
+        raise ValueError(f"public source average is {average:.3f}s, expected <= {limit:g}s")
+    coverage = {name: round(n / lengths[name], 6) for name, n in used.items()}
+    for name, n in used.items():
+        if n >= lengths[name]:
+            raise ValueError(f"public source asset {name} cannot be used in full")
     return {
-        "enabled": True,
-        "checked_cuts": len(spans),
-        "origins": len(last_by_origin),
-        "min_seconds": min_seconds,
-        "max_seconds": max_seconds,
-        "max_average_seconds": max_average_seconds,
-        "average_seconds": round(sum(durations) / len(durations), 6) if durations else 0.0,
-        "source_coverage": coverage_report,
-        "non_contiguous": True,
-        "unique_scene_ids": len(seen_scene_ids),
+        "enabled": bool(cuts), "checked_cuts": len(durations), "origins": len(public),
+        "min_seconds": low, "max_seconds": high, "max_average_seconds": limit,
+        "average_seconds": round(average, 6), "source_coverage": coverage, "non_contiguous": True,
+        "picture_cuts": len(cuts), "unique_scene_ids": len(scenes), "cuts_without_scene_key": unkeyed,
     }

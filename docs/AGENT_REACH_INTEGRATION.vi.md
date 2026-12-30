@@ -20,19 +20,26 @@ Adapter tùy chọn nằm ở `workers/agent_reach_adapter.py`. Nó chỉ gọi 
 cục bộ `agent-reach`, không gọi Agent Reach Cloud, không gửi media, cookie hay
 credential và cache kết quả tối đa 24 giờ.
 
-## Chính sách dùng lại clip công khai
+## Mỗi hành động chỉ xuất hiện một lần
 
-Khi reel có `source_reuse_policy.enabled=true`, mỗi đoạn từ YouTube, TikTok,
+Mọi mức đều kiểm tra toàn bộ bản dựng, kể cả nguồn cục bộ. Dùng cùng một
+`scene_key` trong quan sát và quyết định dựng cho một hành động đã quay,
+kể cả khi đổi tệp, đoạn cắt, chương hoặc nơi đăng. Ví dụ, đặt chùm chìa khóa
+xuống và người đối diện nhận ra chiếc chìa khóa là hai nhịp riêng dù cùng phòng.
+Nếu thiếu cảnh, tìm một hệ quả hoặc phản ứng mới. Giữ nhịp đó chờ duyệt khi
+chưa tìm được bằng chứng.
+
+Mặc định mỗi đoạn từ YouTube, TikTok,
 Instagram, Facebook, X, Vimeo, Bilibili hoặc URL nền tảng tương tự phải dài từ
 1 đến 10 giây và trung bình các đoạn công khai phải không quá 5 giây. Một clip
 nguồn có thể cung cấp nhiều đoạn, nhưng các đoạn đó không được liền nhau, không
 được nối hoặc chồng source time và không được lấy trọn file nguồn đã quan sát.
-Một cảnh đã có `scene_id` hoặc `scene_key` cũng chỉ được xuất hiện một lần trong
-một bản dựng. Nếu cùng cảnh cần quay lại, đạo diễn phải chọn cảnh khác hoặc để
-beat mở để tìm thêm nguồn, không lặp lại cửa sổ cũ để kéo dài video.
-Renderer dừng trước khi tạo MP4 nếu vi phạm. Mỗi asset công khai phải có
-`source_duration_us`, hoặc renderer phải điền giá trị đó sau khi probe file cục
-bộ.
+Ghi URL gốc, `public_source=true`, `reuse_origin` chung cho các bản đăng lại
+và `source_origin_us` nếu tệp chỉ chứa một phần video gốc. Renderer đo độ dài
+hình của tệp, kiểm tra nguồn trước khi dựng và dò các chuỗi hình lặp trong MP4
+trước khi trả kết quả, kể cả khi dùng cache. Xem `cuts_without_scene_key` trong
+`decisions.json`. Tự soát cảnh ngắn, khác góc, cắt khung hoặc đổi tốc độ.
+Không cần bật cờ. Có thể đặt giới hạn chặt hơn với cấu hình sau.
 
 ```json
 {

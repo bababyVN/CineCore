@@ -250,6 +250,17 @@ pub struct Source {
     /// Required for release. Never read source bytes during planning.
     #[serde(default)]
     pub sha256: String,
+    /// Loaded from matching acquisition receipts, never accepted in studio.json.
+    /// True when a lookup for this beat was not copied to other beats.
+    #[serde(skip)]
+    pub(crate) searches: BTreeMap<usize, bool>,
+}
+
+impl Source {
+    pub(crate) fn online(&self) -> bool {
+        let origin = self.origin.to_ascii_lowercase();
+        origin.contains("https://") || origin.contains("http://")
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -399,6 +410,9 @@ pub enum Picture {
 pub struct Witness {
     pub beat: usize,
     pub atom: String,
+    /// Same filmed action across copies, distinct from a location or story chapter.
+    #[serde(default, alias = "scene_id", skip_serializing_if = "Option::is_none")]
+    pub scene_key: Option<String>,
     pub source: String,
     pub proposition: String,
     pub start_ms: u64,
@@ -515,6 +529,15 @@ pub struct MinuteReview {
     pub by: Reviewer,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinalReview {
+    pub cut: String,
+    pub by: Reviewer,
+    pub picture: String,
+    pub sound: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct StudioBrief {
@@ -537,6 +560,8 @@ pub struct StudioBrief {
     pub feedback: Vec<Feedback>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub minute_reviews: BTreeMap<usize, MinuteReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_review: Option<FinalReview>,
     pub voice: Option<VoiceProfile>,
     pub music: Vec<Music>,
     pub effects: Vec<Effect>,
@@ -564,6 +589,11 @@ impl Default for FootagePolicy {
 }
 
 impl StudioBrief {
+    pub(crate) fn user_lock(&self, n: &StoryNode) -> bool {
+        self.feedback.iter().any(|f| f.beat == n.id && f.by == Reviewer::User
+            && f.decision == Decision::Lock && n.pinned_atom_id.as_ref() == Some(&f.atom))
+    }
+
     pub fn new(bp: &cinecore_ir::DirectorBlueprint, id: String, genre: String) -> Self {
         let beats = bp
             .nodes
@@ -610,12 +640,12 @@ impl StudioBrief {
             project_name: bp.project_name.clone(),
             intent: bp.video_title.clone(),
             genre,
-            mode: ProductionMode::Medium,
+            mode: ProductionMode::High,
             // A script-first project is video-first. A still is an explicit
             // editorial choice, never the silent fallback for missing footage.
             no_photos: true,
             beats,
-            max_queries: ProductionMode::Medium.policy().max_web_queries,
+            max_queries: ProductionMode::High.policy().max_web_queries,
             ..Default::default()
         }
     }
@@ -660,6 +690,7 @@ impl StudioBrief {
         );
         ensure!(
             self.observations.iter().all(|w| ids.contains(&w.beat)
+                && w.scene_key.as_ref().is_none_or(|k| !k.trim().is_empty())
                 && w.start_ms < w.end_ms
                 && (0.0..=1.0).contains(&w.confidence)
                 && (0.0..=1.0).contains(&w.framing)),
@@ -811,7 +842,7 @@ mod production_mode_tests {
     }
 
     #[test]
-    fn medium_remains_the_default_roi_mode() {
+    fn briefs_without_a_stored_mode_keep_the_legacy_default() {
         let policy = ProductionMode::default().policy();
         assert_eq!(policy.mode, ProductionMode::Medium);
         assert!(!policy.requires_final_review);

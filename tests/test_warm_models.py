@@ -16,7 +16,7 @@ def test_warm_models_dry_run_is_local_and_complete(tmp_path):
     assert report["media_uploaded"] is False
     assert report["runtime"]["ollama"]["status"] in {"installed", "unavailable"}
     assert {row["name"] for row in report["models"]} == {
-        "siglip2", "grounding_dino", "sam2", "depth_anything", "faster_whisper_small"
+        "siglip2", "grounding_dino", "sam2", "depth_anything", "faster_whisper_small", "kokoro"
     }
     assert all(row["status"] == "dry_run" for row in report["models"])
     assert "cuda" in json.loads(result.stdout)

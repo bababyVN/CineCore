@@ -107,7 +107,7 @@ def _write(path: Path, value: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, Any]:
+def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe", inspected=None) -> dict[str, Any]:
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise ValueError("media root must be a directory")
@@ -120,8 +120,11 @@ def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, 
     assets: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     reused = 0
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or any(part in SKIP_PARTS for part in path.relative_to(root).parts):
+    # Acquisition already probed and hashed accepted clips. Do not reopen a
+    # whole library, including rejected files, to index a few reviewed picks.
+    for path in sorted(root.rglob("*") if inspected is None else inspected):
+        if (not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root)
+                or any(part in SKIP_PARTS for part in path.relative_to(root).parts)):
             continue
         media_kind = kind(path)
         if media_kind is None or path.resolve() == output:
@@ -130,6 +133,8 @@ def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, 
         try:
             stat = path.stat()
             sidecar_path = path.with_suffix(".media.json")
+            if sidecar_path.is_symlink():
+                raise ValueError("Refusing linked media sidecar")
             sidecar_stat = sidecar_path.stat() if sidecar_path.is_file() else None
             fingerprint = [
                 stat.st_size,
@@ -146,10 +151,11 @@ def extract(root: Path, output: Path, *, ffprobe: str = "ffprobe") -> dict[str, 
                     "path": relative,
                     "kind": media_kind,
                     "fingerprint": fingerprint,
-                    "sha256": sha256(path),
+                    "sha256": sha256(path) if inspected is None else inspected[path][0],
                     "bytes": stat.st_size,
                 }
-                item["probe"] = _image_probe(path) if media_kind == "image" else _probe(path, ffprobe)
+                item["probe"] = (inspected[path][1] if inspected is not None else
+                                 _image_probe(path) if media_kind == "image" else _probe(path, ffprobe))
                 item.update(_sidecar(path))
             item["path"] = relative
             item["kind"] = media_kind

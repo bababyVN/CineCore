@@ -87,21 +87,6 @@ pub(super) fn assess(
             "footage_below_target:need_{}_more_ms_of_{}",
             mix.video_shortfall_ms, mix.timeline_ms
         ));
-        // Fix gaps first. If even filling every gap would miss the target,
-        // return stills and full-frame cards to the sourcing queue too.
-        if mix.video_shortfall_ms > mix.unresolved_ms {
-            for row in decisions {
-                if row.graphic.is_some()
-                    || row
-                        .selected
-                        .as_ref()
-                        .is_some_and(|c| c.picture == Some(Picture::Photo))
-                {
-                    row.review
-                        .push("find_footage_to_replace_static_picture".into());
-                }
-            }
-        }
     }
     mix
 }
@@ -114,6 +99,9 @@ pub struct Minute {
     pub end_ms: u64,
     pub beats: Vec<usize>,
     pub video_ms: u64,
+    pub video_shortfall_ms: u64,
+    pub distinct_video_origins: usize,
+    pub unkeyed_beats: Vec<usize>,
     pub unresolved_ms: u64,
     pub cut: String,
     pub status: Status,
@@ -122,7 +110,7 @@ pub struct Minute {
 
 pub(super) fn minutes(
     brief: &StudioBrief,
-    rows: &[StudioDecision],
+    rows: &mut [StudioDecision],
     timeline: &SolvedTimeline,
     edits: &[EditDecision],
     score: &Score,
@@ -136,6 +124,8 @@ pub(super) fn minutes(
         let mut beats = vec![];
         let mut video_ms = 0;
         let mut unresolved_ms = 0;
+        let mut origins = BTreeSet::new();
+        let mut unkeyed_beats = vec![];
         let mut status = Status::Pass;
         let mut pictures = vec![];
         for (i, row) in rows.iter().enumerate() {
@@ -148,6 +138,10 @@ pub(super) fn minutes(
             if let Some(pick) = &row.selected {
                 if pick.picture == Some(Picture::Footage) {
                     video_ms += ms;
+                    origins.insert(&pick.provenance);
+                    if pick.scene_key.is_none() {
+                        unkeyed_beats.push(row.beat);
+                    }
                 }
             } else if row.graphic.is_none() {
                 unresolved_ms += ms;
@@ -185,7 +179,29 @@ pub(super) fn minutes(
             &timeline.voice_path,
             brief.voice.as_ref().map(|v| &v.source.sha256),
         ))?;
-        let review_issue = if duration < 300_000 || status != Status::Pass {
+        let target = ((end - start) * u64::from(brief.footage.min_video_percent)).div_ceil(100);
+        let video_shortfall_ms = target.saturating_sub(video_ms);
+        // Even a film above the overall target can have a static minute.
+        // Reopen only its stills/cards if filling the gaps cannot fix it.
+        let distinct_video_origins = origins.len();
+        if video_shortfall_ms > unresolved_ms {
+            for row in rows.iter_mut().filter(|r| r.start_ms < end && r.end_ms > start) {
+                if row.graphic.is_some() || row.selected.as_ref().is_some_and(|p|
+                    matches!(p.picture, Some(Picture::Photo | Picture::Graphic)))
+                {
+                    let reason = "find_footage_to_replace_static_picture";
+                    if !row.review.iter().any(|s| s == reason) {
+                        row.review.push(reason.into());
+                    }
+                    row.status = row.status.max(Status::Review);
+                    row.next_step = super::recommendation(row);
+                }
+            }
+        }
+        let review_issue = if video_shortfall_ms > 0 {
+            status = Status::Block;
+            Some("minute_footage_below_target")
+        } else if duration < 60_000 || status != Status::Pass {
             None
         } else {
             match brief.minute_reviews.get(&number) {
@@ -213,7 +229,7 @@ pub(super) fn minutes(
                 Some(_) => None,
             }
         };
-        if review_issue.is_some() {
+        if review_issue.is_some() && status != Status::Block {
             status = Status::Review;
         }
         minutes.push(Minute {
@@ -222,6 +238,9 @@ pub(super) fn minutes(
             end_ms: end,
             beats,
             video_ms,
+            video_shortfall_ms,
+            distinct_video_origins,
+            unkeyed_beats,
             unresolved_ms,
             cut,
             status,

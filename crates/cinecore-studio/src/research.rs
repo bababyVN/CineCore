@@ -384,7 +384,9 @@ pub(crate) fn graphic(brief: &StudioBrief, c: &EvidenceContract, n: &StoryNode) 
 #[derive(Debug, Clone, Serialize)]
 pub struct Query {
     pub beat: usize,
+    pub min_comparisons: usize,
     pub start_ms: u64,
+    pub end_ms: u64,
     /// Original chapter label and unique position in narration order.
     pub chapter: Option<u32>,
     pub chapter_index: usize,
@@ -401,6 +403,7 @@ pub struct Query {
 pub struct SearchWindow {
     pub offset: usize,
     pub max_queries: usize,
+    pub query_budget: usize,
     pub total_jobs: usize,
     pub total_video_jobs: usize,
     pub next_offset: Option<usize>,
@@ -547,7 +550,9 @@ pub(super) fn discovery(
             }
             rows.push(Query {
                 beat: n.id,
+                min_comparisons: super::comparison_floor(n, brief.mode),
                 start_ms: decision.start_ms,
+                end_ms: decision.end_ms,
                 chapter: n.section_number,
                 chapter_index: decision.chapter_index,
                 kind,
@@ -562,11 +567,10 @@ pub(super) fn discovery(
             if c.is_none_or(|v| !super::authored_visual_plan(n, v)) {
                 constrained_beats.insert(n.id);
             }
-            if n.pinned_atom_id.is_none()
-                && !brief
-                    .feedback
-                    .iter()
-                    .any(|f| f.beat == n.id && f.decision == Decision::Lock)
+            if (n.pinned_atom_id.is_none()
+                || (!brief.user_lock(n) && decision.issues.iter().any(|issue|
+                    issue.contains("video_search") || issue.contains("video_comparison")
+                    || issue.contains("beat_search_receipt"))))
                 && c.is_none_or(|v| v.graphic.is_none())
                 && !n.channel.eq_ignore_ascii_case("gfx")
                 && n.required_source_id.is_none()
@@ -696,7 +700,16 @@ pub(super) fn discovery(
         .collect();
     let mut out = vec![];
     let mut cursor = 0;
-    while out.len() < brief.max_queries {
+    // Mode defaults scale with the whole film. Preserve a smaller explicit cap,
+    // including zero, and page at the metadata worker's input limit.
+    let minutes = decisions.last().map_or(1, |d| d.end_ms.div_ceil(60_000).max(1) as usize);
+    let query_budget = if brief.max_queries == brief.mode.policy().max_web_queries {
+        brief.max_queries.saturating_mul(minutes)
+    } else {
+        brief.max_queries
+    };
+    let max_queries = query_budget.min(4096);
+    while out.len() < max_queries {
         let Some(mut rows) = pending.pop_front() else {
             break;
         };
@@ -714,7 +727,8 @@ pub(super) fn discovery(
     let next_offset = (end < total_jobs && end > offset).then_some(end);
     let window = SearchWindow {
         offset,
-        max_queries: brief.max_queries,
+        max_queries,
+        query_budget,
         total_jobs,
         total_video_jobs,
         next_offset,

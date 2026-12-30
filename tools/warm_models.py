@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from urllib.request import urlopen
 from pathlib import Path
 
 MODELS = (
@@ -22,7 +25,33 @@ MODELS = (
     ("sam2", "facebook/sam2.1-hiera-tiny", "tracking", "model-card"),
     ("depth_anything", "depth-anything/Depth-Anything-V2-Small-hf", "depth", "model-card"),
     ("faster_whisper_small", "small", "speech", "faster-whisper-model-license"),
+    ("kokoro", "thewh1teagle/kokoro-onnx/model-files-v1.0", "narration_en", "Apache-2.0"),
 )
+
+
+def install_narrator(cache: Path) -> None:
+    url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+    cache.mkdir(parents=True, exist_ok=True)
+    for name, length, expected in (
+        ("kokoro-v1.0.onnx", 325532387, "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"),
+        ("voices-v1.0.bin", 28214398, "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"),
+    ):
+        path = cache / name
+        with tempfile.TemporaryDirectory(dir=cache) as temp:
+            new = Path(temp) / name
+            src = path
+            if not path.exists():
+                src = new
+                with urlopen(url + name, timeout=60) as response, new.open("xb") as dest:
+                    while chunk := response.read(1 << 20):
+                        if dest.tell() + len(chunk) > length:
+                            raise ValueError(f"Unexpected size for {name}")
+                        dest.write(chunk)
+            with src.open("rb") as f:
+                if src.stat().st_size != length or hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                    raise ValueError(f"Check the original model file: {name}")
+            if src == new:
+                os.link(new, path)
 
 
 def _run_nvidia_smi() -> dict:
@@ -60,6 +89,9 @@ def _runtime() -> dict:
 
 
 def _load_model(name: str, model_id: str, runtime: dict) -> None:
+    if name == "kokoro":
+        install_narrator(Path(os.environ["HF_HOME"]) / "kokoro")
+        return
     if name == "faster_whisper_small":
         from faster_whisper import WhisperModel
         device = "cuda" if runtime.get("cuda_available") else "cpu"
@@ -109,7 +141,7 @@ def warm(root: Path, cache: Path, out: Path, dry_run: bool = False) -> dict:
         else:
             try:
                 _load_model(name, model_id, runtime)
-                row["status"] = "ready" if runtime.get("cuda_available") or capability == "speech" else "ready_cpu"
+                row["status"] = "ready" if name != "kokoro" and runtime.get("cuda_available") else "ready_cpu"
             except Exception as exc:  # a failed optional model must not erase the other results
                 row["status"] = "fallback_cpu" if runtime.get("cuda_available") and capability in {"vision", "objects", "tracking", "depth"} else "unavailable"
                 row["error"] = f"{type(exc).__name__}: {exc}"[:500]

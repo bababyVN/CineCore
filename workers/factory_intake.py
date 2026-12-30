@@ -74,13 +74,17 @@ def _mode(mode: str) -> dict:
         raise ValueError("mode must be low, medium or high")
     return {"name": mode, "quality_loop_passes": {"low": 1, "medium": 3, "high": 6}[mode],
             "visual_review": {"low": "proxy", "medium": "workprint", "high": "1080p"}[mode],
-            "agent_review": mode != "low"}
+            "agent_review": True}
 
 
 def _stages(source_candidate: bool) -> list[dict]:
     stages = [
         {"id": "brief", "worker": "studio-start", "gate": "intent and rights recorded"},
-        {"id": "picture", "worker": "studio-plan", "gate": "every beat has observed or approved picture"},
+        {"id": "research", "worker": "studio-discover → studio-acquire",
+         "gate": "Preserve beat and timing. With permission, sweep approved public terms across all minutes. Read video.retry. Repair weak beats with new terms, a new source or a deeper page. Bind every acquired public file to its timed discovery receipt."},
+        {"id": "inspect", "worker": "studio-find → inspect-clip",
+         "gate": "Describe the visible change with before, after and avoid. Compare 3 witnessed sources, 5 for High hooks and heroes. Resolve missing_beats and retry before selecting. Check exact motion and sound."},
+        {"id": "picture", "worker": "studio-plan", "gate": "observe each action, carry its scene_key across chapters and reuploads, find a fresh action or reaction for every gap"},
         {"id": "voice", "worker": "align-voice → audio-review-packet", "gate": "word clock, identity, intelligibility and authored pauses"},
         {"id": "text_gfx", "worker": "creative-layers → gfx", "gate": "text optional; if present, editorial reason, overlay-first voice clock, word events, safe area, contrast and intentional motion"},
     ]
@@ -90,7 +94,7 @@ def _stages(source_candidate: bool) -> list[dict]:
         {"id": "sound", "worker": "sound-editorial", "route": "production_mix",
          "gate": "choose layers for the story, reserve character lines and intentional rests"},
         {"id": "repair", "worker": "quality-loop", "gate": "one render, bounded repair for measured faults only"},
-        {"id": "listen", "worker": "studio-reel → audio-review-packet", "gate": "watch and listen to the encoded cut before artistic scoring"},
+        {"id": "listen", "worker": "studio-reel → audio-review-packet", "gate": "watch and listen to every minute and join of the encoded cut. Record minute_reviews against the current cut before artistic scoring"},
         {"id": "final", "worker": "studio-check → studio-export", "gate": "no REVIEW/BLOCK, rights and clock pass"},
     ]
     return stages
@@ -129,7 +133,7 @@ def _creative_seed(text: str | None, kind: str) -> dict:
 
 
 def intake(*, input_path: Path | None = None, idea: str | None = None,
-           mode: str = "medium", title: str | None = None) -> dict:
+           mode: str = "high", title: str | None = None) -> dict:
     if (input_path is None) == (idea is None) or idea is not None and not idea.strip():
         raise ValueError("supply exactly one of input_path or idea")
     resources = _mode(mode)
@@ -182,7 +186,7 @@ def intake(*, input_path: Path | None = None, idea: str | None = None,
         "audio": {"recommended_path": route, "source_audio_candidate": has_source_audio,
                   "approval_required": bool(has_source_audio), "note": sound_note},
         "stages": _stages(has_source_audio),
-        "gates": ["provenance and rights", "picture evidence", "voice performance", "text safe area and contrast", "audio audition", "speech headroom", "final human/agent review"],
+        "gates": ["provenance and rights", "picture evidence", "no repeated scene across the full cut", "voice performance", "text safe area and contrast", "audio audition", "speech headroom", "final human/agent review"],
         "status": "REVIEW" if pending or truncated else "READY_FOR_BRIEF" if kind == "idea" else "READY_FOR_PLAN",
         "unreadable_media": pending,
         "truncated_media": truncated,
@@ -196,7 +200,7 @@ def main() -> int:
     group.add_argument("--input", type=Path)
     group.add_argument("--idea")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--mode", choices=("low", "medium", "high"), default="medium")
+    ap.add_argument("--mode", choices=("low", "medium", "high"), default="high")
     ap.add_argument("--title")
     args = ap.parse_args()
     if args.out.suffix.lower() != ".json":

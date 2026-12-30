@@ -175,6 +175,8 @@ def test_mcp_instructions_carry_voice_text_and_transition_contract():
     assert "adversarial-editor" in text
     assert "human_or_multimodal_review_required" in text
     assert "picture_lock" in text
+    assert "scene_key" in text and "across chapters" in text
+    assert "source_reuse_policy.enabled=true" not in text
 
 
 def test_mcp_exposes_creative_layers_and_forwards_contract():

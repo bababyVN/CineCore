@@ -8,18 +8,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn unregistered_video_files(root: &Path, _brief: &StudioBrief) -> Vec<String> {
+fn unregistered_video_files(root: &Path, brief: &StudioBrief) -> Vec<String> {
     const VIDEO_EXTENSIONS: &[&str] = &[
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "ogv", "mpg", "mpeg",
     ];
-    fn collect(dir: &Path, root: &Path, out: &mut Vec<String>, extensions: &[&str]) {
+    fn collect(dir: &Path, root: &Path, out: &mut Vec<String>, registered: &BTreeSet<PathBuf>) {
+        if dir.is_symlink() || !dir.canonicalize().is_ok_and(|p| p == dir) {
+            return;
+        }
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            if path.is_symlink() {
+                continue;
+            }
             if path.is_dir() {
-                collect(&path, root, out, extensions);
+                collect(&path, root, out, registered);
                 continue;
             }
             if !path.is_file() {
@@ -35,17 +41,17 @@ fn unregistered_video_files(root: &Path, _brief: &StudioBrief) -> Vec<String> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            let is_video = extensions.iter().any(|e| extension == *e)
-                || extensions
+            let is_video = VIDEO_EXTENSIONS.iter().any(|e| extension == *e)
+                || VIDEO_EXTENSIONS
                     .iter()
                     .any(|e| name.ends_with(&format!(".{e}.partial")))
-                || extensions
+                || VIDEO_EXTENSIONS
                     .iter()
                     .any(|e| name.ends_with(&format!(".{e}.part")))
-                || extensions
+                || VIDEO_EXTENSIONS
                     .iter()
                     .any(|e| name.ends_with(&format!(".{e}.tmp")));
-            if is_video {
+            if is_video && !registered.contains(&path) {
                 let relative = path
                     .strip_prefix(root)
                     .unwrap_or(&path)
@@ -55,9 +61,19 @@ fn unregistered_video_files(root: &Path, _brief: &StudioBrief) -> Vec<String> {
             }
         }
     }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
     let media = root.join("media");
+    let registered = brief.sources.values().filter(|s| !s.sha256.is_empty())
+        .map(|s| {
+            let path = Path::new(&s.uri);
+            #[cfg(windows)]
+            if path.is_absolute() && !s.uri.starts_with(r"\\?\") {
+                return PathBuf::from(format!(r"\\?\{}", s.uri.replace('/', "\\")));
+            }
+            root.join(path)
+        }).collect();
     let mut files = Vec::new();
-    collect(&media, root, &mut files, VIDEO_EXTENSIONS);
+    collect(&media, &root, &mut files, &registered);
     files.sort();
     files
 }
@@ -105,6 +121,31 @@ pub struct Project {
     pub style: CartridgeSpec,
 }
 
+#[derive(serde::Deserialize)]
+struct Receipt {
+    schema: u8,
+    sources: Vec<Acquired>,
+}
+
+#[derive(serde::Deserialize)]
+struct Acquired {
+    id: String,
+    origin: String,
+    sha256: String,
+    candidate_id: Option<String>,
+    beats: Vec<usize>,
+    #[serde(default)]
+    search: Vec<Lookup>,
+}
+
+#[derive(serde::Deserialize)]
+struct Lookup {
+    beat: usize,
+    start_ms: u64,
+    end_ms: u64,
+    query_sha256: String,
+}
+
 impl Project {
     pub fn open(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
@@ -125,6 +166,8 @@ impl Project {
         };
         // Only read the explicitly attached batch JSON. Keep the existing
         // project vault untouched and leave all source bytes to Release.
+        let mut queries: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        let mut hits = Vec::new();
         for folder in &brief.footage_batches {
             let relative = Path::new(folder);
             ensure!(
@@ -148,6 +191,29 @@ impl Project {
             };
             let bindings: BTreeMap<String, Source> = read(&file("bindings.json")?)?;
             let batch = VaultStore::load(&file("vault.json")?)?;
+            if root.join(relative).join("receipt.json").exists() {
+                let receipt: Receipt = read(&file("receipt.json")?)?;
+                ensure!(receipt.schema == 1, "Unsupported receipt in {folder}");
+                for row in receipt.sources {
+                    let source = bindings.get(&row.id).context("Unbound acquisition receipt")?;
+                    ensure!(source.sha256 == row.sha256 && source.origin == row.origin,
+                        "Acquisition receipt does not match {} in {folder}", row.id);
+                    if !source.online() {
+                        continue;
+                    }
+                    let key = format!("{:x}", Sha256::digest(format!("video\n{}", row.origin)));
+                    ensure!(row.candidate_id.as_deref() == Some(&key[..24]),
+                        "Discovery origin changed in {folder}");
+                    for hit in row.search {
+                        ensure!(row.beats.contains(&hit.beat) && hit.start_ms < hit.end_ms
+                            && hit.end_ms <= 14_400_000 && hit.query_sha256.len() == 64
+                            && hit.query_sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                            "Invalid lookup for {} in {folder}", row.id);
+                        queries.entry(hit.query_sha256.clone()).or_default().insert(hit.beat);
+                        hits.push((row.id.clone(), hit));
+                    }
+                }
+            }
             ensure!(
                 !batch.atoms.is_empty(),
                 "No registered videos in {folder}. Inspect receipt.json"
@@ -176,6 +242,10 @@ impl Project {
             }
             vault.atoms.extend(batch.atoms);
             vault.video_digests.extend(batch.video_digests);
+        }
+        for (id, hit) in hits {
+            let unique = queries[&hit.query_sha256].len() == 1;
+            *brief.sources.get_mut(&id).unwrap().searches.entry(hit.beat).or_default() |= unique;
         }
         let style = if root.join("style.toml").exists() {
             CartridgeSpec::load(&root.join("style.toml"))?
@@ -304,7 +374,7 @@ impl Project {
                 .iter()
                 .filter(|d| d.status != Status::Pass)
                 .map(|d| {
-                    json!({"beat":d.beat,"chapter_index":d.chapter_index,"chapter":d.chapter,
+                    json!({"beat":d.beat,"minute":d.start_ms/60000+1,"chapter_index":d.chapter_index,"chapter":d.chapter,
                 "status":d.status,"issues":d.issues,"review":d.review,
                 "video_query_planned":video_jobs.contains(&d.beat),
                 "search_constrained":report.search_window.constrained_beats.contains(&d.beat),
@@ -414,7 +484,11 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
     let candidate_target = ((finished_minutes * 500.0).ceil() as usize).max(500);
     let budget = json!({
         "schema":1, "revision":report.revision, "mode":report.mode,
-        "max_query_jobs":window.max_queries, "mode_ceiling":report.mode_policy.max_web_queries,
+        "max_query_jobs":window.max_queries, "query_budget":window.query_budget,
+        "mode_queries_per_minute":report.mode_policy.max_web_queries,
+        "initial_web_requests_per_active_minute":24,
+        "default_web_requests_per_active_minute":100,
+        "max_web_requests_per_call":5000,
         "query_offset":window.offset, "next_query_offset":window.next_offset,
         "total_jobs":window.total_jobs, "total_query_jobs":window.total_jobs, "total_video_jobs":window.total_video_jobs,
         "planned_jobs":report.discovery.len(), "planned_video_queries":planned,
@@ -430,7 +504,7 @@ fn research_handoff(report: &StudioReport) -> (Value, Value) {
         "discovery_pool_urls":0,
         "research_passes":report.mode_policy.research_passes,
         "metadata_requests_executed":0, "clips_acquired_by_planner":0,
-        "next":"Review terms locally. Use studio-discover --sweep for the reviewed list, inspect its pending work and resume as needed. Use studio-plan --query-offset only for the next page of this same revision."
+        "next":"Review terms locally and preserve timing. Use studio-discover --sweep on approved terms. Check minutes_needing_search, then resume pending work, use other sources or change weak terms. Use studio-plan --query-offset only for another page of this revision."
     });
     (map, budget)
 }

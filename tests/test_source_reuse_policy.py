@@ -104,3 +104,51 @@ def test_public_source_needs_observed_duration_to_enforce_coverage():
     assets = {"a.mp4": {"origin": "https://www.youtube.com/watch?v=aaaaaaaaaaa"}}
     with pytest.raises(ValueError, match="observed source duration"):
         validate_plan(plan([{"at": 0, "asset": "a.mp4", "in_us": 0}], assets=assets, frames=20))
+
+
+@pytest.mark.parametrize("url", ["https://youtu.be/aaaaaaaaaaa?t=19",
+                                 "https://m.youtube.com/shorts/aaaaaaaaaaa",
+                                 "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa"])
+def test_no_switch_needed_and_source_url_cannot_be_hidden_by_a_rename(url):
+    data = plan([{"at": 0, "asset": "a.mp4"}, {"at": 20, "asset": "b.mp4", "in_us": 10_000_000}], frames=40)
+    data["assets"]["b.mp4"].update(origin="renamed", source="Credit (" + url + ")")
+    del data["source_reuse_policy"]
+    with pytest.raises(ValueError, match="adjacent"):
+        validate_plan(data)
+    data["source_reuse_policy"] = {"enabled": False}
+    with pytest.raises(ValueError, match="adjacent"):
+        validate_plan(data)
+
+
+def test_reupload_offset_flashback_and_trim_limit_are_distinct():
+    data = plan([{"at": 0, "asset": "a.mp4", "until_us": 6_000_000},
+                 {"at": 20, "asset": "c.mp4"},
+                 {"at": 40, "asset": "b.mp4", "in_us": 2_000_000}], frames=60)
+    data["assets"]["c.mp4"] = {"source": "local response"}
+    data["assets"]["a.mp4"].update(reuse_origin="master", source_origin_ms=9000)
+    data["assets"]["b.mp4"].update(reuse_origin="master", source_origin_us=1_000_000)
+    assert validate_plan(data)["average_seconds"] == 2
+    data["assets"]["b.mp4"]["source_origin_us"] = 5_000_000
+    with pytest.raises(ValueError, match="contiguous/overlapping"):
+        validate_plan(data)
+
+
+def test_same_local_bytes_or_either_action_alias_cannot_repeat_in_minute_twenty():
+    data = plan([{"at": 40*i, "asset": str(i), "scene_key": f"action {i}"}
+                 for i in range(300)], {str(i): {"sha256": f"{i:064x}"} for i in range(300)}, frames=12000)
+    data["cuts"][0]["scene_id"] = "  Waiter  turns "
+    assert validate_plan(data)["picture_cuts"] == 300
+    data["cuts"][-1]["scene_key"] = "waITER turns"
+    with pytest.raises(ValueError, match="scene is reused at cuts 0 and 299"):
+        validate_plan(data)
+    del data["cuts"][-1]["scene_key"]
+    assert validate_plan(data)["cuts_without_scene_key"] == [299]
+    data["assets"]["299"]["sha256"] = data["assets"]["0"]["sha256"]
+    with pytest.raises(ValueError, match="contiguous/overlapping"):
+        validate_plan(data)
+
+
+@pytest.mark.parametrize("key,value", [("scene_id", " "), ("scene_key", 3), ("scene_id", None)])
+def test_invalid_action_keys_are_not_silently_ignored(key, value):
+    with pytest.raises(ValueError, match=key):
+        validate_plan(plan([{"at": 0, "asset": "a.mp4", key: value}], frames=20))

@@ -299,7 +299,8 @@ def test_failed_search_is_not_coverage_and_generated_words_are_not_evidence():
             research.discover([{**jobs[0], **bad}], online=True, fetch=offline)
 
 
-def test_one_paused_provider_cannot_starve_alternating_minutes():
+@pytest.mark.parametrize("cap, expected, status", [(None, 480, "RESPONDED"), (24, 24, "PARTIAL")])
+def test_one_paused_provider_cannot_starve_alternating_minutes(cap, expected, status):
     jobs = [{"kind": "video", "beat": i, "start_ms": i * 15000, "text": f"steamer arrives {i}"}
             for i in range(80)]
     def fetch(host, route, params):
@@ -308,10 +309,161 @@ def test_one_paused_provider_cannot_starve_alternating_minutes():
         return {"response": {"docs": []}}
 
     result = research.discover(jobs, online=True, sweep=True, duration_minutes=20,
-                               fetch=fetch, pause=lambda _: None)
-    assert result["requests"] == 24 and len(result["provider_errors"]) == 1
-    assert result["successful_requests"] == 23
+                               max_requests=cap, fetch=fetch, pause=lambda _: None)
+    assert result["requests"] == expected and len(result["provider_errors"]) == 1
+    assert result["successful_requests"] == expected - 1
     assert result["video"]["minutes_with_response"] == 20
     assert result["video"]["minutes_with_candidates"] == result["auto_approved"] == 0
     assert result["pending_requests"] + result["successful_requests"] == result["planned_provider_queries"]
-    assert result["video"]["web_status"] == "PARTIAL"
+    assert result["video"]["web_status"] == status
+    assert result["video"]["minutes_needing_search"] == list(range(1, 21))
+
+
+def test_minute_budget_scales_and_empty_or_recycled_results_cannot_hide():
+    jobs = [dict(kind="video", beat=i, start_ms=i * 4000, end_ms=(i+1) * 4000,
+                 text=f"Harbor worker boards ship {i}", entities=["Harbor"]) for i in range(300)]
+
+    def search(page, repeat=False, **kw):
+        def fetch(host, route, params):
+            q = params.get("q") or params["gsrsearch"]
+            prefix = "same" if repeat else str(abs(hash(q)))
+            docs = [dict(title=q, identifier=f"{prefix}-{i}") for i in range(4)]
+            return {"response": {"docs": docs}, "query": {"pages": [
+                dict(title=q, fullurl="https://example.org/" + doc["identifier"],
+                     imageinfo=[{"mediatype": "VIDEO"}]) for doc in docs]}}
+        return research.discover(page, online=True, sweep=True, fetch=fetch, pause=lambda _: None, **kw)
+
+    short = search(jobs[:15])
+    long = search(jobs)
+    assert long["initial_request_budget"] == 20 * short["initial_request_budget"] == 480
+    assert long["requests"] == 20 * short["requests"] == 2000
+    assert long["video"]["discovery_pool_urls"] == 20 * short["video"]["discovery_pool_urls"] == 8000
+    assert len(long["video_queue"]) == 20 * len(short["video_queue"]) == 2400
+    assert all(m["request_budget"] == m["requests"] == m["successful_requests"] == 100
+               and m["with_candidates"] == 15 for m in long["video"]["minutes_on_page"])
+    assert long["video"]["research_status"] == "REVISE_OR_RESUME"
+    assert long["video"]["minutes_ready_for_inspection"] == list(range(1, 21))
+    assert search(jobs[:120] + jobs[135:])["video"]["minutes_without_jobs"] == [9]
+    assert search(jobs, repeat=True)["video"]["minutes_needing_search"] == list(range(1, 21))
+    aliases = [dict(j, text=jobs[0]["text"]) for j in jobs]
+    reused = search(aliases)
+    assert reused["requests"] == 2 and not reused["video"]["minutes_ready_for_inspection"]
+    wrong = search([dict(jobs[0], entities=["Anne Hathaway"])], candidate_target=1)
+    assert not wrong["video_queue"] and not wrong["video"]["candidate_target_met"]
+    assert wrong["video"]["discovery_pool_urls"] == 0
+    resumed = search(jobs, max_requests=0, resume=long)
+    assert sum(m["reused_requests"] for m in resumed["video"]["minutes_on_page"]) == 2000
+    assert resumed["requests"] == 0 and resumed["video"]["minutes_needing_search"] == []
+    for change in (dict(end_ms=True), dict(end_ms=0), dict(end_ms=14_400_001)):
+        with pytest.raises(ValueError):
+            search([dict(jobs[0], **change)])
+
+
+def test_public_film_metadata_is_flat_isolated_and_only_a_lead():
+    jobs = [dict(kind="video", beat=4, start_ms=1000, text="Harbor interview")]
+    output = b'{"id":"abc_123-XYZ","title":"Harbor interview"}\n{"id":"../../wrong","title":"Harbor interview"}'
+    with mock.patch.object(research.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=output)) as call:
+        result = research.discover(jobs, online=True, sweep=True, max_requests=1)
+        argv = call.call_args.args[0]
+        assert {"-I", "--ignore-config", "--no-plugin-dirs", "--no-cookies", "--no-cookies-from-browser",
+                "--flat-playlist", "--skip-download"} <= set(argv)
+        assert argv[-2:] == ["--", "ytsearch16:Harbor interview"]
+        assert call.call_count == 1
+    hit, = result["video_queue"]
+    assert hit["origin"] == research.public_url("https://youtu.be/abc_123-XYZ?si=t")
+    assert hit["acquisition"] == "reviewed_local_file" and hit["rights"]["status"] == "unknown"
+    assert result["video"]["materialized"] == 0 and result["video"]["minutes_needing_search"] == [1]
+    with pytest.raises(ValueError, match="online"):
+        research.discover(jobs, youtube=True, catalog="local")
+    assert "youtube" not in research.search_providers("music", "trailer", True)
+
+
+def test_refill_only_thin_minutes_and_honor_ceilings():
+    jobs = [dict(kind="video", beat=i, text=f"harbor {i}", start_ms=i * 60_000) for i in range(3)]
+    def fetch(host, route, params):
+        q = params.get("q") or params["gsrsearch"]
+        n = 6 if q.startswith(("harbor 2", "(harbor 2")) else 16
+        rows = [dict(title=q, identifier=f"{abs(hash(q))}-{i}") for i in range(n)]
+        return {"response": {"docs": rows}, "query": {"pages": [
+            dict(title=q, fullurl="https://example.org/" + r["identifier"],
+                 imageinfo=[{"mediatype": "VIDEO"}]) for r in rows]}}
+    opts = dict(online=True, fetch=fetch, pause=lambda _: None)
+    first = research.discover(jobs, max_requests=72, **opts)
+    assert first["requests"] == 72 and not first["video"]["candidate_target_met"]
+    auto = research.discover(jobs, **opts)
+    assert auto["video"]["candidate_target_met"]
+    assert [m["requests"] for m in auto["video"]["minutes_on_page"]] == [32, 32, 84]
+    assert auto["requests"] == 148 < auto["request_limit"]
+    assert auto["skipped_satisfied_requests"] + auto["successful_requests"] == auto["planned_provider_queries"]
+    assert auto["auto_approved"] == 0
+
+
+def test_action_missing_from_title_survives_for_inspection_only():
+    job = dict(beat=3, kind="video", text="winter garden final trailer film", start_ms=0,
+               entities=["garden"], action_terms=["wiping glass"], exclude_terms=["reaction"])
+    def fetch(host, route, params):
+        assert "wiping" not in params["q"] and "reaction" not in params["q"]
+        return {"entries": [dict(id=f"abcdefghij{i}", title=t) for i, t in enumerate(
+            ("Winter Garden | Final Trailer", "Winter Garden trailer reaction", "Unrelated film"))]}
+    data = research.discover([job], online=True, max_requests=1, fetch=fetch)
+    assert not data["video_queue"] and data["video"]["discovery_pool_urls"] == 0
+    assert data["video"]["beats_to_search_inside"] == [3]
+    assert data["video"]["minutes_needing_search"] == [1]
+    hit, = data["inspect_only_queue"]
+    assert hit["origin"].endswith("abcdefghij0") and hit["rights"]["status"] == "unknown"
+
+
+def test_recovery_skips_completed_requests_and_prioritizes_missing_action(tmp_path):
+    jobs = [dict(kind="video", beat=i, text=f"harbor dock {i}", start_ms=i * 60_000) for i in range(3)]
+    calls = []
+    def fetch(host, route, params):
+        q = params.get("q") or params["gsrsearch"]
+        calls.append(q)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return {"response": {"docs": []}, "query": {"pages": [
+            dict(title=q, fullurl="https://example.org/ship", imageinfo=[{"mediatype": "VIDEO"}])]}}
+    from contextlib import closing
+    import sqlite3
+    with closing(sqlite3.connect(tmp_path / "pending.sqlite")) as db:
+        opts = dict(online=True, fetch=fetch, pause=lambda _: None, max_requests=3, checkpoint=db)
+        with pytest.raises(KeyboardInterrupt):
+            research.discover(jobs, **opts)
+        page = research.discover(jobs, **opts)
+        assert page["requests"] == 1 and page["recovered_requests"] == 2
+    research.discover(jobs, online=True, fetch=fetch, max_requests=1, resume=page)
+    assert "harbor dock 1" in calls[-1]
+
+
+def test_ordered_visual_cues_paging_and_repeated_suggestions():
+    import numpy as np
+    from workers import studio_find as finder
+    # Both middle frames look alike. Only the second has the correct sequence.
+    scores = np.array([[0, 1, 0, 0, 0, 1, 0], [0, 0, 1, 0, 1, 0, 0], [1, 0, 0, 0, 0, 0, 1]], dtype=float)
+    assert finder.sequence_score(scores, (0, None, 1, 2), 1, 1).argmax() == 5
+    assert finder.sequence_score(scores, (0, None, 2, 1), 1, 1).argmax() == 1
+    hits = [dict(source=i, seconds=1, score=.9-i/100) for i in range(12)]
+    first = finder.choices(hits, 100, 6)[:5]
+    second = finder.choices(hits, 100, 11)[5:10]
+    assert [h["source"] for h in first+second] == list(range(10))
+    assert second[0]["weak"]
+    rows = {1:first, 2:second, 3:[dict(source=0, seconds=2.5)], 4:[]}
+    assert finder.flag_shared_moments(rows) == [1, 3]
+    assert rows[1][0]["shares_moment_with"] == 3
+
+
+def test_revise_only_unresolved_actions_and_recheck_cached_hits():
+    job = dict(beat=2, kind="video", text="Cinema audience film", entities=["cinema"], start_ms=0)
+    calls = []
+    def fetch(host, route, params):
+        calls.append(params["q"])
+        return {"entries": [dict(id="abcdefghij1", title="Cinema audience 𝐏𝐋𝐀𝐘𝐋𝐈𝐒𝐓")]}
+    first = research.discover([job], online=True, fetch=fetch, max_requests=1)
+    assert first["video_queue"]
+    revised = [dict(job, text="Theater audience film"), dict(job, exclude_terms=["playlist"])]
+    again = research.discover(revised, online=True, resume=first, fetch=fetch, max_requests=1)
+    assert calls == ["Cinema audience film", "Theater audience film"]
+    assert again["reused_requests"] == 1 and again["requests"] == 1
+    assert not again["results"][1]["candidates"]
+    with pytest.raises(ValueError, match="matching"):
+        research.discover(revised, online=True, resume=first, language="en", max_requests=0)

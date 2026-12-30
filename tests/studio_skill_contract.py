@@ -113,18 +113,21 @@ def run(exe):
         chapters = read(folder / "chapter-plan.json")["chapters"]
         assert [c["chapter_index"] for c in chapters] == list(range(1, 7))
         assert [c["start_ms"] for c in chapters] == list(range(0, 1_800_000, 300_000))
-        assert all(c["video_query_count"] == 16 and c["distinct_selected_video_origins"] == 0
+        assert all(c["video_query_count"] == 60 and c["distinct_selected_video_origins"] == 0
                    for c in chapters)
         budget = read(folder / "source-budget.json")
-        assert budget["max_query_jobs"] == 96 and budget["planned_video_queries"] == 96
-        assert budget["next_query_offset"] == 96
+        assert first["mode"] == intake["mode"] == "high"
+        assert budget["query_budget"] == 256 * 30 and budget["max_query_jobs"] == 4096
+        assert budget["planned_video_queries"] == 360
+        assert budget["next_query_offset"] is None
         assert {r["chapter_index"] for r in read(folder / "video-queries.json")[:6]} == set(range(1, 7))
         assert {q["start_ms"] // 60_000 for q in read(folder / "video-queries.json")[:30]} == set(range(30))
         second = cli("studio-plan", *args, "--query-offset", 96)
         assert second["revision"] == first["revision"]
         other_folder = Path(second["folder"])
         assert read(folder / "solved.json") == read(other_folder / "solved.json")
-        jobs = read(folder / "research.json") + read(other_folder / "research.json")
+        jobs = read(folder / "research.json")
+        assert jobs[96:] == read(other_folder / "research.json")
         assert len({q["beat"] for q in jobs[:180] if q["kind"] == "video"}) == 180
         resumed = cli("studio-start", *args)
         assert resumed["revision"] == first["revision"] and resumed["folder"] != first["folder"]
@@ -138,7 +141,7 @@ def run(exe):
         assert cli("studio-index", "--catalog", catalog, "--input", rows)["added"] == 1
         sweep = cli("studio-discover", "--sweep", "--catalog", catalog,
                     "--plan", folder / "video-queries.json", "--out", output)
-        assert sweep["jobs"] == 96 and sweep["requests"] == 0 and sweep["batches"] == 3
+        assert sweep["jobs"] == 360 and sweep["requests"] == 0 and sweep["batches"] == 12
         assert sweep["video"]["chapters_count"] == 6
         assert sweep["video"]["web_status"] == "LOCAL_ONLY"
         assert len(read(output)["video_queue"]) == 1 and sweep["video"]["materialized"] == 0
@@ -184,7 +187,7 @@ def run(exe):
             assert values[3]["structuredContent"]["project"]["stage"] == "resume"
             assert values[4]["structuredContent"]["revision"] == first["revision"]
             assert values[5]["isError"] and "outside" in values[5]["content"][0]["text"]
-            assert values[6].get("structuredContent", {}).get("jobs") == 96, values[6]
+            assert values[6].get("structuredContent", {}).get("jobs") == sweep["jobs"], values[6]
             assert values[7]["isError"] == (profile == "plan")
             if profile == "studio":
                 assert values[9]["structuredContent"]["status"] == "READY_FOR_PLAN", values[9]
@@ -201,7 +204,7 @@ def run(exe):
         assert (root / "SKILL.md").read_text(encoding="utf-8") == "user edit"
         print(json.dumps({"standalone": True, "minutes": 30, "beats": 180, "chapters": len(chapters),
                           "first_page_by_chapter": [c["video_query_count"] for c in chapters],
-                          "pages_to_first_query_per_beat": 2, "catalog_jobs":sweep["jobs"],
+                          "pages_to_first_query_per_beat": 1, "catalog_jobs":sweep["jobs"],
                           "leads":sweep["video"]["unique_candidates"], "network":0,
                           "selected_video_ms": 0, "gate":first["status"], "mcp_tools": counts}))
 

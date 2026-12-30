@@ -34,7 +34,7 @@ crawler = [
     "yt-dlp>=2025.1.15",
     "pytesseract>=0.3.13",
 ]
-audio-pro = ["librosa>=0.10.2", "soundfile>=0.12"]
+audio-pro = ["librosa>=0.10.2", "soundfile>=0.12", "kokoro-onnx==0.6.1"]
 scale = ["duckdb>=1.1", "lancedb>=0.14"]
 stems = ["demucs>=4.0"]
 review = ["mcp>=1.10,<3", "ollama>=0.6,<1"]

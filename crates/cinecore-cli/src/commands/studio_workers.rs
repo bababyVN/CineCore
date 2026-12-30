@@ -12,6 +12,8 @@ use std::process::Stdio;
 const RESEARCH: &str = include_str!("../../../../workers/studio_research.py");
 const EXTRACTOR: &str = include_str!("../../../../workers/media_extractor.py");
 const ACQUIRE: &str = include_str!("../../../../workers/studio_acquire.py");
+const FIND: &str = include_str!("../../../../workers/studio_find.py");
+const VOICE: &str = include_str!("../../../../workers/studio_voice.py");
 const ROUTING: &str = include_str!("../../../../workers/adaptive_routing.py");
 const REEL: &str = include_str!("../../../../workers/studio_reel.py");
 const SOURCE_REUSE_POLICY: &str = include_str!("../../../../workers/source_reuse_policy.py");
@@ -64,7 +66,7 @@ fn finish(cmd: &mut Command, source: &'static str, with_imports: bool) -> Result
             // its own unit after loading its two packaged dependencies.
             writeln!(
                 input,
-                "exec(compile({}, 'studio_acquire', 'exec'))",
+                "exec(compile({}, 'studio_worker', 'exec'))",
                 serde_json::to_string(source)?
             )?;
         } else {
@@ -114,14 +116,17 @@ pub(super) fn doctor() -> Result<()> {
     // Use the same isolated environment as the packaged workers. PATH alone
     // can point at a Windows Store alias or a different Python installation.
     let runtime = Command::new(&py)
-        .args(["-I", "-B", "-X", "utf8", "-c", r#"import sys,json
+        .args(["-I", "-B", "-X", "utf8", "-c", r#"import sys,json,importlib.util
 ok = sys.version_info >= (3, 11)
 try:
     import cv2,numpy
     vision = True
 except (ImportError, OSError):
     vision = False
-print(json.dumps(dict(executable=sys.executable,version=sys.version.split()[0],supported=ok,vision=vision)))"#])
+print(json.dumps(dict(executable=sys.executable,version=sys.version.split()[0],supported=ok,vision=vision,
+    yt_dlp=importlib.util.find_spec("yt_dlp") is not None,
+    kokoro=importlib.util.find_spec("kokoro_onnx") is not None,
+    frame_search=all(importlib.util.find_spec(name) is not None for name in ("torch", "transformers", "PIL")))))"#])
         .output().ok().filter(|p| p.status.success())
         .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p.stdout).ok())
         .unwrap_or_default();
@@ -135,6 +140,8 @@ print(json.dumps(dict(executable=sys.executable,version=sys.version.split()[0],s
     let components = [
         "studio_research.py",
         "studio_acquire.py",
+        "studio_find.py",
+        "studio_voice.py",
         "voice_omni.py",
         "model_policy.py",
         "voice_f5.py",
@@ -148,7 +155,7 @@ print(json.dumps(dict(executable=sys.executable,version=sys.version.split()[0],s
             w,
             matches!(
                 w,
-                "studio_acquire.py" | "studio_research.py" | "media_extractor.py"
+                "studio_acquire.py" | "studio_research.py" | "media_extractor.py" | "studio_find.py" | "studio_voice.py"
             ) || cinecore_ir::workers_dir().join(w).is_file(),
         )
     })
@@ -167,6 +174,8 @@ print(json.dumps(dict(executable=sys.executable,version=sys.version.split()[0],s
              "search":{"sweep":true,"resume":true,"online_by_default":false},
              "can_plan_without_python":true,"chapter_map":true,"minute_map":true},
         "python":py,"python_found":has_py,"workers":components,
+        "model_cache":std::env::var_os("HF_HOME").map(PathBuf::from),
+        "sfx_manifest":std::env::var_os("CINECORE_SFX_MANIFEST").map(PathBuf::from),
         "tools":tools,"studio_cloud_ai":false,"inference_checked":false,
         "note":"Local interpreter and package probe only. Network access, provider results, GPU, codecs, rights and media quality require separate checks."})
     );
@@ -190,6 +199,37 @@ pub(super) struct MediaIndex {
     out: PathBuf,
 }
 
+#[derive(clap::Args)]
+pub(super) struct Find {
+    /// Local video or authorized video directory.
+    #[arg(long)]
+    input: PathBuf,
+    /// Match authorized local copies against the acquisition receipt by file digest and beat.
+    #[arg(long)]
+    receipt: Option<PathBuf>,
+    /// JSON array with beat, kind=video and a visual description in text.
+    #[arg(long)]
+    plan: PathBuf,
+    #[arg(long)]
+    out_dir: PathBuf,
+    #[arg(long, default_value = "high", value_parser = ["low", "medium", "high"])]
+    mode: String,
+    /// Inspect another page of local matches without re-embedding the video.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=1000))]
+    candidate_offset: u32,
+}
+
+pub(super) fn find_frames(args: Find) -> Result<()> {
+    let mut cmd = worker();
+    cmd.arg("--input").arg(args.input).arg("--plan").arg(args.plan)
+        .arg("--out-dir").arg(args.out_dir).arg("--mode").arg(args.mode)
+        .arg("--candidate-offset").arg(args.candidate_offset.to_string());
+    if let Some(receipt) = args.receipt {
+        cmd.arg("--receipt").arg(receipt);
+    }
+    finish(&mut cmd, FIND, true)
+}
+
 /// Render a frame-accurate local workprint from an agent-authored reel plan.
 #[derive(clap::Args)]
 pub(super) struct Reel {
@@ -197,7 +237,7 @@ pub(super) struct Reel {
     plan: PathBuf,
     #[arg(long)]
     out_dir: PathBuf,
-    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    #[arg(long, default_value = "high", value_parser = ["low", "medium", "high"])]
     mode: String,
     #[arg(long)]
     cache: bool,
@@ -264,7 +304,7 @@ pub(super) struct FactoryIntake {
     idea: Option<String>,
     #[arg(long)]
     out: PathBuf,
-    #[arg(long, default_value = "medium", value_parser = ["low", "medium", "high"])]
+    #[arg(long, default_value = "high", value_parser = ["low", "medium", "high"])]
     mode: String,
     #[arg(long)]
     title: Option<String>,
@@ -279,6 +319,24 @@ pub(super) fn factory_intake(args: FactoryIntake) -> Result<()> {
     if let Some(idea) = args.idea { cmd.arg(format!("--idea={idea}")); }
     if let Some(title) = args.title { cmd.arg(format!("--title={title}")); }
     finish(&mut cmd, FACTORY_INTAKE, false)
+}
+
+#[derive(clap::Args)]
+pub(super) struct Voice {
+    /// One English thought per line in UTF-8 text. A blank line adds a pause.
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    out_dir: PathBuf,
+    #[arg(long, default_value = "am_fenrir")]
+    voice: String,
+    #[arg(long, default_value_t = 1.)]
+    speed: f32,
+}
+
+pub(super) fn voice(args: Voice) -> Result<()> {
+    finish(worker().arg("--input").arg(args.input).arg("--out-dir").arg(args.out_dir)
+        .arg(format!("--voice={}", args.voice)).arg("--speed").arg(args.speed.to_string()), VOICE, false)
 }
 
 /// Render explicit voice, music, SFX and room-tone layers into a dialogue-first master.
@@ -527,15 +585,19 @@ pub(super) struct Discover {
     /// Send the reviewed query text to public metadata services. Never downloads media.
     #[arg(long)]
     online: bool,
+    /// Include YouTube metadata for other topics too. Film/interview terms already use it online.
+    #[arg(long, requires = "online")]
+    youtube: bool,
     #[arg(long, default_value = "vi")]
     language: String,
-    /// Hard limit on metadata attempts per call. Separate from agent context quota.
+    /// Limit all attempts in this call, including gap recovery. Default sweeps start at 24 per active minute.
     #[arg(long, value_parser = clap::value_parser!(u32).range(0..=5000))]
     max_requests: Option<u32>,
     #[arg(long, default_value_t = 0)]
     offset: u32,
-    #[arg(long, default_value_t = 32)]
-    batch: u32,
+    /// Set a batch size explicitly. Timed video jobs otherwise sweep the whole list.
+    #[arg(long)]
+    batch: Option<u32>,
     #[arg(long, default_value_t = 8)]
     limit: u32,
     /// Target 500 distinct candidate URLs per finished minute.
@@ -544,11 +606,14 @@ pub(super) struct Discover {
     /// Explicit distinct candidate URL target.
     #[arg(long)]
     candidate_target: Option<u32>,
+    /// Browse the next ranked video leads for each job, without repeating downloads.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=1000000))]
+    candidate_offset: u32,
     /// Continue through every reviewed query in bounded batches.
     #[arg(long)]
     sweep: bool,
-    /// Reuse successful requests from an earlier online sweep of the same reviewed list.
-    #[arg(long, requires_all = ["sweep", "online"])]
+    /// Reuse identical public requests and rescore hits after a change to reviewed terms.
+    #[arg(long, requires = "online")]
     resume: Option<PathBuf>,
 }
 pub(super) fn discover(args: Discover) -> Result<()> {
@@ -562,16 +627,18 @@ pub(super) fn discover(args: Discover) -> Result<()> {
         .arg(args.language)
         .arg("--offset")
         .arg(args.offset.to_string())
-        .arg("--batch")
-        .arg(args.batch.to_string())
         .arg("--limit")
         .arg(args.limit.to_string());
+    if let Some(batch) = args.batch {
+        cmd.arg("--batch").arg(batch.to_string());
+    }
     if let Some(minutes) = args.duration_minutes {
         cmd.arg("--duration-minutes").arg(minutes.to_string());
     }
     if let Some(target) = args.candidate_target {
         cmd.arg("--candidate-target").arg(target.to_string());
     }
+    cmd.arg("--candidate-offset").arg(args.candidate_offset.to_string());
     if let Some(cap) = args.max_requests {
         cmd.arg("--max-requests").arg(cap.to_string());
     }
@@ -588,19 +655,22 @@ pub(super) fn discover(args: Discover) -> Result<()> {
     if args.online {
         cmd.arg("--online");
     }
+    if args.youtube {
+        cmd.arg("--youtube");
+    }
     finish(&mut cmd, RESEARCH, false)
 }
 
 #[derive(clap::Args)]
 pub(super) struct Acquire {
     /// Authorized video folder. Files are registered in place. Never combined with web access.
-    #[arg(long, required_unless_present = "online", conflicts_with_all = ["online", "discovery", "picks"])]
+    #[arg(long, required_unless_present = "online", conflicts_with = "online")]
     local_dir: Option<PathBuf>,
-    /// Output from studio-discover containing video_queue.
-    #[arg(long, requires = "online")]
+    /// Output from studio-discover. With --local-dir, bind picks to relative files without a transfer.
+    #[arg(long, requires = "picks")]
     discovery: Option<PathBuf>,
     /// JSON array of individually cleared picks with id, origin and reviewed rights.
-    #[arg(long, requires = "online")]
+    #[arg(long, requires = "discovery")]
     picks: Option<PathBuf>,
     /// Allow HTTPS to supported provider endpoints for the approved picks only.
     #[arg(long, requires_all = ["discovery", "picks"])]
@@ -627,9 +697,11 @@ pub(super) fn acquire(args: Acquire) -> Result<()> {
     if let Some(path) = args.local_dir {
         cmd.arg("--local-dir").arg(path);
     }
+    if args.online {
+        cmd.arg("--online");
+    }
     if let (Some(plan), Some(picks)) = (args.discovery, args.picks) {
-        cmd.arg("--online")
-            .arg("--discovery")
+        cmd.arg("--discovery")
             .arg(plan)
             .arg("--picks")
             .arg(picks);

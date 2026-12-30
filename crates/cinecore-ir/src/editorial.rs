@@ -604,11 +604,8 @@ impl SolvedNode {
 
     /// Alternative atoms can describe overlapping parts of the very same file.
     pub fn shares_source_time(&self, a: &MediaAtom, other: &Self, b: &MediaAtom) -> bool {
-        if a.atom_id == b.atom_id {
-            return true;
-        }
         if a.is_photo() || b.is_photo() {
-            return false;
+            return a.atom_id == b.atom_id;
         }
         if !a.same_source(b) {
             return false;

@@ -1,5 +1,6 @@
 """Render an agent's frame decisions to a local workprint. No Studio approvals."""
 import argparse
+from collections import defaultdict
 import hashlib
 import json
 import math
@@ -43,7 +44,7 @@ def digest(path):
 
 def probe(path):
     return json.loads(sp.check_output(["ffprobe", "-v", "error", *LOCAL,
-        "-show_entries", "stream=codec_type,width,height,duration,nb_frames,sample_rate",
+        "-show_entries", "stream=codec_type,width,height,duration,nb_frames,sample_rate,color_space,color_transfer,color_range,color_primaries",
         "-of", "json", path], timeout=45))["streams"]
 
 
@@ -56,8 +57,9 @@ def source(root, name, record):
             f"Missing provenance or permission for a local review: {name}")
     require(record["sha256"] == digest(p), f"Changed asset: {name}")
     streams = probe(p)
-    durations = [float(s["duration"]) for s in streams if s.get("duration")]
-    return p, {k["codec_type"] for k in streams}, (max(durations) if durations else None)
+    durations = [float(s["duration"]) for s in streams if s.get("duration") and s["codec_type"] == "video"]
+    video = next((s for s in streams if s["codec_type"] == "video"), {})
+    return p, {k["codec_type"] for k in streams}, (max(durations) if durations else None), video
 
 
 def verify(p, frames, fps, audio):
@@ -65,6 +67,8 @@ def verify(p, frames, fps, audio):
     v = tracks["video"]
     require(int(v["nb_frames"]) == frames and abs(float(v["duration"]) * fps - frames) < .01,
             f"Short picture or wrong frame count: {p.name}")
+    require(all(v.get(k) == "bt709" for k in ("color_space", "color_transfer", "color_primaries"))
+            and v.get("color_range") == "tv", f"Unexpected SDR color tags: {p.name}")
     if audio:
         require("audio" in tracks and abs(float(tracks["audio"]["duration"]) - frames/fps) <= .002,
                 "Audio does not cover the cut")
@@ -74,16 +78,94 @@ def seek(us, p):
     return ["-ss", f"{us/1e6:.6f}", *LOCAL, "-i", p]
 
 
-def picture(c, files, n, fps, mode, dest):
+def check_replays(movie, cuts, fps, frames, min_video_percent=80):
+    """Match three-frame sequences across cuts, including re-encodes and cache hits."""
+    # ponytail: a half-second match catches re-uploads. Review shorter or reframed actions by scene_key.
+    step, size = round(fps / 4), 16 * 10 * 3
+    samples = sp.check_output(FF + [*LOCAL, "-i", movie, "-an", "-vf",
+        "scale=20:16:flags=area,crop=16:10,format=rgb24", "-fps_mode", "passthrough",
+        "-f", "rawvideo", "-"], timeout=1800)
+    require(len(samples) == frames * size, "Incomplete scene scan")
+
+    # A mov/mp4 can itself be a slideshow. Count explicit stills and sustained
+    # freezes once, on the edit clock, even when a cut straddles two minutes.
+    static = bytearray(frames)
+    for c, nxt in zip(cuts, cuts[1:] + [{"at": frames}]):
+        start, end = c["at"], nxt["at"]
+        if Path(c.get("asset", "")).suffix.lower() in STILLS:
+            static[start:end] = b"\1" * (end-start)
+            continue
+        anchor = start
+        for i in range(start+step, end+step, step):
+            if i < end:
+                a = samples[anchor*size:(anchor+1)*size]
+                b = samples[i*size:(i+1)*size]
+                if sum(abs(x-y) for x, y in zip(a, b)) < size * .5:
+                    continue
+            stop = min(i, end)
+            if stop - anchor >= fps:
+                static[anchor:stop] = b"\1" * (stop-anchor)
+            anchor = i
+    minutes = []
+    for start in range(0, frames, fps*60):
+        n = min(frames-start, fps*60)
+        frozen = static.count(1, start, start+n)
+        number = len(minutes) + 1
+        require((n-frozen)*100 >= n*min_video_percent,
+                f"Minute {number} has {frozen}/{n} still or frozen frames. Find moving footage "
+                f"to meet the {min_video_percent}% target or document an approved still-image treatment.")
+        minutes.append({"minute": number, "frames": n, "still_or_frozen_frames": frozen})
+
+    def window(i):
+        return b"".join(samples[k*size:(k+1)*size] for k in (i-step, i, i+step))
+
+    # Index only prior cuts at about 4 Hz. Search every new frame so a one-frame
+    # shift cannot skip the old sampling grid. Ignore borders and flat screens.
+    seen, unscanned = defaultdict(list), []
+    for cut, (c, nxt) in enumerate(zip(cuts, cuts[1:] + [{"at": frames}])):
+        pending = []
+        for i in range(c["at"] + step, nxt["at"] - step):
+            grey = samples[i*size+1:(i+1)*size:6]
+            if max(grey) - min(grey) < 24:
+                continue
+            mean = sum(grey) / len(grey)
+            bits = sum(1 << j for j, v in enumerate(grey) if v > mean)
+            keys = [(b, (bits >> b) & 0xfffff) for b in range(0, 80, 20)]
+            matches = {hit for key in keys for hit in seen.get(key, ())
+                       if (bits ^ hit[2]).bit_count() <= 5 and abs(mean-hit[3]) <= 5}
+            for old, j, _, _ in sorted(matches):
+                a, b = window(j), window(i)
+                if sum(abs(x-y) for x, y in zip(a,b)) <= 2 * len(a):
+                    raise ValueError(f"visual replay at cuts {old} and {cut} "
+                                     f"({j/fps:.3f}s, {i/fps:.3f}s). Select a different action.")
+            if not pending or i - pending[-1][1] >= step:
+                pending.append((keys, i, bits, mean))
+        if not pending:
+            unscanned.append(cut)
+        for keys, i, bits, mean in pending:
+            for key in keys:
+                seen[key].append((cut, i, bits, mean))
+    return {"visual_samples": frames, "cuts_without_visual_window": unscanned,
+            "min_video_percent": min_video_percent, "minutes": minutes}
+
+
+def picture(c, files, n, fps, mode, dest, *, from_start=False):
     h, crf, preset = MODES[mode]
     w = h * 16 // 9
-    path = files[c["asset"]][0]
+    path, _, _, video = files[c["asset"]]
     still = path.suffix.lower() in STILLS
-    cmd = FF + ([*LOCAL, "-i", path] if still else seek(c["in_us"], path))
+    require(video.get("color_transfer") not in {"smpte2084", "arib-std-b67"}
+            and video.get("color_primaries") != "bt2020",
+            f"Prepare a tone-mapped SDR copy before using {path.name}")
+    cmd = FF + ["-an"] + ([*LOCAL, "-i", path] if still or from_start else seek(c["in_us"], path))
     inset = c.get("inset", 100)
     x, y = (max(2, round(i*inset/200)*2) for i in (w, h))
     chain = "loop=-1:1:0," if still else ""
+    if from_start:
+        chain = f"setpts=PTS-STARTPTS,trim=start={c['in_us']/1e6:.6f},"
+    matrix = "auto" if video.get("color_space") or still else ("bt709" if video["height"] >= 720 else "bt601")
     chain += (f"setpts=PTS-STARTPTS,fps={fps}:round=near,scale={x}:{y}:"
+              f"in_color_matrix={matrix}:out_color_matrix=bt709:out_range=tv:"
               f"force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,"
               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
     graph = f"[0:v:0]{chain}"
@@ -98,11 +180,19 @@ def picture(c, files, n, fps, mode, dest):
         if fade:
             graph += f",loop=-1:1:0,setpts=N/{fps}/TB,fade=t=out:s={n-fade}:n={fade}:alpha=1"
         graph += "[art];[pic][art]overlay"
-    sp.run(cmd + ["-filter_complex", graph+",format=yuv420p[v]", "-map", "[v]", "-an",
+    graph += ",format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
+    result = sp.run(cmd + ["-filter_complex", graph, "-map", "[v]", "-an",
         "-frames:v", str(n), "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
         "-threads", "4", "-video_track_timescale", str(fps*1000), dest],
-        check=True, timeout=1800)
+        stderr=sp.PIPE, timeout=1800)
+    # A damaged seek can log decoder errors even when FFmpeg exits zero.
+    if result.returncode or result.stderr:
+        if not still and not from_start and c["in_us"]:
+            dest.unlink(missing_ok=True)
+            return picture(c, files, n, fps, mode, dest, from_start=True)
+        raise ValueError(f"Failed to decode or encode {path.name}: {result.stderr[-500:].decode(errors='replace')}")
     verify(dest, n, fps, False)
+    return from_start
 
 
 def render(plan, out_dir, mode, cache=False):
@@ -115,6 +205,11 @@ def render(plan, out_dir, mode, cache=False):
     require(data["schema"] == 1, "Expected schema 1")
     fps = integer(data["fps"], 12, 60, "fps")
     frames = integer(data["frames"], 1, fps * 14400, "frames")
+    footage = data.get("footage", {})
+    require(isinstance(footage, dict), "Expected a footage policy")
+    target = integer(footage.get("min_video_percent", 80), 0, 100, "min_video_percent")
+    require(target >= 80 or (isinstance(footage.get("reason"), str) and footage["reason"].strip()),
+            "Record the approved editorial reason before lowering the moving footage target")
     cuts, sound, assets = data["cuts"], data["sound"], data["assets"]
     sound_mode = "none" if sound is None else sound.get("mode", "master")
     require(sound_mode in {"none", "master", "source_control", "production_mix", "txt_independent", "hybrid"},
@@ -126,7 +221,6 @@ def render(plan, out_dir, mode, cache=False):
         observed_duration = files[name][2]
         if observed_duration is not None and files[name][0].suffix.lower() not in STILLS:
             entry["source_duration_us"] = round(observed_duration * 1_000_000)
-    reuse_report = validate_source_reuse(data)
     sizes = []
     for c, nxt in zip(cuts, cuts[1:] + [{"at": frames}]):
         a = c["asset"]
@@ -152,8 +246,9 @@ def render(plan, out_dir, mode, cache=False):
             require(files[c["overlay"]][0].suffix.lower() == ".png", "Use PNG overlays")
         integer(c.get("overlay_fade_out",0), 0, n if "overlay" in c else 0, "overlay_fade_out")
         sizes.append(n)
+    reuse_report = validate_source_reuse(data)
     if sound is not None:
-        master, kinds, _ = files[sound["asset"]]
+        master, kinds, _, _ = files[sound["asset"]]
         require("audio" in kinds, "Missing audio stream")
         integer(sound["in_us"], 0, 86400_000000, "audio in_us")
         gain = sound.get("gain_db", 0)
@@ -165,11 +260,11 @@ def render(plan, out_dir, mode, cache=False):
         if cache:
             pieces.mkdir(exist_ok=True)
             require(pieces.resolve() == pieces and not pieces.is_symlink(), "Invalid cache directory")
-        entries, hits, written = [], 0, 0
+        entries, hits, written, seek_retries = [], 0, 0, []
         for i, (c, n) in enumerate(zip(cuts, sizes)):
-            spec = {k:v for k,v in c.items() if k not in ("at", "why", "until_us") and k not in SOUND_FIELDS}
+            spec = {k:v for k,v in c.items() if k not in ("at", "why", "until_us", "scene_id", "scene_key") and k not in SOUND_FIELDS}
             hashes = [assets[c[k]]["sha256"] for k in ("asset","overlay") if k in c]
-            key = hashlib.sha256(json.dumps([2 if "overlay" in c else 1, mode, MODES[mode], fps, n, spec, hashes],
+            key = hashlib.sha256(json.dumps(["sdr709-v3", mode, MODES[mode], fps, n, spec, hashes],
                                             sort_keys=True).encode()).hexdigest()
             segment = next((p for p in pieces.glob(key+"-*.mp4") if p.is_file() and
                             p.resolve().parent == pieces and digest(p) == p.stem[65:]), None)
@@ -177,7 +272,8 @@ def render(plan, out_dir, mode, cache=False):
                 hits += 1
             else:
                 part = tmp / f"{i}.mp4"
-                picture(c, files, n, fps, mode, part)
+                if picture(c, files, n, fps, mode, part):
+                    seek_retries.append(i)
                 segment = pieces / f"{key}-{digest(part)}.mp4"
                 require(not segment.is_symlink() and not segment.exists(), "Corrupt cached segment")
                 part.rename(segment)
@@ -204,7 +300,9 @@ def render(plan, out_dir, mode, cache=False):
         finally:
             listing.unlink(missing_ok=True)
         verify(movie, frames, fps, sound is not None)
+        reuse_report.update(check_replays(movie, cuts, fps, frames, target))
         status = {"status": "WORKPRINT", "mode": mode, "sound_mode": sound_mode,
+                  "decoded_from_start": seek_retries, "color_space": "bt709",
                   "frames": frames, "fps": fps, "cuts": len(cuts),
                   "source_reuse_policy": reuse_report,
                   "reused": hits, "encoded_bytes": written, "movie_bytes": movie.stat().st_size,
@@ -219,7 +317,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
-    ap.add_argument("--mode", choices=MODES, default="medium")
+    ap.add_argument("--mode", choices=MODES, default="high")
     ap.add_argument("--cache", action="store_true")
     try:
         print(json.dumps(render(**vars(ap.parse_args()))))

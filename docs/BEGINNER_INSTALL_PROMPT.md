@@ -32,22 +32,23 @@ Once the sample works, [send your script](START_HERE.md#2-send-your-script).
 ### When an older installation exists
 
 1. **Identify the active copy.** Check only this app's CineCore executable, `cinecore-studio` skill, `cinecore` MCP entry, `install-report.json` and Git origin. Record paths, settings and the previous mode for rollback. Check the commit and file contents because different builds may share a version number. If already current, verify it and retire only confirmed duplicates.
-2. **Stage the replacement.** Use a fresh checkout of official `main` outside the project. Follow the setup below, omitting `--install-skill <HOST>` for this build. Run `<CC> install-skill --client <HOST> --skills-dir "<STAGING>"` with the new binary in a fresh folder on the same volume outside the app's skill search path. Run the example and text-only checks below with sample data.
-3. **Switch and verify.** Save work and close the CineCore connection if files are locked. After both checks pass, retain a recoverable copy of the previous package outside the app's skill search path and put the tested package in its active location. Replace only CineCore files. For `Existing skill differs`, compare with the previous release and preserve personal changes separately. Run `<PY> tools/install.py --mcp-mode <MODE> --install-skill <HOST>` with the chosen mode to refresh the installation report. Change only this app's CineCore launch paths and MCP entry. Reload, verify the new paths and file contents and repeat the checks with fresh outputs. On failure restore the previous package and settings and stop cleanup.
+2. **Stage the replacement.** Use a fresh checkout of official `main` outside the project. Close the CineCore connection if files are locked. Run the full command below for this app. It tests the package before switching and records any previous package in `skill_and_mcp.rollback`. For custom edits or incomplete checks, read `staged` and `error`, preserving the active package. A separate `--install-skill` run overwrites the report.
+3. **Verify in the app.** Only register this app's `cinecore` entry. Preserve personal settings and disabled entries. For a verified obsolete entry, back up its settings and use the app's own interface with `client_mcp.command` and `args`. Reload, verify the paths and hashes, then repeat the checks below. Restore the previous package and settings on failure and stop cleanup.
 4. **Remove all verified old copies.** Once the app works, uninstall obsolete CineCore programs, skills, shortcuts and duplicate MCP entries for this app, including the temporary rollback copy. Prefer the original uninstaller. For manual installs remove only verified files and empty directories. Never delete by folder name, follow links or remove shared components. Preserve projects, scripts, media, exports, models, keys, customizations and personal files, including ignored files. Keep and report anything of uncertain ownership.
 5. **Confirm the result.** Reopen CineCore through the app and verify that no active path still points to an old build. Report the active copy, removals and any leftovers. If only CLI checks were possible, disclose that and keep the rollback copy until the app switch is confirmed.
 
 ### Setup commands
 
-Work in the CineCore checkout. This is a **full local installation**, not the lightweight core flow. The bootstrap command below is the standard path for a new machine. It creates the venv, installs every extra, warms local models, builds the binary, installs the skill/MCP, creates SFX and runs smoke checks. Long steps stay visible so an agent cannot mistake a core-only install for a complete setup. Replace `<HOST>` with the current app only, one of `codex`, `claude` or `antigravity`.
+Run this in the CineCore checkout for both first installs and updates. Replace `<HOST>` with the current app only, `codex`, `claude` or `antigravity`.
 
 ```text
 python tools/install.py --full --client <HOST>
 ```
 
-This command installs `vision-gpu,crawler,audio-pro,review,scale,stems,test`, runs `pip check`, `warm_models.py` for SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 and Depth Anything V2 in `CineCore/.local/models/huggingface`, builds the binary, creates the `studio` MCP profile, installs the skill for the selected host, creates SFX and checks the example. It attempts F5-TTS in a separate `.f5-venv`. `install-report.json` has an overall `FULL_READY`, `DEGRADED` or `FAILED` status. The installer detects NVIDIA, installs the official CUDA wheel from `https://download.pytorch.org/whl/cu126` and performs a real CUDA tensor operation. Set `CINECORE_TORCH_INDEX_URL` first when a different driver branch is required. A CPU Torch wheel on an NVIDIA machine is `DEGRADED` instead of falsely ready. Model warmup records each model as `ready`, `ready_cpu`, `unavailable` or failed. If models, CUDA or F5-TTS are unavailable, report that status and the missing path instead of calling the install complete. If the active skill has personal edits, the installer preserves it and puts the verified replacement in `.local/staged-skills/<HOST>` for switching after the connection is closed. CPU-only machines may use `ready_cpu` for supported models. The report never contains tokens or media.
-
-To rerun after models are already cached, use `python tools/install.py --full --client <HOST> --skip-models`. Use `--skip-f5` only when the user has explicitly chosen to omit the separate research voice environment. Do not use these flags to hide a failure without recording the reason. No paid services, private uploads, voice cloning or unlicensed research-weight use.
+- Install `vision-gpu,crawler,audio-pro,review,scale,stems,test` and run `pip check`. Verify NVIDIA with a real CUDA operation. If Torch needs installing, use official cu128 for RTX 50 and compute capability 10.0 or newer, cu126 for older GPUs. Hosts without NVIDIA can use `ready_cpu`. CPU-only Torch on an NVIDIA machine is `DEGRADED`.
+- `warm_models.py` prepares six local models in `.local/models/huggingface` including SigLIP2, faster-whisper small, GroundingDINO, SAM2.1, Depth Anything V2 and **English** Kokoro. Check the 19 downloaded SFX against SHA-256 and build the local sound pack. F5-TTS libraries are attempted separately in `.f5-venv`. Report optional failures. Check research weight licenses separately. No paid services, private uploads or voice cloning.
+- Check `install-report.json` after the command finishes. Only `FULL_READY` means the required checks passed. For `DEGRADED` or `FAILED`, inspect each step, fix it and rerun the same command with the cache. Adding `--skip-models` skips verification and prevents activation. Keep the report through in-app verification.
+- The installer packages the skill for the chosen app and uses its native CLI to register MCP when missing. If that CLI is unavailable, use the stdio settings in the report's `client_mcp` in this app. Leave other apps untouched.
 
 ### Test sample data
 
@@ -59,14 +60,21 @@ Use `<CC>` for the `binary` recorded in `install-report.json`, or `bin/cinecore.
 <CC> studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 ```
 
+Verify these steps are `ready` and the SHA-256 of `skill_and_mcp.executable` matches `binary_sha256`. A staged package proves only that the staged copy works.
+
+- `search_coverage_smoke` blocks searching only the first minute or losing the last minute's evidence in a simulated 20-minute project.
+- `scene_reuse_smoke` accepts distinct actions and rejects a replay even after re-encoding.
+- `frame_search_smoke` searches local video and `narration_smoke` reads English aloud.
+- `text_intake_smoke` accepts text with the `high` default. `client_mcp` verifies the registered entry.
+
 Both example steps should return `PASS`. Each full run creates fresh smoke output folders and also checks intake using one text file without media. For the following two calls set `<CC>` to the `executable` from `install-skill` or `scripts/cinecore-studio` in the package under test (add `.exe` on Windows). Create a fresh folder `P` outside the checkout with only a UTF-8 `script.txt` containing “Mum always set an extra bowl.” No audio, footage or SRT.
 
 ```text
 <CC> studio-guide --project-dir "P"
-<CC> factory-intake --input "P/script.txt" --mode medium --out "P/factory.json"
+<CC> factory-intake --input "P/script.txt" --out "P/factory.json"
 ```
 
-Expect `prepare_script`, `script_or_text`, `READY_FOR_PLAN` and `production_mix`. Confirm you can read the sample. For MCP, verify a real `cinecore_doctor` and `cinecore_factory_intake` call with a fresh output. Generating `cinecore-mcp.json` provides configuration only. If disconnected, use the local CLI and report exactly what worked. Leave other hosts and global settings alone.
+Expect `prepare_script`, `script_or_text`, `mode.name=high`, `READY_FOR_PLAN` and `production_mix`. Confirm you can read the sample. For MCP, verify a real `cinecore_doctor` and `cinecore_factory_intake` call with a fresh output. Generating `cinecore-mcp.json` provides configuration only. If disconnected, use the local CLI and report exactly what worked. Leave other hosts and global settings alone.
 
 ### Handoff
 
@@ -74,4 +82,4 @@ Summarize what works, what's missing and the next step. Invite the user to paste
 
 </details>
 
-[Full installation for advanced projects](INSTALL_ALL_PROMPT.md) · [First production](BEGINNER_PRODUCTION_PROMPT.md)
+[First production](BEGINNER_PRODUCTION_PROMPT.md)

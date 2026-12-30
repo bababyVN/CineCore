@@ -3,6 +3,9 @@ torch==2.8.0
 torchaudio==2.8.0
 torchvision==0.23.0
 f5-tts==1.2.0
+# Newer x-transformers pulls accelerated-scan for Torch 2.9+. Match Torch 2.8.
+x-transformers==2.31.20
+torchcodec==0.7.0
 transformers>=4.50,<5
 numpy>=1.26,<2.3
 huggingface-hub<1

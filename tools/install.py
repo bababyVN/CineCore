@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -100,6 +101,16 @@ def _old_prompt_contract(root: Path) -> dict:
         "docs/START_HERE.vi.md",
         "docs/START_HERE.md",
         "tools/install.py",
+        "tools/warm_models.py",
+        "workers/source_reuse_policy.py",
+        "workers/studio_reel.py",
+        "workers/studio_research.py",
+        "workers/studio_acquire.py",
+        "workers/studio_find.py",
+        "workers/studio_voice.py",
+        "workers/sfx_install.py",
+        "assets/sfx/manifest.json",
+        "tests/test_studio_reel.py",
         "requirements.txt",
         "mcp/studio.mjs",
         "mcp/cinecore-mcp.mjs",
@@ -144,10 +155,11 @@ def _old_prompt_contract(root: Path) -> dict:
     for source, copy in ((vi, root / "docs/START_HERE.vi.md"), (en, root / "docs/START_HERE.md")):
         if first_text_block(source) != first_text_block(copy.read_text(encoding="utf8")):
             errors.append(f"START_HERE prompt copy differs from BEGINNER_INSTALL_PROMPT: {copy.name}")
-    installer = (root / "tools/install.py").read_text(encoding="utf8")
+    installer = (root / "tools/install.py").read_text(encoding="utf8").split("\ndef venv_python(", 1)[-1]
     installer_markers = (
         "def full_install(", "--full", "--client", "warm_models.py",
-        "install-skill", "mcp_profile", "text_intake_smoke", "binary_sha256",
+        "install-skill", "mcp_profile", "text_intake_smoke", "scene_reuse_smoke", "frame_search_smoke", "search_coverage_smoke",
+        "narration_smoke", "client_mcp", "sfx_recordings", "binary_sha256",
     )
     errors.extend(f"installer missing: {marker}" for marker in installer_markers if marker not in installer)
     if f"-e .[{EXTRAS}]" not in (root / "requirements.txt").read_text(encoding="utf8"):
@@ -171,10 +183,18 @@ def _step(root: Path, name: str, command: list[str], *, env: dict[str, str] | No
     try:
         # Keep long downloads visible to the operator. A silent bootstrap looks
         # like a stalled lightweight install on a fresh machine.
-        subprocess.run(command, cwd=root, env=env, check=True)
-        return {"name": name, "status": "ready", "seconds": round(time.monotonic() - started, 2)}
-    except (OSError, subprocess.CalledProcessError) as exc:
-        detail = str(exc)
+        skill = name in {"skill_and_mcp", "skill_stage"}
+        result = subprocess.run(command, cwd=root, env=env, check=True, capture_output=skill)
+        step = {"name": name, "status": "ready", "seconds": round(time.monotonic() - started, 2)}
+        if skill:
+            exe = Path(json.loads(result.stdout)["executable"])
+            expected = _sha256(Path(command[0]))
+            if not expected or not exe.is_absolute() or _sha256(exe) != expected:
+                raise ValueError("Installed skill does not match the new binary")
+            step["executable"] = str(exe)
+        return step
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
+        detail = exc.stderr.decode("utf8", "replace") if getattr(exc, "stderr", None) else str(exc)
         return {"name": name, "status": "unavailable" if optional else "failed",
                 "seconds": round(time.monotonic() - started, 2), "error": detail[-1000:]}
 
@@ -215,6 +235,21 @@ def _torch_runtime(root: Path, py: Path) -> dict:
             "runtime": payload, "gpu_present": has_nvidia}
 
 
+def _cuda_index():
+    index = os.getenv("CINECORE_TORCH_INDEX_URL")
+    if index:
+        return index
+    # Blackwell (e.g. GeForce RTX 50) requires CUDA 12.8 or newer.
+    try:
+        output = subprocess.check_output(["nvidia-smi", "--query-gpu=compute_cap",
+                                          "--format=csv,noheader,nounits"], text=True, timeout=10)
+        if any(float(cap) >= 10 for cap in output.splitlines()):
+            return "https://download.pytorch.org/whl/cu128"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "https://download.pytorch.org/whl/cu126"
+
+
 def _ensure_cuda_torch(root: Path, py: Path) -> dict:
     """Replace a CPU Torch wheel on an NVIDIA host with the official CUDA wheel."""
     if not tool("nvidia-smi"):
@@ -222,7 +257,7 @@ def _ensure_cuda_torch(root: Path, py: Path) -> dict:
     probe = _torch_runtime(root, py)
     if probe.get("status") == "ready":
         return {"name": "torch_cuda_install", "status": "ready", "reason": "CUDA tensor already works"}
-    index = os.getenv("CINECORE_TORCH_INDEX_URL", "https://download.pytorch.org/whl/cu126")
+    index = _cuda_index()
     step = _step(root, "torch_cuda_install", [str(py), "-m", "pip", "install", "--upgrade", "--force-reinstall",
                                                 "torch", "torchvision", "--index-url", index])
     step["index_url"] = index
@@ -238,8 +273,10 @@ def _model_step_status(root: Path, *, skipped: bool) -> dict:
     except (OSError, ValueError, TypeError):
         return {"name": "local_models", "status": "failed", "error": "model warmup report missing or invalid"}
     rows = payload.get("models") or []
+    expected = {"siglip2", "grounding_dino", "sam2", "depth_anything", "faster_whisper_small", "kokoro"}
     ready = {"ready", "ready_cpu"}
-    status = "ready" if rows and all(row.get("status") in ready for row in rows) else "degraded"
+    complete = expected.issubset(row.get("name") for row in rows)
+    status = "ready" if complete and all(row.get("status") in ready for row in rows) else "degraded"
     if not rows:
         status = "failed"
     return {"name": "local_models", "status": status, "models":
@@ -259,6 +296,142 @@ def _fresh_skill_stage_path(root: Path, client: str) -> Path:
     parent = root / ".local" / "staged-skills"
     parent.mkdir(parents=True, exist_ok=True)
     return parent / f"{client}-{stamp}"
+
+
+def _client_skills(client: str) -> Path:
+    if client == "codex":
+        return Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "skills"
+    if client == "claude":
+        return Path(os.getenv("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "skills"
+    return Path.home() / ".gemini/config/skills"
+
+
+def _client_mcp(client: str, exe: Path) -> dict:
+    """Use the host's native command for a new entry. Never replace a custom server."""
+    home = _client_skills(client).parent
+    if client == "codex":
+        config = home / "config.toml"
+        args = ["codex", "mcp", "add", "cinecore", "--"]
+    elif client == "claude":
+        config = (home if os.getenv("CLAUDE_CONFIG_DIR") or (home / ".claude.json").exists()
+                  else Path.home()) / ".claude.json"
+        args = ["claude", "mcp", "add", "--scope", "user", "cinecore", "--"]
+    else:
+        config = home / "mcp_config.json"
+        args = ["agy", "mcp", "add", "--type", "stdio", "cinecore"]
+    step = dict(name="client_mcp", config=str(config), status="degraded", changed=False,
+                command=str(exe), args=["studio-mcp"])
+
+    def current():
+        if not config.exists():
+            return None
+        text = config.read_text(encoding="utf-8-sig")
+        rows = (tomllib.loads(text).get("mcp_servers", {}) if client == "codex"
+                else json.loads(text).get("mcpServers", {}))
+        if not isinstance(rows, dict) or ("cinecore" in rows and not isinstance(rows["cinecore"], dict)):
+            raise ValueError("Unexpected MCP configuration")
+        return rows.get("cinecore")
+
+    try:
+        if config.is_symlink():
+            raise ValueError("Preserve a linked host configuration")
+        row = current()
+        if row is None:
+            cli = tool(args[0])
+            if not cli:
+                return dict(step, error="Host CLI unavailable. Register the reported stdio command in this app.")
+            subprocess.run([cli, *args[1:], str(exe), "studio-mcp"], cwd=exe.parent,
+                           capture_output=True, check=True, timeout=60)
+            row = current()
+            step["changed"] = True
+        if (not row or row.get("disabled") or row.get("enabled") is False
+                or row.get("args") != ["studio-mcp"] or Path(row.get("command", "")) != exe):
+            return dict(step, error="Custom, disabled or unconfirmed MCP entry. Check this app before switching.")
+        return dict(step, status="ready")
+    except (OSError, subprocess.SubprocessError, AttributeError, TypeError, ValueError):
+        # Never copy config contents or CLI diagnostics containing personal data to the report.
+        return dict(step, error="Cannot confirm the app's MCP registration. Use the tested local skill.")
+
+
+def _stock_skill(root: Path, live: Path, program: str) -> bool:
+    """Only recognize a complete, unedited operator package from this repository."""
+    docs = ["SKILL.md", "agents/openai.yaml"]
+    required = {*docs, "scripts/" + program}
+    allowed = required | {"scripts/runtime-root.json", "scripts", "agents"}
+    for path in [live, *live.rglob("*")]:
+        if path.is_symlink() or path.resolve() != path.absolute():
+            return False
+        if path != live and path.relative_to(live).as_posix() not in allowed:
+            return False
+    if not all((live / name).is_file() for name in required):
+        return False
+    files = [(live / name).read_bytes().replace(b"\r\n", b"\n") for name in docs]
+    prefix = "skills/cinecore-studio/"
+    if files == [(root / prefix / name).read_bytes().replace(b"\r\n", b"\n") for name in docs]:
+        return True
+    # Pre-manifest releases are identifiable by both original documents.
+    try:
+        commits = subprocess.check_output(["git", "log", "--format=%H", "--", prefix], cwd=root,
+                                          stderr=subprocess.DEVNULL, text=True).splitlines()
+        for rev in commits:
+            if all(subprocess.check_output(["git", "show", f"{rev}:{prefix}{name}"], cwd=root,
+                                           stderr=subprocess.DEVNULL).replace(b"\r\n", b"\n") == data
+                   for name, data in zip(docs, files)):
+                return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def _activate(root: Path, client: str, step: dict) -> None:
+    """Swap the already tested skill. A failed live launch restores the previous folder."""
+    staged_exe = Path(step["executable"])
+    staged = staged_exe.parent.parent
+    parent = _client_skills(client).absolute()
+    live = parent / "cinecore-studio"
+    exe = live / "scripts" / staged_exe.name
+    step.update(staged=str(staged), active="preserved", status="degraded")
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        if (live.exists() or live.is_symlink()) and not _stock_skill(root, live, exe.name):
+            step["error"] = "Personal or unrecognized skill preserved. Verified replacement staged."
+            return
+        if parent.stat().st_dev != staged.stat().st_dev:
+            local = Path(tempfile.mkdtemp(prefix=".cinecore-stage-", dir=parent.parent)) / live.name
+            shutil.copytree(staged, local)
+            if any(_sha256(src) != _sha256(local / src.relative_to(staged))
+                   for src in staged.rglob("*") if src.is_file()):
+                raise ValueError("Host-volume package copy failed verification")
+            staged = local
+            step["staged"] = str(local)
+        old = live.exists()
+        backup = staged.parent / "previous"
+        if old:
+            live.rename(backup)
+        try:
+            staged.rename(live)
+            try:
+                result = subprocess.run([str(exe), "doctor"], capture_output=True, check=True, timeout=90)
+                doctor = json.loads(result.stdout)
+                if (not doctor["studio"]["installed_skill"]
+                        or Path(doctor["runtime"]["executable"]).resolve() != venv_python(root).resolve()
+                        or Path(doctor["model_cache"]) != root / ".local/models/huggingface"):
+                    raise ValueError("The active skill does not use the verified runtime")
+            except BaseException:
+                live.rename(staged)
+                raise
+        except BaseException:
+            if old:
+                backup.rename(live)
+            raise
+        step.pop("staged")
+        step.update(executable=str(exe), active="updated" if old else "installed", status="ready")
+        if old:
+            step["rollback"] = str(backup)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as exc:
+        step["error"] = str(exc)[:500]
+        if not live.exists():
+            step.update(status="failed", active="unavailable")
 
 
 def _git_revision(root: Path) -> str | None:
@@ -306,12 +479,12 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
     if not py.is_file():
         steps.append(_step(root, "python_venv", [sys.executable, "-m", "venv", str(root / ".studio-venv")]))
     if not py.is_file():
-        report_path.write_text(json.dumps({"schema": 1, "full_install": True, "steps": steps}, indent=2) + "\n", encoding="utf8")
+        report_path.write_text(json.dumps({"schema": 1, "full_install": True, "status": "FAILED", "steps": steps}, indent=2) + "\n", encoding="utf8")
         return 1
 
     steps.append(_step(root, "pip_bootstrap", [str(py), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"]))
-    steps.append(_step(root, "extras", [str(py), "-m", "pip", "install", "-e", f".[{EXTRAS}]"]))
     steps.append(_ensure_cuda_torch(root, py))
+    steps.append(_step(root, "extras", [str(py), "-m", "pip", "install", "-e", f".[{EXTRAS}]"]))
     steps.append(_step(root, "pip_check", [str(py), "-m", "pip", "check"]))
     steps.append(_torch_runtime(root, py))
     if not skip_models:
@@ -341,21 +514,24 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
         mcp_step = _step(root, "mcp_profile", [sys.executable, str(root / "tools/install.py"),
                                                  "--root", str(root), "--mcp-mode", "studio"])
         steps.append(mcp_step)
-        skill_step = _step(root, "skill_and_mcp", [str(binary), "install-skill", "--client", client])
-        if skill_step["status"] == "failed":
-            # A personalized live skill must never be overwritten. Stage the
-            # verified replacement so the host can switch atomically after its
-            # connection is closed, while preserving the install evidence.
-            staged = _fresh_skill_stage_path(root, client)
-            staged_result = _step(root, "skill_stage", [str(binary), "install-skill", "--client", client,
-                                                          "--skills-dir", str(staged)])
-            if staged_result["status"] == "ready":
-                skill_step = {"name": "skill_and_mcp", "status": "degraded",
-                              "active": "preserved", "staged": str(staged),
-                              "error": skill_step.get("error", "existing skill differs")}
-            else:
-                skill_step["stage_error"] = staged_result.get("error")
+        staged = _fresh_skill_stage_path(root, client)
+        skill_command = [str(binary), "install-skill", "--client", client, "--runtime-root", str(root),
+                         "--skills-dir", str(staged)]
+        skill_step = _step(root, "skill_and_mcp", skill_command)
         steps.append(skill_step)
+        if "executable" in skill_step:
+            steps.append(_step(root, "search_coverage_smoke", [str(py), "-I", "-X", "utf8",
+                               "tests/test_studio_reel.py", skill_step["executable"], "--search"]))
+            steps.append(_step(root, "scene_reuse_smoke", [str(py), "-I", "-X", "utf8",
+                               "tests/test_studio_reel.py", skill_step["executable"], str(root)]))
+            if not skip_models:
+                steps.append(_step(root, "frame_search_smoke", [str(py), "-I", "-X", "utf8",
+                                   "tests/test_studio_reel.py", skill_step["executable"], "--find"]))
+                steps.append(_step(root, "narration_smoke", [str(py), "-I", "-X", "utf8",
+                                   "tests/test_studio_reel.py", skill_step["executable"], "--voice"]))
+        else:
+            steps.append({"name": "scene_reuse_smoke", "status": "blocked", "error": "No verified skill"})
+        steps.append(_step(root, "sfx_recordings", [str(py), "-I", "-X", "utf8", "workers/sfx_install.py"], optional=True))
         steps.append(_step(root, "sfx_pack", [str(binary), "build-sfx-pack", "--out-dir", str(root / ".local/sfx_pack")], optional=True))
         steps.append(_step(root, "doctor", [str(binary), "doctor"], optional=True))
         smoke = _fresh_smoke_path(root, "install-smoke-full")
@@ -365,13 +541,14 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
         onboarding.mkdir(parents=True, exist_ok=False)
         script = onboarding / "script.txt"
         script.write_text("Mẹ luôn để thừa một chiếc bát.\n", encoding="utf8")
-        intake = _step(root, "text_intake_smoke", [str(binary), "factory-intake", "--input", str(script),
-                                                    "--mode", "medium", "--out", str(onboarding / "factory.json")])
+        intake = _step(root, "text_intake_smoke", [skill_step.get("executable", str(binary)), "factory-intake",
+                                                  "--input", str(script), "--out", str(onboarding / "factory.json")])
         if intake["status"] == "ready":
             try:
                 payload = json.loads((onboarding / "factory.json").read_text(encoding="utf8"))
-                if payload.get("status") != "READY_FOR_PLAN":
-                    intake = {**intake, "status": "failed", "error": f"unexpected text intake status {payload.get('status')}"}
+                intake["mode"] = payload.get("mode", {}).get("name")
+                if payload.get("status") != "READY_FOR_PLAN" or intake["mode"] != "high":
+                    intake.update(status="failed", error="Expected READY_FOR_PLAN with High defaults")
             except (OSError, ValueError, TypeError) as exc:
                 intake = {**intake, "status": "failed", "error": f"invalid text intake output: {exc}"}
         steps.append(intake)
@@ -400,12 +577,25 @@ def full_install(root: Path, client: str, *, skip_models: bool = False,
             base = {}
     critical = {"old_prompt_contract", "python_venv", "pip_bootstrap", "extras", "torch_cuda_install", "pip_check", "torch_runtime", "mcp_profile",
                 "local_models", "rust_binary", "skill_and_mcp", "plan_smoke", "check_smoke",
-                "text_intake_smoke"}
+                "text_intake_smoke", "search_coverage_smoke", "scene_reuse_smoke", "frame_search_smoke", "narration_smoke", "sfx_recordings", "sfx_pack", "doctor"}
     critical_rows = [row for row in steps if row.get("name") in critical]
+    if binary and skill_step["status"] == "ready":
+        if all(row["status"] in {"ready", "ready_cpu"} for row in critical_rows):
+            _activate(root, client, skill_step)
+        else:
+            skill_step.update(status="degraded", active="preserved", staged=str(staged / "cinecore-studio"),
+                              error="Full checks incomplete. Previous host installation unchanged.")
+    active = binary and skill_step.get("active") in {"updated", "installed"}
+    registration = _client_mcp(client, Path(skill_step["executable"])) if active else None
+    if registration:
+        steps.append(registration)
+        critical_rows.append(registration)
     failed = [row for row in critical_rows if row.get("status") in {"failed", "blocked"}]
     degraded = [row for row in critical_rows if row.get("status") in {"degraded", "skipped", "unavailable"}]
     install_status = "FAILED" if failed else "DEGRADED" if degraded else "FULL_READY"
-    base.update({"schema": 1, "full_install": True, "status": install_status,
+    base.update({"schema": 1, "full_install": True, "status": install_status, "client": client,
+                 "operator_skill": [str(_client_skills(client) / "cinecore-studio")] if active else [],
+                 "client_config_changed": bool(registration and registration["changed"]),
                  "extras": EXTRAS.split(","),
                  "steps": steps, "f5_venv": str(root / ".f5-venv"),
                  "git_revision": _git_revision(root),
@@ -485,7 +675,8 @@ def main() -> int:
     if args.install_skill:
         if not binary.is_file():
             raise SystemExit("Build the binary first with --build, or use the portable skill package.")
-        result=subprocess.run([str(binary), "install-skill", "--client", args.install_skill],
+        runtime = ["--runtime-root", str(root)] if venv_python(root).is_file() else []
+        result=subprocess.run([str(binary), "install-skill", "--client", args.install_skill, *runtime],
                               cwd=root, check=True, capture_output=True, encoding="utf-8")
         skill_paths.append(json.loads(result.stdout)["skill"])
     bind=root/"bin"; bind.mkdir(exist_ok=True)
@@ -518,6 +709,11 @@ def main() -> int:
     # explicit path a checkout containing both MSVC and GNU artifacts could
     # silently launch an older binary than the one the report describes.
     env["CINECORE_BIN"]=str(binary)
+    env.setdefault("CINECORE_SFX_MANIFEST", str(root / "assets/sfx/manifest.json"))
+    if venv_python(root).is_file():
+        cache = root / ".local/models/huggingface"
+        env.update(CINECORE_PYTHON=str(venv_python(root)), HF_HOME=str(cache),
+                   TRANSFORMERS_CACHE=str(cache), HF_HUB_CACHE=str(cache / "hub"))
     config.write_text(json.dumps(cfg,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     files=[root/"Cargo.lock",root/"mcp/cinecore-mcp.mjs",root/"mcp/studio.mjs"]
     report={"schema":1,"root":str(root),"os":platform.system(),"arch":platform.machine(),"metadata_only_default":mode=="plan","built":str(built) if built else None,"binary":str(binary),"rust_available":bool(cargo),"node":tool("node"),"python":sys.executable,"mcp_config":str(config),"operator_skill":skill_paths,"files_sha256":{str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()},"next":"cinecore studio-guide","network_or_models":"opt-in only"}

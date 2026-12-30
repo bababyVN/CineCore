@@ -73,6 +73,9 @@ def critique(path: Path, plan: dict, bed_mode=False, bed_path: Path | None = Non
     scores.append(15 if peak_ok else max(0, 15 - int((peak + 1) * 5)))
     if not peak_ok: issues.append("true peak is too hot")
     stems = plan.get("stems", {})
+    if "stems" not in plan:
+        for cue in plan.get("layers", []):
+            stems.setdefault(cue["role"], []).append(cue)
     dialogue_program = bool(stems.get("voice") or stems.get("scene_dialogue"))
     # Music-led and ambience-led pieces need a wider program window. Applying
     # the dialogue-first gate to them rejects valid source types before review.

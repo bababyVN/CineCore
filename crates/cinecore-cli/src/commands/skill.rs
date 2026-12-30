@@ -17,18 +17,28 @@ pub(super) struct Install {
     /// Alternate skills parent folder. The skill is placed in its cinecore-studio subfolder.
     #[arg(long)]
     skills_dir: Option<PathBuf>,
+    /// Bind a full install to its private Python environment and model cache.
+    #[arg(long)]
+    runtime_root: Option<PathBuf>,
 }
 
+const RUNTIME: &str = "scripts/runtime-root.json";
+const PYTHON: &str = if cfg!(windows) { ".studio-venv/Scripts/python.exe" } else { ".studio-venv/bin/python" };
+
 fn parent(client: &str) -> Result<PathBuf> {
-    if client == "codex" {
-        if let Some(home) = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()) {
+    if let Some(key) = match client {
+        "codex" => Some("CODEX_HOME"),
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        _ => None,
+    } {
+        if let Some(home) = std::env::var_os(key).filter(|h| !h.is_empty()) {
             return Ok(PathBuf::from(home).join("skills"));
         }
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .context("Specify --skills-dir for this host")?;
     Ok(PathBuf::from(home).join(match client {
-        "antigravity" => ".gemini/antigravity/skills",
+        "antigravity" => ".gemini/config/skills",
         "claude" => ".claude/skills",
         _ => ".codex/skills",
     }))
@@ -44,11 +54,17 @@ pub(super) fn install(args: Install) -> Result<()> {
     let program = format!("scripts/{NAME}{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe()?;
     let bytes = fs::read(&exe)?;
-    let files = [
+    let mut files = vec![
         (program.as_str(), bytes.as_slice()),
         ("agents/openai.yaml", INTERFACE.as_bytes()),
         ("SKILL.md", SKILL.as_bytes()),
     ];
+    let runtime;
+    if let Some(dir) = args.runtime_root {
+        ensure!(dir.is_absolute() && dir.join(PYTHON).is_file(), "Missing full Studio runtime");
+        runtime = serde_json::to_vec(&dir)?;
+        files.push((RUNTIME, runtime.as_slice()));
+    }
     let state = if root.try_exists()? {
         let dest = root.join(&program);
         let canonical = base.canonicalize()?.join(NAME);
@@ -92,7 +108,7 @@ pub(super) fn install(args: Install) -> Result<()> {
         let temp = base.join(format!(".cinecore-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&temp)?;
         let staged = || -> Result<()> {
-            for (name, data) in files {
+            for &(name, data) in &files {
                 let dest = temp.join(name);
                 fs::create_dir_all(dest.parent().unwrap())?;
                 fs::write(&dest, data)?;
@@ -167,6 +183,8 @@ fn allowed(name: &str) -> bool {
             | "studio-index"
             | "studio-discover"
             | "studio-acquire"
+            | "studio-find"
+            | "studio-voice"
             | "studio-route"
             | "media-index"
             | "audio-strategy"
@@ -252,6 +270,7 @@ fn guard(name: &str, args: &clap::ArgMatches, root: &Path) -> Result<()> {
         "srt",
         "local_dir",
         "discovery",
+        "receipt",
         "picks",
         "report",
         "resume",
@@ -311,6 +330,20 @@ pub(super) fn parse() -> Result<Cli> {
     // Ignore development checkout settings inherited from the launching shell.
     std::env::set_var("CINECORE_HOME", &root);
     std::env::set_var("CINECORE_ALLOW_CLOUD_AI", "0");
+    let binding = root.join(RUNTIME);
+    if binding.try_exists()? {
+        ensure!(binding.is_file() && !binding.is_symlink() && binding.metadata()?.len() < 131072,
+                "Invalid Studio runtime binding");
+        let dir: PathBuf = serde_json::from_slice(&fs::read(binding)?)?;
+        ensure!(dir.is_absolute(), "Expected an absolute Studio runtime path");
+        std::env::set_var("CINECORE_PYTHON", dir.join(PYTHON));
+        std::env::set_var("HF_HOME", dir.join(".local/models/huggingface"));
+        std::env::set_var("TRANSFORMERS_CACHE", dir.join(".local/models/huggingface"));
+        std::env::set_var("HF_HUB_CACHE", dir.join(".local/models/huggingface/hub"));
+        if std::env::var_os("CINECORE_SFX_MANIFEST").is_none() {
+            std::env::set_var("CINECORE_SFX_MANIFEST", dir.join("assets/sfx/manifest.json"));
+        }
+    }
     for variable in [
         "CINECORE_WORKERS_DIR",
         "CINECORE_ANALYZER",

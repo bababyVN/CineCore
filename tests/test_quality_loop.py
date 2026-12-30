@@ -5,6 +5,21 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_layer_plan_keeps_portable_paths_and_counts_dialogue(tmp_path):
+    from workers.quality_loop import run
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "sine=d=2", tmp_path / "talk.wav"], check=True)
+    plan = tmp_path / "plan.json"
+    cues = [{"role": "scene_dialogue", "path": "talk.wav"},
+            {"role": "room_tone", "path": "talk.wav", "gain_db": -24}]
+    plan.write_text(json.dumps({"schema": 1, "duration_s": 2, "layers": cues}))
+    result = run(plan, tmp_path / "mix.wav", mode="low")
+    assert result["final_plan"]["layers"] == cues
+    assert result["final_critic"]["scene_windows_foreground"] == 1
+    assert result["final_critic"]["scene_dialogue_cues"] == 1
+    assert result["final_critic"]["checks"]["stems"]
+
+
 def test_quality_loop_policy_patch_is_bounded():
     import sys
     sys.path.insert(0, str(ROOT / "workers"))

@@ -32,22 +32,23 @@ Nếu bị gián đoạn, mở lại đúng thư mục và nhắn **“Kiểm tr
 ### Khi phát hiện bản cũ
 
 1. **Xác định đúng bản đang dùng.** Chỉ kiểm tra CineCore của ứng dụng hiện tại. Đối chiếu đường dẫn chương trình, skill `cinecore-studio`, mục MCP `cinecore`, `install-report.json` và nguồn Git. Ghi lại đường dẫn, cấu hình và chế độ cũ để có thể khôi phục. Kiểm tra mã commit và nội dung tệp vì hai bản khác nhau có thể cùng số phiên bản. Nếu đã đúng bản mới, kiểm tra lại rồi chỉ dọn những bản dư đã xác minh.
-2. **Thử riêng trước khi thay.** Lấy `main` chính thức vào thư mục mới bên ngoài dự án. Chạy các lệnh cài bên dưới, bỏ `--install-skill <HOST>` trong lần dựng thử. Dùng chương trình mới chạy `<CC> install-skill --client <HOST> --skills-dir "<THU_MUC_THU>"` ở thư mục riêng cùng ổ, ngoài nơi ứng dụng tự nạp skill. Chạy kiểm tra ví dụ và kịch bản mẫu bên dưới. Không dùng dự án thật để thử.
-3. **Chuyển sang bản mới.** Nếu cần, lưu công việc và đóng kết nối CineCore đang giữ tệp. Khi cả hai lần thử đạt, giữ bản sao có thể phục hồi của gói cũ ngoài thư mục nạp skill rồi đưa gói đã thử vào vị trí hoạt động. Chỉ thay tệp thuộc CineCore. Nếu gặp `Existing skill differs`, đối chiếu với bản phát hành cũ và giữ riêng mọi chỉnh sửa cá nhân. Chạy lại `<PY> tools/install.py --mcp-mode <MODE> --install-skill <HOST>` với chế độ đã chọn để ghi đúng đường dẫn vào báo cáo. Chỉ đổi đường dẫn chạy và mục MCP của CineCore trong ứng dụng này. Nạp lại, kiểm tra đúng đường dẫn và nội dung tệp mới rồi thử lại với đầu ra mới. Nếu lỗi, khôi phục gói và cấu hình cũ, dừng dọn dẹp.
+2. **Thử riêng trước khi thay.** Lấy `main` chính thức vào thư mục mới ngoài dự án. Đóng kết nối CineCore nếu tệp bị khóa. Chạy lệnh đầy đủ bên dưới đúng cho ứng dụng hiện tại. Trình cài tự thử gói mới, chỉ chuyển khi đạt và giữ bản cũ tại `skill_and_mcp.rollback`. Nếu gói có sửa riêng hoặc còn thiếu bước, đọc `staged` và `error`, giữ nguyên bản đang dùng. Đừng chạy riêng `--install-skill` làm mất báo cáo.
+3. **Kiểm tra trong ứng dụng.** Chỉ đăng ký mục `cinecore` của ứng dụng này. Giữ cấu hình cá nhân và mục đã tắt. Nếu cần chuyển một mục cũ đã xác minh, lưu cấu hình trước và dùng công cụ của ứng dụng với `client_mcp.command` và `args`. Nạp lại, kiểm tra đường dẫn, mã băm và chạy các thử nghiệm bên dưới. Nếu lỗi, khôi phục gói và cấu hình cũ, dừng dọn dẹp.
 4. **Gỡ hết bản cũ đã xác minh.** Sau khi xác nhận bản mới hoạt động, gỡ các bản chương trình, skill, lối tắt và mục MCP trùng hoặc lỗi thời của ứng dụng này, kể cả bản tạm dùng để khôi phục. Ưu tiên trình gỡ tương ứng. Với bản cài thủ công, chỉ xóa tệp đã đối chiếu và thư mục đã trống. Không xóa cả thư mục theo tên, không đi theo liên kết, không đụng thành phần dùng chung. Giữ nguyên dự án, kịch bản, phim, âm thanh, bản xuất, mô hình, khóa, tùy chỉnh và dữ liệu cá nhân, kể cả tệp Git bỏ qua. Nếu chưa rõ quyền sở hữu, giữ lại và báo lý do.
 5. **Xác nhận sau khi gỡ.** Mở lại CineCore từ ứng dụng, kiểm tra không còn đường dẫn đang dùng trỏ tới bản cũ. Báo ngắn bản đang chạy, những bản đã gỡ và phần còn lại nếu có. Nếu chỉ kiểm tra được dòng lệnh, nói rõ giới hạn và giữ bản phục hồi cho đến khi xác nhận ứng dụng đã chuyển xong.
 
 ### Các lệnh cài đặt
 
-Chạy tại thư mục CineCore. Đây là cài đặt **full local**, không dùng luồng lõi gọn nhẹ. Lệnh bootstrap bên dưới là đường chuẩn cho máy mới. Nó tạo venv, cài toàn bộ extras, warm model local, build binary, cài skill/MCP, tạo SFX và chạy smoke test. Các bước dài vẫn hiện tiến trình để agent không nhầm là đã xong khi mới cài lõi. Thay `<HOST>` bằng đúng một trong `codex`, `claude`, `antigravity`.
+Chạy tại thư mục CineCore cho cả cài mới và cập nhật. Thay `<HOST>` bằng đúng một ứng dụng đang mở, `codex`, `claude` hoặc `antigravity`.
 
 ```text
 python tools/install.py --full --client <HOST>
 ```
 
-Lệnh này cài toàn bộ extras `vision-gpu,crawler,audio-pro,review,scale,stems,test`, chạy `pip check`, `warm_models.py` cho SigLIP2, faster-whisper small, GroundingDINO, SAM2.1 và Depth Anything V2 trong `CineCore/.local/models/huggingface`, build binary, tạo profile MCP `studio`, cài skill cho host hiện tại, tạo SFX và kiểm tra ví dụ. Nó thử F5-TTS trong `.f5-venv` riêng. `install-report.json` có trạng thái tổng `FULL_READY`, `DEGRADED` hoặc `FAILED`. Trình cài phát hiện NVIDIA rồi tự cài wheel CUDA chính thức từ `https://download.pytorch.org/whl/cu126` và kiểm tra một phép tính tensor thật. Nếu driver cần nhánh khác, đặt `CINECORE_TORCH_INDEX_URL` trước khi chạy. Torch CPU trên máy có NVIDIA sẽ hiện `DEGRADED` thay vì bị coi là đã sẵn sàng. Warm model phải ghi rõ từng model `ready`, `ready_cpu`, `unavailable` hoặc lỗi. Nếu model, CUDA hay F5-TTS chưa sẵn sàng, không được gọi đó là cài đủ mà phải báo đúng trạng thái và đường dẫn bước còn thiếu. Nếu skill đang dùng có chỉnh sửa riêng, trình cài giữ bản đang hoạt động và đặt bản mới đã kiểm chứng vào `.local/staged-skills/<HOST>` để chuyển sau khi đóng kết nối. Không có GPU vẫn có thể dùng `ready_cpu` cho model hỗ trợ CPU. `install-report.json` ghi từng bước và không chứa token hay media.
-
-Nếu cần chạy lại sau khi đã tải model, dùng `python tools/install.py --full --client <HOST> --skip-models`. Chỉ dùng `--skip-f5` khi người dùng đã quyết định không cần voice local nghiên cứu. Không thay các cờ này để né lỗi mà không ghi lý do vào report. Không dùng dịch vụ trả phí, không upload dữ liệu riêng, không nhân bản giọng và không coi weights nghiên cứu là được phép thương mại.
+- Cài `vision-gpu,crawler,audio-pro,review,scale,stems,test`, chạy `pip check`. Với NVIDIA, thử phép tính CUDA thật. Nếu cần cài Torch, dùng nguồn chính thức cu128 cho RTX 50 và GPU có compute capability từ 10.0, cu126 cho đời trước. Máy không có NVIDIA có thể chạy `ready_cpu`. Có NVIDIA mà chỉ chạy CPU là `DEGRADED`.
+- `warm_models.py` chuẩn bị sáu model ở `.local/models/huggingface` gồm SigLIP2, faster-whisper small, GroundingDINO, SAM2.1, Depth Anything V2 và Kokoro **tiếng Anh**. Tải 19 hiệu ứng âm thanh kèm kiểm tra SHA-256 và tạo thêm bộ SFX cục bộ. Thư viện F5-TTS thử cài riêng ở `.f5-venv`. Báo riêng lỗi tùy chọn. Quyền dùng trọng số nghiên cứu vẫn cần kiểm tra. Không nhân bản giọng, mua dịch vụ hay upload dữ liệu.
+- Kiểm tra `install-report.json` sau khi lệnh kết thúc. Chỉ `FULL_READY` mới đạt các bước chính. Nếu `DEGRADED` hoặc `FAILED`, đọc từng bước, tự xử lý và chạy lại nguyên lệnh để dùng cache. Không thêm `--skip-models` vì sẽ bỏ kiểm model và ngăn kích hoạt. Giữ báo cáo cho tới lúc xác minh trong ứng dụng.
+- Trình cài tạo gói skill cho ứng dụng đã chọn và đăng ký MCP qua CLI chính thức nếu chưa có. Nếu CLI thiếu, dùng cấu hình stdio trong `client_mcp` của báo cáo để đăng ký tại chính ứng dụng. Không thay cấu hình ứng dụng khác.
 
 ### Kiểm tra bằng dữ liệu mẫu
 
@@ -59,14 +60,21 @@ Dùng `<CC>` là đường dẫn `binary` trong `install-report.json` hoặc `bi
 <CC> studio-check --project-dir examples/studio --solved .local/first-check/solved.json
 ```
 
+Kiểm tra các bước sau đều là `ready` trên bản vừa cài và đường dẫn `skill_and_mcp.executable` có SHA-256 bằng `binary_sha256`. Gói đang chờ chuyển chưa được tính là hoạt động.
+
+- `search_coverage_smoke` kiểm tra tình huống 20 phút giả lập. Chỉ tìm kỹ phút đầu hoặc mất bằng chứng phút cuối đều phải bị chặn.
+- `scene_reuse_smoke` nhận hai hành động khác nhau và chặn cảnh lặp kể cả sau mã hóa lại.
+- `frame_search_smoke` tìm trong video cục bộ và `narration_smoke` đọc thử tiếng Anh.
+- `text_intake_smoke` nhận chữ theo mặc định `high`. `client_mcp` xác nhận đúng mục trong ứng dụng.
+
 Kiểm tra hai lệnh cuối trả `PASS` cho ví dụ. Lệnh full cũng tự tạo thư mục smoke mới cho mỗi lần chạy, rồi kiểm tra intake bằng đúng một tệp chữ không có tư liệu. Ở hai lệnh sau, thay `<CC>` bằng `executable` do `install-skill` trả về hoặc `scripts/cinecore-studio` trong thư mục skill đang thử (thêm `.exe` trên Windows). Tạo thư mục thử mới `P` bên ngoài CineCore, chỉ chứa tệp UTF-8 `script.txt` với câu “Mẹ luôn để thừa một chiếc bát.” Không kèm video, âm thanh hay SRT.
 
 ```text
 <CC> studio-guide --project-dir "P"
-<CC> factory-intake --input "P/script.txt" --mode medium --out "P/factory.json"
+<CC> factory-intake --input "P/script.txt" --out "P/factory.json"
 ```
 
-Kết quả mong đợi là `prepare_script`, `script_or_text`, `READY_FOR_PLAN` và `production_mix`. Xác nhận AI đọc được câu mẫu. Nếu dùng MCP, kiểm tra kết nối thật qua `cinecore_doctor` và `cinecore_factory_intake` với tệp đầu ra mới. Tạo `cinecore-mcp.json` chỉ là tạo cấu hình. Nếu ứng dụng chưa kết nối, dùng CLI cục bộ, nêu rõ phần nào đã thử. Không thay thiết lập toàn máy hay cài vào ứng dụng khác.
+Kết quả mong đợi là `prepare_script`, `script_or_text`, `mode.name=high`, `READY_FOR_PLAN` và `production_mix`. Xác nhận AI đọc được câu mẫu. Nếu dùng MCP, kiểm tra kết nối thật qua `cinecore_doctor` và `cinecore_factory_intake` với tệp đầu ra mới. Tạo `cinecore-mcp.json` chỉ là tạo cấu hình. Nếu ứng dụng chưa kết nối, dùng CLI cục bộ, nêu rõ phần nào đã thử. Không thay thiết lập toàn máy hay cài vào ứng dụng khác.
 
 ### Bàn giao
 
@@ -74,4 +82,4 @@ Báo ngắn gọn phần chạy được, phần còn thiếu và bước tiếp
 
 </details>
 
-[Cài đầy đủ khi dự án cần thêm công cụ](INSTALL_ALL_PROMPT.vi.md) · [Hướng dẫn sử dụng](BEGINNER_PRODUCTION_PROMPT.vi.md)
+[Hướng dẫn sử dụng](BEGINNER_PRODUCTION_PROMPT.vi.md)

@@ -93,9 +93,11 @@ fn state(project: &Path) -> Result<Value> {
         return Ok(json!({
             "stage":"resume","project_dir":project,"status":report.status,"mode":report.mode,
             "chapter_count":report.summary()["chapter_count"],"blocked":report.blocked.len(),
+            "minutes_needing_search":report.summary()["minutes_needing_search"],
+            "minutes_to_review":report.summary()["minutes_to_review"],
             "review":report.review.len(),"video_shortfall_ms":report.media_mix.video_shortfall_ms,
             "next_tool":"cinecore_studio_start","arguments":{"project_dir":project},
-            "next":"Reuse the current brief. Continue from the returned folder without changing the style, voice or locks."
+            "next":report.summary()["next"]
         }));
     }
     if brief {
@@ -137,23 +139,28 @@ pub(super) fn guide(args: Guide) -> Result<()> {
         "search" => json!({
             "order":[
                 "Register authorized local films first. In the plan folder, inspect chapter-plan.json, source-budget.json and only the relevant beats. Match subject, action, era, location and mood.",
-                "Review terms in video-queries.json. Make a separate JSON list of publishable search terms. Retain beat, chapter_index and kind. Remove private lines and paths. Use local language, original names and alternate spellings.",
-                "Search local catalog or authorized public metadata. Video providers include Commons and Internet Archive, plus NASA for space. No query sends project files. The text field is sent only for online searches.",
+                "Review video-queries.json. Keep beat, kind, start_ms, end_ms, chapter_index and min_comparisons. Replace private text with approved public terms. Try original names, alternate spellings and visible actions.",
+                "Search a local catalog or authorized public metadata. Film and interview queries include YouTube. Other sources include Commons, Internet Archive and NASA for space. Only public query text is sent. action_terms filters returned metadata locally.",
+                "Work every minute. Start at 24 attempts per active minute. Gaps extend the default toward 100 per minute, 5000 per call. Aim for 500 distinct leads per minute. Work video.retry and reconcile minutes_without_jobs against minute-plan.json.",
+                "Read inspect_only_queue for a missing action. Acquire cleared candidates and use studio-find with before, after and avoid. Compare review-*.jpg, context-*.jpg and actual motion with inspect-clip. If a beat is missing, retry it instead of substituting another film.",
                 "Check requests, successful_requests, pending_requests, video.chapters and video_queue. A zero count means no new web requests. Response counts and URLs are not acquired or inspected footage.",
-                "Resume only pending pairs with a fresh output and unchanged reviewed inputs. If providers are paused or no new leads emerge, stop retrying and change the terms or collection. Keep gaps visible.",
+                "Change weak terms or collections and resume with a fresh output. Identical public requests are reused. Keep the same output for an interrupted run. After a rejected download, try a different eligible lead. No access workarounds.",
                 "Use next_query_offset from the current plan for later pages of the SAME revision. Reset to zero after changes. research.json also contains documents, music and effects."
             ],
             "examples":[
                 "studio-acquire --local-dir FILMS --out-dir P/acquired/local-01",
                 "studio-discover --plan P/reviewed.json --catalog P/sources.sqlite --sweep --out P/local.json",
-                "studio-discover --plan P/reviewed.json --online --sweep --max-requests 96 --out P/hits-01.json",
-                "studio-discover --plan P/reviewed.json --online --sweep --max-requests 96 --resume P/hits-01.json --out P/hits-02.json",
+                "studio-discover --plan P/reviewed.json --online --sweep --out P/hits-01.json",
+                "studio-discover --plan P/reviewed.json --online --sweep --resume P/hits-01.json --out P/hits-02.json",
+                "studio-acquire --local-dir FILMS --discovery P/hits-02.json --picks P/local-picks.json --out-dir P/acquired/local-02",
+                "studio-find --input FILMS --receipt P/acquired/local-02/receipt.json --plan P/actions.json --out-dir P/find-01 --mode high",
                 "studio-plan --project-dir P --query-offset NEXT_QUERY_OFFSET",
                 "studio-acquire --online --discovery P/hits-02.json --picks P/cleared.json --out-dir P/acquired/web-01"
             ],
-            "reviewed_query_example":[{"kind":"video","text":"Hà Nội ga tàu 1990","beat":14,"chapter_index":1}],
+            "reviewed_query_example":[{"kind":"video","text":"Hà Nội ga tàu 1990","beat":14,"chapter_index":1,"start_ms":60000,"end_ms":64000}],
+            "local_action_example":[{"kind":"video","text":"A conductor waves the train away from the platform","avoid":"an empty station building","beat":14,"start_ms":60000}],
             "pick_shape":[{"id":"exact video_queue id","origin":"exact landing page","rights":{"status":"licensed","basis":"document the actual license and permitted use","reviewer":"agent","attribution":"as required"}}],
-            "rights":"Only acquire individually cleared sources. Unknown rights stay pending. Add successful batch folders to studio.json footage_batches, e.g. [\"acquired/local-01\"]. Check receipt.json then inspect exact trims."
+            "rights":"Only acquire individually cleared sources. A YouTube public picture-only pick must include video_only=true. Add successful batches to studio.json footage_batches. Check receipt.json, compare 3 observed sources or 5 for High+ hooks and heroes. Agent pins still require research."
         }),
         "evidence" => json!({
             "scope":"Fictional shapes only. Never reuse example facts, confidence scores or approvals.",
@@ -164,6 +171,7 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "steps":[
                 "Inspect the local trim with inspect-clip --input FILM --start 10 --end 18 --fps 4 --out P/trim.jpg --json. View the returned filmstrip and check original sound as needed. Respect the observed range. This command alone proves nothing.",
                 "Use batch bindings.json for the real source rights and digest. In studio.json observations bind beat, exact atom, source, proposition, method (editor or local_vision), original start_ms and end_ms, confidence, framing and observed performance. Set picture to footage or photo only after verifying the trim.",
+                "Give each observed action a stable scene_key. Keep it across reuploads, alternate trims and chapters. A new reaction in the same room can earn its own key. If the action repeats, look for a new beat or leave a gap for review.",
                 "For exact action include timed observations in the selected vault atom. Keep the approved word clock in blueprint.json. Reaction needs a prior cause and enough hold. Preserve approved sentence/chapter switches.",
                 "Verify primary evidence separately. Map claims to original citations with publisher and locator. If paraphrased, set claim_bindings with sentence, claim_text, by and reason. Cite causal links explicitly.",
                 "Only use a sourced graphic when permitted. For a justified still set still_review with atom, proposition, query from queries, reason and by (agent or user). Do not lower the agreed footage share."
@@ -192,19 +200,21 @@ pub(super) fn guide(args: Guide) -> Result<()> {
             "scope":"A workprint is an agent-authored picture edit used for review. It never bypasses Studio evidence, rights or release gates.",
             "steps":[
                 "Build a plan JSON with schema 1, a fixed FPS and frame count. Each decision names one observed local asset, exact in_us, provenance, SHA-256 and a concise editorial reason.",
+                "Carry the witness scene_key into every cut. For excerpts record the original URL, public_source=true for public clips, and source_origin_us for the file's start in the original. Keep each public cut at 1–10s and the mean at most 5s. Switch origin between excerpts and leave a gap in source time. Never consume the whole file.",
+                "All modes check the entire cut for repeated actions, overlapping intervals and visual replays on the encoded movie. Inspect missing keys, short clips, changed crops and other angles manually.",
                 "Before studio-reel, run creative-layers on the voice clock and text/GFX event plan. Require PASS for voice timing, word events, safe area, contrast and motion reason.",
                 "Keep audio independent. Use production_mix for new work with named voice, music, SFX and room-tone assets. Use source_control only for an approved premix. Do not duplicate, estimate or clone a narrator.",
                 "Run studio-reel with low, medium or high. The worker validates local paths, digests, frame count, source boundaries and audio coverage, and writes decisions.json.",
                 "Review the rendered contact sheet and the audio against the word clock. Change the plan, render again and retain the audit record. A workprint remains REVIEW until the normal Studio plan and release checks pass."
             ],
-            "modes":{"low":"450p, fast proxy","medium":"720p, default ROI","high":"1080p, final visual review"},
-            "example":"studio-reel --plan P/reel.json --out-dir P/review-01 --mode medium --cache"
+            "modes":{"low":"450p, fast proxy","medium":"720p, economy preview","high":"1080p, default review"},
+            "example":"studio-reel --plan P/reel.json --out-dir P/review-01 --mode high --cache"
         }),
         _ => json!({
             "first":"Follow the project stage. For a script alone, plan shots before timing. Use studio-start to resume, or with a blueprint or aligned SRT, genre and approved intent.",
             "example":"studio-start --project-dir P --genre history --intent \"approved audience and purpose\"",
             "genre_ids":cinecore_studio::profiles().keys().collect::<Vec<_>>(),
-            "defaults":{"mode":"medium","min_video_percent":80,"online":false},
+            "defaults":{"mode":"high","min_video_percent":80,"online":false},
             "handoff":["summary.json","chapter-plan.json","source-budget.json","queue.json","beats/<id>.json"],
             "chapters":"Authored headings win. At 10 minutes or longer, unlabelled narration gets provisional, locally inferred boundaries. Titles and style switches require an explicit decision.",
             "next":"Use studio-guide --topic search, evidence, sound or delivery as needed. The planner never searches the web. Keep missing evidence visible."
@@ -237,7 +247,7 @@ pub(super) fn start(args: Start) -> Result<()> {
             project_dir: dir.clone(),
             genre: args.genre.context("Choose a genre from studio-genres")?,
             intent: args.intent.context("Describe the approved intent")?,
-            mode: args.mode.unwrap_or_else(|| "medium".into()),
+            mode: args.mode.unwrap_or_else(|| "high".into()),
             min_video_percent: args.min_video_percent.unwrap_or(80),
             allow_photos: args.allow_photos,
             title: args.title,

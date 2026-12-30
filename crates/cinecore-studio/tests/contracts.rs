@@ -22,7 +22,28 @@ fn new_script_projects_are_video_first() {
     let brief = StudioBrief::new(&bp, "video-first".into(), "documentary".into());
     assert!(brief.no_photos);
     assert_eq!(brief.footage.min_video_percent, 80);
+    assert_eq!(brief.mode, ProductionMode::High);
+    assert_eq!(brief.max_queries, brief.mode.policy().max_web_queries);
 }
+#[test]
+fn flagship_review_is_bound_to_the_inspected_cut() {
+    let (mut b, bp, v, style) = inputs();
+    for mode in [ProductionMode::XHigh, ProductionMode::Max] {
+        b.mode = mode;
+        let report = plan(&b, &bp, &v, &style).unwrap().report;
+        assert_eq!(report.status, Status::Review);
+        b.final_review = Some(FinalReview { cut: report.final_review_cut.unwrap(),
+            by: Reviewer::Agent, picture: "Key drops before the reaction".into(),
+            sound: "Metal impact lands at contact".into() });
+        assert_eq!(plan(&b, &bp, &v, &style).unwrap().report.status, Status::Pass);
+        let mut changed = b.clone();
+        changed.sources.values_mut().next().unwrap().sha256 = "a".repeat(64);
+        assert_eq!(plan(&changed, &bp, &v, &style).unwrap().report.status, Status::Review);
+        changed.sources.values_mut().next().unwrap().rights.status = RightsStatus::Denied;
+        assert_eq!(plan(&changed, &bp, &v, &style).unwrap().report.status, Status::Block);
+    }
+}
+
 #[test]
 fn anchored_edit_uses_source_origin_and_word_clock() {
     let (b, bp, v, style) = inputs();
@@ -47,6 +68,34 @@ fn anchored_edit_uses_source_origin_and_word_clock() {
         r.report.revision,
         plan(&b, &bp, &v, &style).unwrap().report.revision
     );
+}
+
+#[test]
+fn recurring_action_requires_a_new_take_even_when_the_file_or_offset_changes() {
+    let (mut b, bp, mut v, style) = inputs();
+    let mut first = b.observations[0].clone();
+    first.beat = 14;
+    first.atom = "key".into();
+    first.proposition = b.beats[0].proposition.clone();
+    first.start_ms = 48000;
+    first.end_ms = 52300;
+    first.scene_key = Some("  LAN-STOPS-AND-LOOKS-DOWN ".into());
+    b.observations.push(first);
+    for mode in [ProductionMode::Low, ProductionMode::Medium, ProductionMode::High] {
+        b.mode = mode;
+        let r = plan(&b, &bp, &v, &style).unwrap();
+        assert_eq!(r.report.status, Status::Block);
+        assert!(r.report.decisions.iter().any(|d| d.issues.contains(&"sequence_or_reuse_conflict".into())));
+    }
+    // The same room can support a distinct action and reaction.
+    b.observations[1].scene_key = Some("key-lands".into());
+    assert!(plan(&b, &bp, &v, &style).unwrap().report.decisions[1].selected.is_some());
+    for atom in &mut v.atoms[1..] {
+        atom.phash = "1234abcd5678abcd".into();
+    }
+    assert!(plan(&b, &bp, &v, &style).unwrap().report.decisions[1].selected.is_some());
+    b.observations[1].scene_key = None;
+    assert_eq!(plan(&b, &bp, &v, &style).unwrap().report.status, Status::Block);
 }
 
 #[test]
@@ -586,6 +635,135 @@ fn video_search_budget_reaches_the_end_and_respects_pins() {
     assert_eq!(r.discovery.iter().map(|q| q.beat).collect::<Vec<_>>(), [6, 81]);
     b.max_queries = 0;
     assert!(plan(&b, &bp, &empty, &s).unwrap().report.discovery.is_empty());
+}
+
+#[test]
+fn one_file_can_supply_separated_actions_without_replaying_a_take() {
+    let (_, mut bp, _, style) = inputs();
+    bp.voice_path.clear();
+    bp.nodes = (0..3).map(|i| serde_json::from_value(json!({
+        "id":i, "start_ms":i*3000, "end_ms":(i+1)*3000, "narration":"",
+        "visual_cue":format!("action {i}"), "pinned_atom_id":(["a","b","a"][i])
+    })).unwrap()).collect();
+    let mut b = StudioBrief::new(&bp, "dialogue".into(), "film_analysis".into());
+    let mut v = VaultStore::default();
+    for id in ["a", "b"] {
+        let uri = format!("media/{id}.mp4");
+        b.sources.insert(id.into(), serde_json::from_value(json!({
+            "origin":format!("https://youtu.be/{id}1234567890"), "uri":uri, "picture":"footage",
+            "rights":{"status":"approved","basis":"test","reviewer":"user"}
+        })).unwrap());
+        v.atoms.push(serde_json::from_value(json!({
+            "atom_id":id, "source_id":id, "source_title":id, "uri":uri, "kind":"video",
+            "phase":"now","end_ms":24000,"width":1920,"height":1080,"clean":true
+        })).unwrap());
+    }
+    for (i, (id, start)) in [("a", 1000), ("b", 8000), ("a", 15000)].iter().enumerate() {
+        let cue = format!("action {i}");
+        b.beats[i].proposition = cue.clone();
+        b.beats[i].silence = true;
+        b.observations.push(serde_json::from_value(json!({
+            "beat":i,"atom":id,"source":id,"proposition":cue,"scene_key":cue,
+            "start_ms":start,"end_ms":start+3000,"method":"editor","confidence":1.0,"note":"test"
+        })).unwrap());
+    }
+    let check = |b: &StudioBrief| plan(b, &bp, &v, &style).unwrap().report;
+    let pinned = check(&b);
+    assert_eq!(pinned.status, Status::Block);
+    assert!(pinned.decisions[0].issues.iter().any(|x| x == "missing_specific_video_search"));
+    assert_eq!(pinned.search_window.searchable_video_beats.len(), 3);
+    for (i, atom) in ["a", "b", "a"].iter().enumerate() {
+        b.feedback.push(Feedback {
+            project_id: b.project_id.clone(), beat: i, sentence: String::new(),
+            atom: atom.to_string(), by: Reviewer::User, decision: Decision::Lock,
+            reason: "Use the requested take".into(),
+        });
+    }
+    let report = check(&b);
+    assert_eq!(report.media_mix.video_ms, 9000, "{:?}", report.decisions.iter()
+        .map(|r| (&r.issues, &r.review, &r.rejected)).collect::<Vec<_>>());
+    assert_eq!(report.status, Status::Pass, "{:?}", report.review);
+    let mut variant = b.clone();
+    variant.observations[2].scene_key = Some("action 0".into());
+    assert_eq!(check(&variant).status, Status::Block);
+    for start in [3000, 4000] {
+        variant = b.clone();
+        variant.observations[2].start_ms = start;
+        variant.observations[2].end_ms = start + 3000;
+        assert_eq!(check(&variant).status, Status::Block);
+    }
+    b.sources.get_mut("b").unwrap().origin = "https://www.youtube.com/watch?v=a1234567890".into();
+    assert_eq!(check(&b).status, Status::Block);
+}
+
+#[test]
+fn a_weak_minute_cannot_hide_behind_nineteen_good_minutes() {
+    let (_, mut bp, _, style) = inputs();
+    bp.voice_path.clear();
+    bp.nodes = (0..300).map(|i| serde_json::from_value(json!({
+        "id":i, "start_ms":i*4000, "end_ms":(i+1)*4000, "narration":"", "visual_cue":format!("action {i}")
+    })).unwrap()).collect();
+    let mut b = StudioBrief::new(&bp, "long".into(), "film_analysis".into());
+    let mut v = VaultStore::default();
+    for mode in [ProductionMode::Low, ProductionMode::Medium, ProductionMode::High,
+                 ProductionMode::XHigh, ProductionMode::Max] {
+        b.mode = mode;
+        b.max_queries = mode.policy().max_web_queries;
+        let empty = plan(&b, &bp, &v, &style).unwrap().report;
+        assert_eq!(empty.search_window.query_budget, 20 * b.max_queries);
+        assert_eq!(empty.discovery.iter().take(20).map(|q| q.start_ms / 60_000)
+            .collect::<std::collections::BTreeSet<_>>().len(), 20);
+    }
+    b.mode = ProductionMode::Low;
+    b.max_queries = b.mode.policy().max_web_queries;
+    b.no_photos = false;
+    for i in 0..300 {
+        let id = format!("shot-{i}");
+        let uri = format!("media/{id}.mp4");
+        let cue = format!("action {i}");
+        b.beats[i].proposition = cue.clone();
+        b.beats[i].silence = true;
+        b.sources.insert(id.clone(), serde_json::from_value(json!({
+            "origin":format!("file:///clips/{id}.mp4"), "uri":uri, "picture":"footage",
+            "rights":{"status":"owned","basis":"test"}
+        })).unwrap());
+        v.atoms.push(serde_json::from_value(json!({
+            "atom_id":id, "source_id":id, "source_title":id, "uri":uri, "kind":"video",
+            "phase":"now","end_ms":6000,"width":1920,"height":1080,"clean":true
+        })).unwrap());
+        b.observations.push(serde_json::from_value(json!({
+            "beat":i,"atom":id,"source":id,"proposition":cue,"scene_key":cue,
+            "start_ms":0,"end_ms":6000,"method":"editor","confidence":1.0,"note":"test"
+        })).unwrap());
+    }
+    let report = plan(&b, &bp, &v, &style).unwrap().report;
+    assert_eq!(report.media_mix.video_ms, 1_200_000, "{:?}", report.decisions[0]);
+    assert!(report.minutes.iter().all(|m| m.review_issue == Some("watch_minute")));
+    for m in report.minutes {
+        b.minute_reviews.insert(m.minute, MinuteReview {
+            cut: m.cut, anchor_beat: m.beats[0], turn: format!("turn {}", m.minute),
+            sound: "room tone".into(), bridge: "reaction cut".into(), by: Reviewer::User,
+        });
+    }
+    assert_eq!(plan(&b, &bp, &v, &style).unwrap().report.status, Status::Pass);
+    b.observations[299].scene_key = Some("action 0".into());
+    assert_eq!(plan(&b, &bp, &v, &style).unwrap().report.status, Status::Block);
+    b.observations[299].scene_key = Some("action 299".into());
+    for i in 120..135 {
+        v.atoms[i].kind = "photo".into();
+        let c = &mut b.beats[i];
+        c.queries.push("look for the actual shot".into());
+        c.still_review = Some(StillReview {
+            atom:v.atoms[i].atom_id.clone(), proposition:c.proposition.clone(),
+            query:c.queries[0].clone(), reason:"no video found".into(), by:Reviewer::Agent
+        });
+    }
+    let weak = plan(&b, &bp, &v, &style).unwrap().report;
+    assert_eq!(weak.media_mix.video_percent, 95.);
+    assert_eq!(weak.status, Status::Block);
+    assert_eq!(weak.minutes[8].video_shortfall_ms, 48_000);
+    assert_eq!(weak.summary()["minutes_short_of_footage"], json!([9]));
+    assert_eq!(weak.search_window.searchable_video_beats, (120..135).collect());
 }
 
 #[test]

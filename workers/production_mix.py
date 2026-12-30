@@ -45,12 +45,15 @@ def _validate(data, anchor):
     if data.get("schema") != 1:
         raise ValueError("expected schema 1")
     duration = number(data.get("duration_s"), "duration_s", .01)
-    layers = data.get("layers")
-    if not isinstance(layers, list) or not 1 <= len(layers) <= 10000:
+    cues = data.get("layers")
+    if not isinstance(cues, list) or not 1 <= len(cues) <= 10000:
         raise ValueError("layers must contain 1..10000 entries")
-    for item in layers:
-        if not isinstance(item, dict) or item.get("role") not in ROLES:
+    layers = []
+    for cue in cues:
+        if not isinstance(cue, dict) or cue.get("role") not in ROLES:
             raise ValueError("Unknown audio role")
+        item = cue.copy()
+        layers.append(item)
         item["path"] = local_file(anchor, item["path"])
         start = number(item.get("start_s", 0), "start_s", 0, duration)
         end = number(item.get("end_s", duration), "end_s", start, duration)

@@ -24,6 +24,8 @@ def test_idea_routes_to_production_mix_without_source_audio():
     assert next(s for s in report["stages"] if s["id"] == "text_gfx")["worker"] == "creative-layers → gfx"
     assert "Music is optional" in report["audio"]["note"]
     assert "text safe area and contrast" in report["gates"]
+    assert "no repeated scene across the full cut" in report["gates"]
+    assert "scene_key" in next(s["gate"] for s in report["stages"] if s["id"] == "picture")
     assert report["creative"]["status"] == "DIRECTOR_FILL_REQUIRED"
     assert [b["beat"] for b in report["creative"]["arc"]][:2] == ["hook", "orientation"]
 
