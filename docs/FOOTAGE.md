@@ -33,10 +33,10 @@ The output directory must be new. `registered_videos` counts distinct accepted f
 3. With permission, search a small batch. To stay offline, replace `--online` with `--catalog "P/library.sqlite"` created using `studio-index`.
 
 ```sh
-cinecore studio-discover --online --plan "P/queries.json" --out "P/hits-01.json" --sweep --duration-minutes 30 --limit 20 --max-requests 4050
+cinecore studio-discover --online --plan "P/queries.json" --out "P/hits-01.json" --sweep --duration-minutes 30 --limit 20
 ```
 
-Use `next_offset` as `--offset` on the same query file with a fresh output path until null. A provider failure, a deferred request or a job without a request can still leave a gap in a processed batch. Retry the affected jobs separately with appropriate backoff or adjust terms. Count unique candidates across batches by `id`. Do not add publisher mirrors as independent evidence. Reports with many jobs but `requests=0` represent **no web queries sent**.
+Use `--resume` with a fresh output path while the current sweep has gaps, then use `next_offset` for another page. A provider failure, a deferred request or a job without a request can still leave a gap in a processed batch. Retry the affected jobs separately with appropriate backoff or adjust terms. Count unique candidates across batches by `id`. Do not add publisher mirrors as independent evidence. Reports with many jobs but `requests=0` represent **no web queries sent**. The generated `video-queries.json` is local-only. Copy only approved public terms into a separate review file before any online request.
 
 4. Verify the original page, event, creator and usage terms. Copy selected rows from `video_queue` to a JSON array, preserving `id` and `origin`. The following template is intentionally unapproved.
 
@@ -117,3 +117,5 @@ Older briefs missing `footage` inherit the 80% default. Recheck previously expor
 The federated video hunter keeps multiple successful clips per reviewed query. A query is never considered complete because its first download succeeded. Each clip is decoded, sampled and checked for a usable picture before it enters the acquisition manifest. Sources below a 540-pixel short side are rejected by the hunter, and the Studio selection gate applies the cartridge's stricter editorial minimum afterward. This preserves a real comparison pool for the director and prevents a broad search from collapsing into one low-quality clip.
 
 The Studio planner also enforces a comparison floor. A non-locked video beat needs three distinct observed video origins, while a Hero or hook beat in XHigh/Max needs five. Reusing offsets from one URL never satisfies this requirement.
+
+For long projects, run `studio-check --project-dir P --minute N` on the weakest open minute. The result includes the two lines before and after the minute, every beat's status, observed comparison count and the next action. Use it to direct the next search pass. Do not judge a minute from its subtitle lines in isolation.

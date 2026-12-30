@@ -656,7 +656,9 @@ Recompute the Studio gate from current project metadata. Nonzero on REVIEW or BL
 
 `cinecore studio-check [OPTIONS] --project-dir <PROJECT_DIR>`
 
-`--project-dir` · `--solved` · `--full` · `--beat`
+`--project-dir` · `--solved` · `--full` · `--beat` · `--minute`
+
+Use `--minute N` to read that minute with two adjacent lines, each beat's status and comparison gap. It is a local review handoff and does not search the web.
 
 ## studio-discover
 
